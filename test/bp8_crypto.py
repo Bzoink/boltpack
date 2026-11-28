@@ -61,7 +61,7 @@ def hk(aead, key32, label, data, n):
     """Keyed, labelled hash (draft 2).  S1: BLAKE2b keyed with key32 over label || 0x00 || data.
     S2: Ascon-CXOF128 with the label as customisation string over key32 || data || n (u32 LE),
     n bytes: the idiom of KMAC, with the output length bound into the message."""
-    assert len(key32) == 32 and 1 <= len(label) <= 64
+    assert len(key32) == 32 and 1 <= len(label) <= 64 and b"\0" not in label
     if aead == S1:
         return hashlib.blake2b(label + b"\0" + data, digest_size=n, key=key32).digest()
     return ascon.cxof128(key32 + data + struct.pack("<I", n), n, label)

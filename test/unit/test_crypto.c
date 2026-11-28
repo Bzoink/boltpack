@@ -474,6 +474,11 @@ static void test_limits_budget_hash(void)
         CHECK(nz == 0);                       /* final wipes the context */
         CHECK(bp_hash_init(&c, aead, NULL, NULL, 0, 0) == BP_CRYPTO_E_ARG);
         CHECK(bp_hash_init(&c, aead, key, NULL, 0, 16) == BP_CRYPTO_E_ARG);                 /* a keyed hash needs a label */
+        { bp_part q1, q2; bp_uint8 z1[16];                                              /* a label may not contain a 00 byte (draft 2) */
+          q1.p = (const bp_uint8 *)"X"; q1.n = 1; q2.p = (const bp_uint8 *)"rify\0X"; q2.n = 6;
+          CHECK(bp_hk(aead, key, (const bp_uint8 *)"bp8/ve\0rify", 10, &q1, 1, z1, 16) == BP_CRYPTO_E_ARG);
+          CHECK(bp_hk(aead, key, (const bp_uint8 *)"bp8/ve", 6, &q2, 1, z1, 16) == BP_CRYPTO_OK);
+          CHECK(bp_hash_init(&c, aead, key, (const bp_uint8 *)"a\0b", 3, 16) == BP_CRYPTO_E_ARG); }
         CHECK(bp_hash_init(&c, aead, NULL, (const bp_uint8 *)"x", 1, 16) == BP_CRYPTO_E_ARG); /* and an unkeyed one has none */
     }
 }

@@ -113,6 +113,7 @@ static int hash_parts(int aead, const bp_uint8 *key32, const bp_uint8 *label, bp
         if (parts[i].n != 0 && parts[i].p == NULL) return BP_CRYPTO_E_ARG;
     if (key32 == NULL ? (label != NULL || label_len != 0) : (label == NULL || label_len == 0 || label_len > BP_LABEL_MAX))
         return BP_CRYPTO_E_ARG;
+    if (key32 != NULL && memchr(label, 0, label_len) != NULL) return BP_CRYPTO_E_ARG;   /* S1 hashes label || 00 || data: a 00 in the label would blur the boundary */
     if (!bp_suite_available(aead)) return BP_CRYPTO_E_UNSUPPORTED;
     if (aead == BP_SUITE_S2) {
         bp_xof x;
@@ -165,6 +166,7 @@ int bp_hash_init(bp_hash_ctx *c, int aead, const bp_uint8 *key32, const bp_uint8
     if (c == NULL || outlen == 0) return BP_CRYPTO_E_ARG;
     if (key32 == NULL ? (label != NULL || label_len != 0) : (label == NULL || label_len == 0 || label_len > BP_LABEL_MAX))
         return BP_CRYPTO_E_ARG;
+    if (key32 != NULL && memchr(label, 0, label_len) != NULL) return BP_CRYPTO_E_ARG;   /* S1 hashes label || 00 || data: a 00 in the label would blur the boundary */
     if (!bp_suite_available(aead)) return BP_CRYPTO_E_UNSUPPORTED;
     memset(c, 0, sizeof *c);
     c->aead = aead;
