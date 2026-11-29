@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""The Linux CLI with encryption (make ENABLE_ENCRYPTION=1): reading encrypted archives.
+
+usage: python3 -I test/check_enc_cli.py PATH_TO_boltpack_with_encryption [PATH_TO_default_boltpack]
+
+Archives are written by the Python oracle (test/bp8_bytes.py), so this checks the CLI against the format, not
+against itself.  Covered: key files (raw, hex, with line endings) and descriptors; passwords from a file (with and
+without a line ending), a descriptor, the environment and a terminal prompt (right, wrong then right, nothing); the
+exit status 3 for a missing or wrong secret, without hanging when there is no terminal; exit status 4 and
+--allow-plaintext for an archive that is not encrypted; keygen; that a secret cannot be given on the command line;
+NFC normalisation of a typed password; and that a default build is unchanged.
+"""
+import os
+import pty
+import select
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import bp8_bytes as B
+import bp8_password as P
+import check_bp8_bytes as C
+
+bp = os.path.abspath(sys.argv[1])
+bp_plain = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else None
+total = fails = 0
+PW = "correct horse battery staple"
+
+
+def check(name, ok, detail=""):
+    global total, fails
+    total += 1
+    if not ok:
+        fails += 1
+        print("FAIL", name, detail)
+
+
+def run(args, stdin=b"", env=None, pass_fds=(), timeout=60, cwd=None):
+    e = dict(os.environ)
+    e.pop("BOLTPACK_PW", None)
+    if env:
+        e.update(env)
+    r = subprocess.run([bp] + args, input=stdin, capture_output=True, timeout=timeout, env=e, pass_fds=pass_fds, cwd=cwd)
+    return r.returncode, r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
+
+
+def prompted(args, answers, timeout=60):
+    """Run the CLI on a pseudo-terminal; send each answer when a prompt shows; return (status, output)."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execv(bp, [bp] + args)
+    out = b""
+    sent = 0
+    end = time.time() + timeout
+    status = None
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], 0.2)
+        if r:
+            try:
+                data = os.read(fd, 4096)
+            except OSError:
+                data = b""
+            if not data:
+                break
+            out += data
+            if out.rstrip().endswith(b"assword:") and sent < len(answers):
+                os.write(fd, answers[sent].encode() + b"\n" if answers[sent] is not None else b"\x04")
+                sent += 1
+                out += b"|"
+        else:
+            p, st = os.waitpid(pid, os.WNOHANG)
+            if p:
+                status = st
+                break
+    if status is None:
+        for _ in range(100):                       # the child has closed its terminal: it is exiting
+            p, st = os.waitpid(pid, os.WNOHANG)
+            if p:
+                status = st
+                break
+            time.sleep(0.05)
+    if status is None:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        _, status = os.waitpid(pid, 0)
+        return -999, out.decode(errors="replace")
+    return os.waitstatus_to_exitcode(status), out.decode(errors="replace")
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="encli_") as d:
+        def put(name, data, mode=None):
+            p = os.path.join(d, name)
+            open(p, "wb").write(data)
+            if mode is not None:
+                os.chmod(p, mode)
+            return p
+
+        ents = [C.entry("hello.txt", payload=b"Hello, BoltPack!\n"), C.entry("dir/big.bin", 6000, 1024, 3), C.entry("dir/", payload=b"", etype=4, flags=0xC1ED)]
+        want = {b"hello.txt": b"Hello, BoltPack!\n", b"dir/big.bin": C.pattern(6000, 3)}
+        s2 = put("s2.bp8", B.write_set(ents, C.KEY, 2, salt=C.SALT).volumes[0])
+        s1 = put("s1.bp8", B.write_set(ents, C.KEY, 1, salt=C.SALT).volumes[0])
+        e1 = put("e1.bp8", B.write_set(ents, P.password_bytes(PW.encode()), 1, kdf=1, norm=1, m=256, t=1, lanes=1, salt=C.SALT).volumes[0])
+        raw_key = put("key.raw", C.KEY)
+        hex_key = put("key.hex", C.KEY.hex().encode() + b"\n")
+        crlf_key = put("key.crlf", C.KEY.hex().upper().encode() + b"\r\n")
+        bad_key = put("key.bad", b"not a key")
+
+        # ---- keys
+        for label, kf in (("raw", raw_key), ("hex", hex_key), ("hex with CRLF", crlf_key)):
+            for nm, arc in (("S2", s2), ("S1", s1)):
+                rc, out, err = run(["list", "--key-file", kf, arc])
+                check("key file (%s), %s: list" % (label, nm), rc == 0 and "hello.txt" in out and "dir/big.bin" in out, "%d %s %s" % (rc, out[:80], err[:80]))
+        rc, out, err = run(["list", "--key-fd", "3", s2], pass_fds=())
+        r, w = os.pipe()
+        os.write(w, C.KEY.hex().encode() + b"\n")
+        os.close(w)
+        rc, out, err = run(["list", "--key-fd", str(r), s2], pass_fds=(r,))
+        os.close(r)
+        check("key from a descriptor", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:80]))
+        rc, out, err = run(["list", "--key-file", bad_key, s2])
+        check("a malformed key file is refused", rc == 1 and "32 bytes or 64" in err, "%d %s" % (rc, err[:80]))
+        rc, out, err = run(["list", "--key-file", os.path.join(d, "missing"), s2])
+        check("a missing key file is refused", rc == 1 and "cannot read" in err, "%d %s" % (rc, err[:80]))
+        wrong = put("key.wrong", bytes(32).hex().encode())
+        rc, out, err = run(["list", "--key-file", wrong, s2])
+        check("a wrong key: exit 3 and a message", rc == 3 and "does not open" in err, "%d %s" % (rc, err[:100]))
+        # extract and test
+        outdir = os.path.join(d, "out")
+        os.mkdir(outdir)
+        rc, out, err = run(["extract", "-o", outdir, "--key-file", raw_key, s2])
+        got = {}
+        for root, _, files in os.walk(outdir):
+            for f in files:
+                got[os.path.relpath(os.path.join(root, f), outdir).encode()] = open(os.path.join(root, f), "rb").read()
+        check("extract writes the decrypted files", rc == 0 and got == want, "%d %s %s" % (rc, sorted(got), err[:80]))
+        rc, out, err = run(["test", "--key-file", raw_key, s1])
+        check("test an encrypted archive", rc == 0 and "OK" in out, "%d %s %s" % (rc, out[-80:], err[:80]))
+        rc, out, err = run(["info", "--key-file", raw_key, s2])
+        check("info an encrypted archive", rc == 0, "%d %s" % (rc, err[:80]))
+
+        # ---- passwords
+        pwf = put("pw.lf", PW.encode() + b"\n")
+        pwc = put("pw.crlf", PW.encode() + b"\r\n")
+        pwn = put("pw.none", PW.encode())
+        for nm, f in (("LF", pwf), ("CR LF", pwc), ("no line ending", pwn)):
+            rc, out, err = run(["list", "--password-file", f, e1])
+            check("password file (%s)" % nm, rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:100]))
+        r, w = os.pipe()
+        os.write(w, PW.encode() + b"\n")
+        os.close(w)
+        rc, out, err = run(["list", "--password-fd", str(r), e1], pass_fds=(r,))
+        os.close(r)
+        check("password from a descriptor", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["list", "--password-env", "BOLTPACK_PW", e1], env={"BOLTPACK_PW": PW})
+        check("password from the environment", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["list", "--password-env", "BOLTPACK_PW", e1])
+        check("an unset environment variable is refused", rc == 1 and "not set" in err, "%d %s" % (rc, err[:100]))
+        badpw = put("pw.bad", b"not the password\n")
+        t0 = time.time()
+        rc, out, err = run(["list", "--password-file", badpw, e1])
+        check("a wrong password: exit 3 and a message", rc == 3 and "does not open" in err, "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["list", e1], stdin=b"")
+        check("no secret and no terminal: exit 3, no hang", rc == 3 and "encrypted" in err and time.time() - t0 < 30, "%d %s" % (rc, err[:120]))
+        rc, out, err = run(["extract", "-o", outdir, e1])
+        check("extract without a secret and without a terminal: exit 3", rc == 3, "%d %s" % (rc, err[:100]))
+        # a password containing a combining sequence is normalised like the typed composed one
+        comp = "précis sécurité"
+        e1n = put("e1n.bp8", B.write_set(ents, P.password_bytes(comp.encode()), 1, kdf=1, norm=1, m=256, t=1, lanes=1, salt=C.SALT).volumes[0])
+        decomposed = put("pw.nfd", unicodedata_nfd(comp).encode() + b"\n")
+        rc, out, err = run(["list", "--password-file", decomposed, e1n])
+        check("a password typed with combining marks opens the archive made with the composed form (NFC)", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["list", "--password-file", pwf, s2])
+        check("a password given for an archive that needs a key: exit 3", rc == 3, "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["list", "--key-file", raw_key, e1])
+        check("a key given for an archive that needs a password: exit 3", rc == 3, "%d %s" % (rc, err[:100]))
+        # a password that cannot be used
+        empty = put("pw.empty", b"\n")
+        rc, out, err = run(["list", "--password-file", empty, e1])
+        check("an empty password is refused", rc == 1 and "not acceptable" in err, "%d %s" % (rc, err[:100]))
+        # two sources
+        rc, out, err = run(["list", "--password-file", pwf, "--key-file", raw_key, e1])
+        check("two secret sources are refused", rc == 1 and "give one of" in err, "%d %s" % (rc, err[:100]))
+        # the secret cannot be given on the command line
+        for opt in ("--password", "--key", "--passphrase"):
+            rc, out, err = run(["list", opt, PW, e1])
+            check("%s is not an option" % opt, rc == 1 and "unknown option" in err, "%d %s" % (rc, err[:100]))
+
+        # ---- the terminal prompt
+        rc, out = prompted(["list", e1], [PW])
+        check("prompt: the right password", rc == 0 and "hello.txt" in out, "%d %s" % (rc, out[-200:]))
+        rc, out = prompted(["list", e1], ["wrong one", PW])
+        check("prompt: a wrong password, then the right one", rc == 0 and "hello.txt" in out, "%d %s" % (rc, out[-200:]))
+        rc, out = prompted(["list", e1], ["a", "b", "c"])
+        check("prompt: three wrong passwords end with exit 3", rc == 3, "%d %s" % (rc, out[-200:]))
+        rc, out = prompted(["list", e1], [None])
+        check("prompt: end of input ends with exit 3", rc == 3, "%d %s" % (rc, out[-200:]))
+        rc, out = prompted(["list", e1], [PW])
+        check("prompt: the password is not echoed to the terminal", rc == 0 and PW not in out and "Password:" in out, out[-200:])
+
+        # ---- an archive that is not encrypted
+        src = os.path.join(d, "plain_src")
+        os.mkdir(src)
+        open(os.path.join(src, "p.txt"), "wb").write(b"plain data\n")
+        plain = os.path.join(d, "plain.bolt")
+        rc, out, err = run(["create", "--store", "plain.bolt", "plain_src"], cwd=d)
+        check("a plain archive can be created", rc == 0 and os.path.exists(plain), "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["list", plain])
+        check("a plain archive is read without options", rc == 0 and "p.txt" in out, "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["list", "--password-file", pwf, plain])
+        check("a plain archive with a password given: exit 4", rc == 4 and "not encrypted" in err and "--allow-plaintext" in err, "%d %s" % (rc, err[:140]))
+        rc, out, err = run(["list", "--key-file", raw_key, plain])
+        check("a plain archive with a key given: exit 4", rc == 4, "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["list", "--password-file", pwf, "--allow-plaintext", plain])
+        check("--allow-plaintext reads it", rc == 0 and "p.txt" in out, "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["extract", "-o", os.path.join(d, "o2"), "--key-file", raw_key, plain])
+        check("extract of a plain archive with a key given writes nothing", rc == 4 and not os.path.exists(os.path.join(d, "o2", "plain_src", "p.txt")), "%d" % rc)
+
+        # ---- keygen
+        kg = os.path.join(d, "new.key")
+        rc, out, err = run(["keygen", kg])
+        txt = open(kg, "rb").read() if os.path.exists(kg) else b""
+        check("keygen writes 64 hex digits and a line ending", rc == 0 and len(txt) == 65 and txt.endswith(b"\n") and all(c in b"0123456789abcdef" for c in txt[:64]), "%d %s" % (rc, err[:100]))
+        check("keygen: mode 0600", os.path.exists(kg) and stat.S_IMODE(os.stat(kg).st_mode) == 0o600)
+        rc2, out2, err2 = run(["keygen", kg])
+        check("keygen does not replace an existing file", rc2 == 1 and "--force" in err2 and open(kg, "rb").read() == txt, "%d %s" % (rc2, err2[:100]))
+        rc3, out3, err3 = run(["keygen", "--force", kg])
+        check("keygen --force replaces it, with a different key", rc3 == 0 and open(kg, "rb").read() != txt, "%d %s" % (rc3, err3[:100]))
+        key2 = bytes.fromhex(open(kg, "rb").read()[:64].decode())
+        arc = put("viakeygen.bp8", B.write_set(ents, key2, 2, salt=C.SALT).volumes[0])
+        rc, out, err = run(["list", "--key-file", kg, arc])
+        check("a generated key opens an archive sealed with it", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["keygen"])
+        check("keygen needs a file name", rc == 1, "%d" % rc)
+
+        # ---- a default build is unchanged
+        if bp_plain:
+            r = subprocess.run([bp_plain, "list", s2], capture_output=True, timeout=60)
+            check("a default build refuses format 8 as before", r.returncode == 1 and b"not archive format 7" in r.stderr, r.stderr.decode()[:100])
+            r = subprocess.run([bp_plain, "keygen", kg], capture_output=True, timeout=60)
+            check("a default build has no keygen", r.returncode == 1 and b"not compiled in" in r.stderr, r.stderr.decode()[:100])
+            r = subprocess.run([bp_plain, "list", "--key-file", raw_key, s2], capture_output=True, timeout=60)
+            check("a default build does not know the secret options", r.returncode == 1 and b"unknown option" in r.stderr)
+            r = subprocess.run([bp_plain, "list", plain], capture_output=True, timeout=60)
+            check("a default build reads a plain archive", r.returncode == 0 and b"p.txt" in r.stdout)
+    print("check_enc_cli: %d checks, %d failed" % (total, fails))
+    print("check_enc_cli: %s" % ("passed" if fails == 0 else "FAILED"))
+    return 1 if fails else 0
+
+
+def unicodedata_nfd(s):
+    import unicodedata
+    return unicodedata.normalize("NFD", s)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

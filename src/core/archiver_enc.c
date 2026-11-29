@@ -489,6 +489,7 @@ static int enc_open_set(encr_t *r)
         bp_uint8 set8[8];
         bp_write_le64(set8, r->set_id);
         rc = bp_keys_derive(&r->keys, verifier, &r->kp, set8, r->par->secret, r->par->secret_len, r->limits);
+        if (rc == BP_CRYPTO_E_ARG) return BP_ERR_PASSWORD;   /* a secret of the wrong kind: a password for a key archive */
         if (rc != BP_CRYPTO_OK) return enc_map_crypto(rc);
         if (!bp_ct_equal(verifier, k + 32, 16)) return BP_ERR_PASSWORD;
     }

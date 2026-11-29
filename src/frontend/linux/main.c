@@ -205,6 +205,7 @@ static fast_thread_policy_t g_fast_thread_policy = FAST_THREAD_AUTO;
 #ifdef BOLTPACK_NET
 #include "../common/bp_net_cli.h"
 #endif
+#include "enc_cli.h"
 
 /*
  * Path of the in-progress temp archive written by cmd_create.
@@ -422,7 +423,16 @@ static const char *bp_strerror(int code)
     case BP_ERR_IO:                return "I/O error";
     case BP_ERR_NOMEM:             return "out of memory";
     case BP_ERR_MAGIC:             return "not a BoltPack archive (bad magic)";
+#ifdef BOLTPACK_ENCRYPTION
+    case BP_ERR_VERSION:           return "unsupported archive version (this build reads archive formats 7 and 8)";
+    case BP_ERR_PASSWORD:          return "wrong or missing password or key";
+    case BP_ERR_UNSUPPORTED_CIPHER:return "unsupported encryption settings (or a cost above this reader's limits)";
+    case BP_ERR_NOT_ENCRYPTED:     return "the archive is not encrypted";
+    case BP_ERR_ENTROPY:           return "no random source is available for encryption";
+    case BP_ERR_KEY_BUDGET:        return "this archive has used up its key budget: extract it and create it again";
+#else
     case BP_ERR_VERSION:           return "unsupported archive version (this build reads archive format 7)";
+#endif
     case BP_ERR_CHECKSUM:          return "checksum mismatch";
     case BP_ERR_CORRUPT:           return "archive is corrupt";
     case BP_ERR_TRUNCATED:         return "unexpected end of file";
@@ -691,6 +701,8 @@ static char parse_command_name(const char *s)
         return '\0';
     if (s[1] == '\0')
         return s[0];
+    if (strcmp(s, "keygen") == 0)
+        return 'K';
     if (strcmp(s, "create") == 0)
         return 'c';
     if (strcmp(s, "add") == 0)
@@ -2139,7 +2151,7 @@ static int extract_preflight_archive(const bp_volume_source_t *src)
     extract_preflight_ctx_t ctx;
     int rc;
     memset(&ctx, 0, sizeof(ctx));
-    rc = bp_archive_list_volumes(src, extract_preflight_entry, &ctx);
+    rc = cli_list_volumes(src, extract_preflight_entry, &ctx);
     if (ctx.error != BP_OK) rc = ctx.error;
     if (rc == BP_OK) rc = bp_posix_preflight_finish(&ctx.paths);
     bp_posix_preflight_free(&ctx.paths);
@@ -2999,6 +3011,27 @@ static void usage_basic(void)
         "\nFor advanced compression and debug options, run: boltpack help advanced\n");
 }
 
+#ifdef BOLTPACK_ENCRYPTION
+static void usage_encryption(void)
+{
+    fprintf(stderr,
+        "\nEncrypted archives (experimental, format 8):\n"
+        "  keygen FILE      Make a new 256-bit key file (64 hex digits, mode 0600; --force replaces)\n"
+        "  A password or key is never given on the command line:\n"
+        "  --password-file FILE   read the password from FILE (one trailing line ending is dropped)\n"
+        "  --password-fd N        read the password from descriptor N\n");
+    fprintf(stderr,
+        "  --password-env NAME    read the password from the environment variable NAME\n"
+        "  --key-file FILE        use the key in FILE (32 bytes or 64 hex digits)\n"
+        "  --key-fd N             read the key from descriptor N\n"
+        "  --allow-plaintext      with a password or key given, also read an unencrypted archive\n");
+    fprintf(stderr,
+        "  With none of these, an encrypted archive asks for its password on the terminal.\n"
+        "  Exit status 3: the archive needs a password or key (none or a wrong one); 4: a\n"
+        "  password or key was given for an archive that is not encrypted.\n");
+}
+#endif
+
 static void usage_advanced(void)
 {
     fprintf(stderr,
@@ -3071,6 +3104,9 @@ static void usage_advanced(void)
         "  650M 700M                   CD-R\n"
         "  4G                          DVD; keeps volumes under the 4 GiB file\n"
         "                              limit of FAT32 and ISO 9660\n");
+#ifdef BOLTPACK_ENCRYPTION
+    usage_encryption();
+#endif
 }
 
 static void usage_targets(void)
@@ -3509,7 +3545,7 @@ static int cmd_list(const char *archive_name)
         list_ctx_t ctx;
         memset(&ctx, 0, sizeof(ctx));
 
-        rc = bp_archive_list_volumes(&src, list_cb, &ctx);
+        rc = cli_list_volumes(&src, list_cb, &ctx);
         vol_source_done(&vf);
 
         if (rc != BP_OK) {
@@ -3663,7 +3699,7 @@ static int cmd_extract(const char *archive_name, const char *out_dir,
         /* Nobody can be asked for media: make sure every volume is here
          * before anything is written. */
         bp_archive_info_t vinfo;
-        rc = bp_archive_info_volumes(&src, &vinfo, NULL);
+        rc = cli_info_volumes(&src, &vinfo, NULL);
         vol_source_done(&vf);
         if (rc == BP_OK && !vol_all_present(&vf, vinfo.volume_count))
             return 1;
@@ -3712,7 +3748,7 @@ static int cmd_extract(const char *archive_name, const char *out_dir,
 
     start = wall_time_seconds();
 
-    rc = bp_archive_extract_volumes(&src, extract_open, extract_done,
+    rc = cli_extract_volumes(&src, extract_open, extract_done,
                                     g_verbosity == VERB_DEFAULT ? progress_cb : NULL,
                                     &ctx);
     vol_source_done(&vf);
@@ -3781,7 +3817,7 @@ static int cmd_test(const char *archive_name)
     if (vol_source_open(&vf, &src, archive_name, g_pause) != 0) return 1;
     memset(&ctx, 0, sizeof(ctx));
 
-    rc = bp_archive_test_volumes(&src, test_cb, &ctx, NULL, NULL);
+    rc = cli_test_volumes(&src, test_cb, &ctx, NULL, NULL);
     vol_source_done(&vf);
 
     if (rc != BP_OK && rc != BP_ERR_CHECKSUM) {
@@ -3905,7 +3941,7 @@ static int cmd_info(const char *archive_name)
     int rc;
 
     if (vol_source_open(&vf, &src, archive_name, g_pause) != 0) return 1;
-    rc = bp_archive_info_volumes(&src, &info, &sidecars);
+    rc = cli_info_volumes(&src, &info, &sidecars);
     vol_source_done(&vf);
 
     if (rc != BP_OK) {
@@ -4898,7 +4934,19 @@ static int cmd_test_fluff(const char *input_file)
 
 /* ---- main -------------------------------------------------------------- */
 
+#ifdef BOLTPACK_ENCRYPTION
+static int cli_main(int argc, char **argv);
+
 int main(int argc, char **argv)
+{
+    int r = cli_main(argc, argv);
+    return (r != 0 && g_enc_exit != 0) ? g_enc_exit : r;
+}
+
+static int cli_main(int argc, char **argv)
+#else
+int main(int argc, char **argv)
+#endif
 {
     char command;
     bp_uint32 block_size = 0;
@@ -4918,6 +4966,9 @@ int main(int argc, char **argv)
     int target_auto_rename = 0;
     int codec_given = 0;
     int i;
+#ifdef BOLTPACK_ENCRYPTION
+    int enc_opt;
+#endif
 
     {
         struct timeval tv;
@@ -5183,6 +5234,10 @@ int main(int argc, char **argv)
                    strcmp(argv[i], "--dry-run") == 0) {
             dry_run = 1;
             i++;
+#ifdef BOLTPACK_ENCRYPTION
+        } else if ((enc_opt = enc_cli_take_option(&i, argc, argv)) != 0) {
+            if (enc_opt < 0) return 1;
+#endif
 #ifdef BOLTPACK_NET
         } else if (bp_net_cli_take_option(&i, argc, argv)) {
             /* consumed a network option */
@@ -5406,6 +5461,17 @@ int main(int argc, char **argv)
         return cmd_info(argv[i]);
     case 'd':
         return cmd_delete(argc - i, argv + i);
+    case 'K':
+#ifdef BOLTPACK_ENCRYPTION
+        if (i >= argc) {
+            fprintf(stderr, "boltpack: keygen requires the name of the key file to write\n");
+            return 1;
+        }
+        return cmd_keygen(argv[i], force);
+#else
+        fprintf(stderr, "boltpack: encryption support not compiled in (rebuild with ENABLE_ENCRYPTION=1)\n");
+        return 1;
+#endif
 #ifdef BOLTPACK_NET
     case 'L':
         return cmd_listen(out_dir, force);

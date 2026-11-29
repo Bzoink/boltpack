@@ -72,6 +72,24 @@ NET_OBJS     = $(BUILDDIR)/frontend/bp_net.o
 endif
 endif
 
+# ---- encrypted archives (format 8; linux frontend only, experimental) ---
+# ENABLE_ENCRYPTION=1 links the crypto layer, the format 8 reader and writer and the format 7/8 dispatcher into the
+# Linux CLI (-DBOLTPACK_ENCRYPTION).  Off by default: until the cryptographic review of decision D10 the feature is
+# an opt-in build, and a default build is what it always was.
+ENABLE_ENCRYPTION ?= 0
+ENC_CPPFLAGS =
+ENC_OBJS     =
+CRYPTODIR    = $(COREDIR)/crypto
+ifeq ($(FRONTEND),linux)
+ifeq ($(ENABLE_ENCRYPTION),1)
+ENC_CPPFLAGS = -DBOLTPACK_ENCRYPTION -DBP_CRYPTO_S1 -DBP_ENC_CODECS
+ENC_OBJS     = $(BUILDDIR)/core/archive_any.o $(BUILDDIR)/core/archiver_enc.o \
+               $(BUILDDIR)/crypto/bp_cutil.o $(BUILDDIR)/crypto/bp_crypto.o $(BUILDDIR)/crypto/bp_entropy.o \
+               $(BUILDDIR)/crypto/bp_entropy_os_posix.o $(BUILDDIR)/crypto/bp_ascon_c89.o $(BUILDDIR)/crypto/bp_password.o \
+               $(BUILDDIR)/crypto/bp_s1.o $(BUILDDIR)/crypto/monocypher.o
+endif
+endif
+
 WIN32_BUILDDIR = build/win32
 WIN64_BUILDDIR = build/win64
 TOTALCMD_PLUGIN_README = packaging/totalcmd-plugin/README.txt
@@ -85,7 +103,7 @@ CORE_OBJS  = $(BUILDDIR)/core/archiver.o \
 
 FRONT_OBJS = $(BUILDDIR)/frontend/main.o $(NET_OBJS)
 
-OBJS       = $(CORE_OBJS) $(FRONT_OBJS) $(BOLTLZ_OBJS)
+OBJS       = $(CORE_OBJS) $(FRONT_OBJS) $(BOLTLZ_OBJS) $(ENC_OBJS)
 TARGET     = $(BUILDDIR)/boltpack
 
 # Run all recipe lines for a target in a single shell invocation.
@@ -104,7 +122,7 @@ $(BUILDDIR)/.config: FORCE_CONFIG | $(BUILDDIR)
 	@printf '%s\n' \
 	    'CC=$(CC)' 'CFLAGS=$(CFLAGS)' 'LDFLAGS=$(LDFLAGS)' \
 	    'ENABLE_FAST_FLUFF=$(ENABLE_FAST_FLUFF)' \
-	    'ENABLE_NET=$(ENABLE_NET)' \
+	    'ENABLE_NET=$(ENABLE_NET)' 'ENABLE_ENCRYPTION=$(ENABLE_ENCRYPTION)' \
 	    'FAST_FLUFF_CPPFLAGS=$(FAST_FLUFF_CPPFLAGS)' \
 	    'FAST_FLUFF_LDFLAGS=$(FAST_FLUFF_LDFLAGS)' \
 	    'FLUFF_NATIVE_FLAGS=$(FLUFF_NATIVE_FLAGS)' \
@@ -114,7 +132,7 @@ $(BUILDDIR)/.config: FORCE_CONFIG | $(BUILDDIR)
 	    | cmp -s - $@ || printf '%s\n' \
 	    'CC=$(CC)' 'CFLAGS=$(CFLAGS)' 'LDFLAGS=$(LDFLAGS)' \
 	    'ENABLE_FAST_FLUFF=$(ENABLE_FAST_FLUFF)' \
-	    'ENABLE_NET=$(ENABLE_NET)' \
+	    'ENABLE_NET=$(ENABLE_NET)' 'ENABLE_ENCRYPTION=$(ENABLE_ENCRYPTION)' \
 	    'FAST_FLUFF_CPPFLAGS=$(FAST_FLUFF_CPPFLAGS)' \
 	    'FAST_FLUFF_LDFLAGS=$(FAST_FLUFF_LDFLAGS)' \
 	    'FLUFF_NATIVE_FLAGS=$(FLUFF_NATIVE_FLAGS)' \
@@ -158,6 +176,17 @@ dos-host-test:
 	    --boltpack build/dos-host-test/boltpack --linux-boltpack build/linux/boltpack
 	python3 test/check_volumes.py --boltpack build/dos-host-test/boltpack \
 	    --flavor dos
+
+# The Linux CLI with encryption (opt-in build, experimental): reading encrypted archives through every secret
+# route (key file, descriptor, password file, environment, terminal prompt), exit statuses, keygen, and that a default
+# build is unchanged.  Also run under AddressSanitizer and UBSan.
+.PHONY: enc-cli-test
+enc-cli-test:
+	$(MAKE) ENABLE_ENCRYPTION=1 BUILDDIR=build/linux-enc TARGET=build/linux-enc/boltpack all
+	$(MAKE) ENABLE_ENCRYPTION=0 BUILDDIR=build/linux-plain TARGET=build/linux-plain/boltpack all
+	python3 -I test/check_enc_cli.py build/linux-enc/boltpack build/linux-plain/boltpack
+	$(MAKE) ENABLE_ENCRYPTION=1 CFLAGS='$(DEBUG_CFLAGS)' LDFLAGS='$(DEBUG_LDFLAGS)' BUILDDIR=build/linux-enc-asan TARGET=build/linux-enc-asan/boltpack all
+	python3 -I test/check_enc_cli.py build/linux-enc-asan/boltpack build/linux-plain/boltpack
 
 # QNX, unidentified/pre-7.3 AIX, HP-UX, IRIX, NeXTSTEP, SCO, and Tru64 have no
 # openat() family, so they extract by pathname, which cannot stop another
@@ -272,6 +301,30 @@ $(BUILDDIR)/core/%.o: $(COREDIR)/%.c $(BUILDDIR)/.version $(BUILDDIR)/.config | 
 
 $(BUILDDIR)/core/bp_codepage.o: $(COREDIR)/bp_sjis_table.h
 
+# The encryption objects (ENABLE_ENCRYPTION=1): the format 8 reader/writer and the dispatcher are strict C89 like the
+# rest of the core; the crypto layer is C89 except the S1 suite (BLAKE2b, XChaCha20, Argon2id from the vendored
+# Monocypher), which needs C99.
+$(BUILDDIR)/core/archive_any.o $(BUILDDIR)/core/archiver_enc.o: $(BUILDDIR)/core/%.o: $(COREDIR)/%.c $(BUILDDIR)/.config | $(BUILDDIR)/core
+	$(CC) $(CFLAGS) $(ENC_CPPFLAGS) -I$(COREDIR) -c -o $@ $<
+
+$(BUILDDIR)/crypto/bp_s1.o: $(CRYPTODIR)/bp_s1.c $(BUILDDIR)/.config | $(BUILDDIR)/crypto
+	$(CC) -std=c99 -O2 -ffunction-sections -fdata-sections -DBP_CRYPTO_S1 -I$(CRYPTODIR) -c -o $@ $<
+
+$(BUILDDIR)/crypto/monocypher.o: $(CRYPTODIR)/vendor/monocypher/monocypher.c $(BUILDDIR)/.config | $(BUILDDIR)/crypto
+	$(CC) -std=c99 -O2 -ffunction-sections -fdata-sections -c -o $@ $<
+
+$(BUILDDIR)/crypto/%.o: $(CRYPTODIR)/%.c $(BUILDDIR)/.config | $(BUILDDIR)/crypto
+	$(CC) -std=c99 -O2 -ffunction-sections -fdata-sections -DBP_CRYPTO_S1 -I$(CRYPTODIR) -c -o $@ $<
+
+$(BUILDDIR)/crypto/vendor_monocypher_dummy:
+	@true
+
+$(BUILDDIR)/crypto/%.o: $(CRYPTODIR)/%.c $(BUILDDIR)/.config | $(BUILDDIR)/crypto
+	$(CC) $(CFLAGS) -DBP_CRYPTO_S1 -I$(CRYPTODIR) -I$(CRYPTODIR)/vendor/ascon-c/ref -c -o $@ $<
+
+$(BUILDDIR)/crypto:
+	mkdir -p $@
+
 # archiver.c uses OpenMP for both parallel Fluff and BoltLZ batch paths.
 $(BUILDDIR)/core/archiver.o: $(COREDIR)/archiver.c $(COREDIR)/archiver.h $(COREDIR)/bp_types.h $(BUILDDIR)/.version $(BUILDDIR)/.config | $(BUILDDIR)/core
 	$(CC) $(CFLAGS) $(FAST_FLUFF_CPPFLAGS) $(FAST_FLUFF_LDFLAGS) -I$(COREDIR) -c -o $@ $<
@@ -295,9 +348,9 @@ $(BUILDDIR)/core/fluff_fast.o: $(COREDIR)/fluff_fast.c $(BUILDDIR)/.config | $(B
 	    -I$(COREDIR) -c -o $@ $<
 
 $(BUILDDIR)/frontend/%.o: $(FRONTDIR)/%.c $(BUILDDIR)/.version $(BUILDDIR)/.config | $(BUILDDIR)/frontend
-	$(CC) $(CFLAGS) $(FAST_FLUFF_CPPFLAGS) $(FAST_FLUFF_LDFLAGS) $(NET_CPPFLAGS) -I$(COREDIR) -c -o $@ $<
+	$(CC) $(CFLAGS) $(FAST_FLUFF_CPPFLAGS) $(FAST_FLUFF_LDFLAGS) $(NET_CPPFLAGS) $(ENC_CPPFLAGS) -I$(COREDIR) -c -o $@ $<
 
-$(BUILDDIR)/frontend/main.o: src/frontend/posix/extract_paths.h \
+$(BUILDDIR)/frontend/main.o: src/frontend/linux/enc_cli.h src/frontend/posix/extract_paths.h \
 	                          src/frontend/posix/archive_preflight.h \
 	                          src/frontend/posix/linux_xattr.h \
 	                          src/frontend/posix/linux_native_create.h \
@@ -4354,6 +4407,7 @@ RECOVER_OBJS   = $(patsubst src/tools/recover/%.c,$(RECOVER_DIR)/obj/%.o,$(RECOV
 .PHONY: crypto-test
 crypto-test:
 	sh test/run_crypto_tests.sh
+	$(MAKE) enc-cli-test
 
 # Phase 1b: the strict C89 Ascon run on emulated 16-bit and 68k hardware (emulators needed; not part of crypto-test).
 #   make crypto-dos-test                  Open Watcom 8086 build under DOSBox-X: known answers, both limb widths

@@ -1,0 +1,385 @@
+/*
+ * enc_cli.h -- encrypted archives (format 8) in the Linux CLI
+ *
+ * Included by main.c.  Everything below exists only when the CLI is built with ENABLE_ENCRYPTION=1
+ * (-DBOLTPACK_ENCRYPTION); otherwise the cli_*_volumes names are the format 7 functions themselves and a build is
+ * exactly what it was.  The feature is experimental until the cryptographic review of decision D10.
+ *
+ * Secrets never travel on the command line: a password comes from a terminal prompt, a file, a descriptor or an
+ * environment variable; a key from a key file or a descriptor.  Exit status: 1 for errors as before, 3 when the
+ * archive needs a password or key (none, or a wrong one), 4 when a password or key was given for an archive that
+ * is not encrypted (--allow-plaintext reads it anyway).
+ *
+ * Copyright (C) 2026 Tony Mattsson
+ * Licensed under the BSD 2-Clause License
+ */
+
+#ifndef BP_LINUX_ENC_CLI_H
+#define BP_LINUX_ENC_CLI_H
+
+#ifndef BOLTPACK_ENCRYPTION
+
+#define cli_list_volumes    bp_archive_list_volumes
+#define cli_info_volumes    bp_archive_info_volumes
+#define cli_extract_volumes bp_archive_extract_volumes
+#define cli_test_volumes    bp_archive_test_volumes
+
+#else
+
+#include <termios.h>
+#include "../../core/archive_any.h"
+#include "../../core/crypto/bp_password.h"
+#include "../../core/crypto/bp_entropy.h"
+
+#define EXIT_NEEDS_SECRET   3
+#define EXIT_NOT_ENCRYPTED  4
+#define ENC_SECRET_MAX      1024U
+
+static const char *g_enc_password_file = NULL;
+static int         g_enc_password_fd = -1;
+static const char *g_enc_password_env = NULL;
+static const char *g_enc_key_file = NULL;
+static int         g_enc_key_fd = -1;
+static int         g_enc_allow_plain = 0;
+static int         g_enc_exit = 0;             /* 0, or the exit status the wrappers ask for */
+
+static bp_uint8    g_enc_secret[ENC_SECRET_MAX];
+static bp_uint32   g_enc_secret_len = 0;
+static int         g_enc_have_secret = 0;
+static int         g_enc_explicit_done = 0;    /* the options' secret has been loaded (or failed) */
+static int         g_enc_explicit_failed = 0;
+static int         g_enc_prompted = 0;         /* the current secret was typed (so a wrong one may be retyped) */
+
+static void enc_forget_secret(void)
+{
+    memset(g_enc_secret, 0, sizeof g_enc_secret);
+    g_enc_secret_len = 0;
+    g_enc_have_secret = 0;
+}
+
+/* Options of the encryption feature.  Returns 1 if argv[*i] was one (and advances *i), 0 if not, -1 on a bad value. */
+static int enc_cli_take_option(int *i, int argc, char **argv)
+{
+    const char *a = argv[*i];
+    if (strcmp(a, "--allow-plaintext") == 0) { g_enc_allow_plain = 1; (*i)++; return 1; }
+    if (strcmp(a, "--password-file") == 0 || strcmp(a, "--password-fd") == 0 || strcmp(a, "--password-env") == 0 ||
+        strcmp(a, "--key-file") == 0 || strcmp(a, "--key-fd") == 0) {
+        if (*i + 1 >= argc) {
+            fprintf(stderr, "boltpack: %s needs a value\n", a);
+            return -1;
+        }
+        if (strcmp(a, "--password-file") == 0) g_enc_password_file = argv[*i + 1];
+        else if (strcmp(a, "--password-env") == 0) g_enc_password_env = argv[*i + 1];
+        else if (strcmp(a, "--key-file") == 0) g_enc_key_file = argv[*i + 1];
+        else {
+            char *end;
+            long v = strtol(argv[*i + 1], &end, 10);
+            if (*end != '\0' || v < 0 || v > 1023) {
+                fprintf(stderr, "boltpack: %s needs a file descriptor number\n", a);
+                return -1;
+            }
+            if (strcmp(a, "--password-fd") == 0) g_enc_password_fd = (int)v;
+            else g_enc_key_fd = (int)v;
+        }
+        *i += 2;
+        return 1;
+    }
+    return 0;
+}
+
+/* Read a descriptor to its end into buf (cap bytes); returns the length, or -1 if it is larger or unreadable. */
+static long enc_read_fd(int fd, bp_uint8 *buf, size_t cap)
+{
+    size_t n = 0;
+    for (;;) {
+        ssize_t got;
+        if (n >= cap) {
+            bp_uint8 extra;
+            got = read(fd, &extra, 1);
+            return got == 0 ? (long)n : -1L;
+        }
+        got = read(fd, buf + n, cap - n);
+        if (got < 0) return -1L;
+        if (got == 0) return (long)n;
+        n += (size_t)got;
+    }
+}
+
+static int enc_hexval(int c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* A key file holds the 32 key bytes, or 64 hexadecimal digits (spaces and a line ending after them are ignored). */
+static int enc_decode_key(const bp_uint8 *raw, size_t n, bp_uint8 key[32])
+{
+    size_t i, digits = 0;
+    if (n == 32U) { memcpy(key, raw, 32); return 0; }
+    while (n > 0 && (raw[n - 1] == '\n' || raw[n - 1] == '\r' || raw[n - 1] == ' ' || raw[n - 1] == '\t')) n--;
+    if (n != 64U) return -1;
+    for (i = 0; i < 64; i += 2) {
+        int h = enc_hexval(raw[i]), l = enc_hexval(raw[i + 1]);
+        if (h < 0 || l < 0) return -1;
+        key[digits++] = (bp_uint8)((h << 4) | l);
+    }
+    return 0;
+}
+
+static void enc_set_secret(const bp_uint8 *p, bp_uint32 n)
+{
+    memcpy(g_enc_secret, p, n);
+    g_enc_secret_len = n;
+    g_enc_have_secret = 1;
+}
+
+/* Load the secret the options name, if any.  Returns 1 if there is one, 0 if none was named, -1 on an error that
+ * has been reported. */
+static int enc_load_explicit(void)
+{
+    bp_uint8 raw[ENC_SECRET_MAX * 4];
+    bp_uint8 out[BP_PASSWORD_MAX];
+    bp_uint32 olen = 0;
+    long n;
+    int sources = (g_enc_password_file != NULL) + (g_enc_password_fd >= 0) + (g_enc_password_env != NULL) +
+                  (g_enc_key_file != NULL) + (g_enc_key_fd >= 0);
+    int pwrc;
+
+    if (g_enc_explicit_done) return g_enc_explicit_failed ? -1 : g_enc_have_secret;
+    g_enc_explicit_done = 1;
+    if (sources == 0) return 0;
+    if (sources > 1) {
+        fprintf(stderr, "boltpack: give one of --password-file, --password-fd, --password-env, --key-file, --key-fd\n");
+        g_enc_explicit_failed = 1;
+        return -1;
+    }
+    if (g_enc_key_file != NULL || g_enc_key_fd >= 0) {
+        bp_uint8 key[32];
+        if (g_enc_key_file != NULL) {
+            int fd = open(g_enc_key_file, O_RDONLY);
+            if (fd < 0) { fprintf(stderr, "boltpack: cannot read key file %s: %s\n", g_enc_key_file, strerror(errno)); g_enc_explicit_failed = 1; return -1; }
+            n = enc_read_fd(fd, raw, 512);
+            close(fd);
+        } else {
+            n = enc_read_fd(g_enc_key_fd, raw, 512);
+        }
+        if (n < 0 || enc_decode_key(raw, (size_t)n, key) != 0) {
+            fprintf(stderr, "boltpack: a key is 32 bytes or 64 hexadecimal digits\n");
+            memset(raw, 0, sizeof raw);
+            g_enc_explicit_failed = 1;
+            return -1;
+        }
+        enc_set_secret(key, 32);
+        memset(key, 0, sizeof key);
+        memset(raw, 0, sizeof raw);
+        return 1;
+    }
+    if (g_enc_password_env != NULL) {
+        const char *v = getenv(g_enc_password_env);
+        if (v == NULL) {
+            fprintf(stderr, "boltpack: environment variable %s is not set\n", g_enc_password_env);
+            g_enc_explicit_failed = 1;
+            return -1;
+        }
+        pwrc = bp_password_bytes((const bp_uint8 *)v, (bp_uint32)strlen(v), BP_PW_FROM_PROMPT, out, &olen);
+    } else {
+        if (g_enc_password_file != NULL) {
+            int fd = open(g_enc_password_file, O_RDONLY);
+            if (fd < 0) { fprintf(stderr, "boltpack: cannot read password file %s: %s\n", g_enc_password_file, strerror(errno)); g_enc_explicit_failed = 1; return -1; }
+            n = enc_read_fd(fd, raw, BP_PASSWORD_MAX + 4U);
+            close(fd);
+        } else {
+            n = enc_read_fd(g_enc_password_fd, raw, BP_PASSWORD_MAX + 4U);
+        }
+        if (n < 0) {
+            fprintf(stderr, "boltpack: cannot read the password (unreadable, or longer than %u bytes)\n", (unsigned)BP_PASSWORD_MAX);
+            g_enc_explicit_failed = 1;
+            return -1;
+        }
+        pwrc = bp_password_bytes((const bp_uint8 *)raw, (bp_uint32)n, BP_PW_FROM_FILE, out, &olen);
+    }
+    memset(raw, 0, sizeof raw);
+    if (pwrc != BP_PW_OK) {
+        fprintf(stderr, "boltpack: the password is not acceptable: %s\n",
+                pwrc == BP_PW_E_MALFORMED ? "not valid UTF-8" : pwrc == BP_PW_E_EMPTY ? "empty" :
+                pwrc == BP_PW_E_NUL ? "contains a NUL character" : pwrc == BP_PW_E_TOO_LONG ? "longer than 1,024 bytes" : "internal error");
+        g_enc_explicit_failed = 1;
+        return -1;
+    }
+    enc_set_secret(out, olen);
+    memset(out, 0, sizeof out);
+    return 1;
+}
+
+/* Prompt on the terminal without echo; returns 0 with the line (no line ending) in buf, -1 if there is no terminal or
+ * nothing was typed. */
+static int enc_prompt(const char *prompt, char *buf, size_t cap)
+{
+    int fd = open("/dev/tty", O_RDWR | O_NOCTTY);
+    struct termios oldt, newt;
+    size_t n = 0;
+    int have_t = 0, ok = 0;
+
+    if (fd < 0) {
+        if (!isatty(0)) return -1;
+        fd = 0;
+    }
+    if (tcgetattr(fd, &oldt) == 0) {
+        newt = oldt;
+        newt.c_lflag &= ~(tcflag_t)ECHO;
+        if (tcsetattr(fd, TCSAFLUSH, &newt) == 0) have_t = 1;
+    }
+    if (write(fd == 0 ? 2 : fd, prompt, strlen(prompt)) < 0) { /* the terminal may be gone; reading will say so */ }
+    while (n + 1 < cap) {
+        char c;
+        ssize_t got = read(fd, &c, 1);
+        if (got <= 0) { ok = n > 0; break; }
+        if (c == '\n') { ok = 1; break; }
+        if (c != '\r') buf[n++] = c;
+    }
+    buf[n] = '\0';
+    if (have_t) tcsetattr(fd, TCSAFLUSH, &oldt);
+    if (write(fd == 0 ? 2 : fd, "\n", 1) < 0) { /* nothing to do */ }
+    if (fd != 0) close(fd);
+    return ok ? 0 : -1;
+}
+
+/* Ask for a password (twice when `confirm`) and keep it as the secret; 0 on success, -1 if there is no terminal or the
+ * password is not acceptable or the two do not match. */
+static int enc_prompt_secret(int confirm)
+{
+    char line[BP_PASSWORD_MAX * 2U + 16U], again[BP_PASSWORD_MAX * 2U + 16U];
+    bp_uint8 out[BP_PASSWORD_MAX];
+    bp_uint32 olen = 0;
+    int rc;
+
+    if (enc_prompt("Password: ", line, sizeof line) != 0) return -1;
+    if (confirm) {
+        if (enc_prompt("Repeat password: ", again, sizeof again) != 0 || strcmp(line, again) != 0) {
+            memset(line, 0, sizeof line);
+            memset(again, 0, sizeof again);
+            fprintf(stderr, "boltpack: the two passwords differ\n");
+            return -2;
+        }
+        memset(again, 0, sizeof again);
+    }
+    rc = bp_password_bytes((const bp_uint8 *)line, (bp_uint32)strlen(line), BP_PW_FROM_PROMPT, out, &olen);
+    memset(line, 0, sizeof line);
+    if (rc != BP_PW_OK) {
+        fprintf(stderr, "boltpack: the password is not acceptable: %s\n",
+                rc == BP_PW_E_MALFORMED ? "not valid UTF-8" : rc == BP_PW_E_EMPTY ? "empty" :
+                rc == BP_PW_E_NUL ? "contains a NUL character" : rc == BP_PW_E_TOO_LONG ? "longer than 1,024 bytes" : "internal error");
+        return -2;
+    }
+    enc_set_secret(out, olen);
+    memset(out, 0, sizeof out);
+    g_enc_prompted = 1;
+    return 0;
+}
+
+static const bp_any_params_t *enc_params(void)
+{
+    static bp_any_params_t p;
+    memset(&p, 0, sizeof p);
+    p.secret = g_enc_have_secret ? g_enc_secret : NULL;
+    p.secret_len = g_enc_secret_len;
+    p.allow_plaintext = g_enc_allow_plain;
+    return &p;
+}
+
+/* After a failed operation: say what the status means for the user and choose the exit status. */
+static void enc_note_rc(int rc)
+{
+    if (rc == BP_ERR_PASSWORD) {
+        g_enc_exit = EXIT_NEEDS_SECRET;
+        if (!g_enc_have_secret)
+            fprintf(stderr, "boltpack: this archive is encrypted: give its password (--password-file, --password-fd, "
+                            "--password-env, or type it when asked on a terminal) or its key (--key-file, --key-fd)\n");
+        else
+            fprintf(stderr, "boltpack: that password or key does not open this archive (or its key header was altered)\n");
+    } else if (rc == BP_ERR_NOT_ENCRYPTED) {
+        g_enc_exit = EXIT_NOT_ENCRYPTED;
+        fprintf(stderr, "boltpack: this archive is not encrypted, but a password or key was given; "
+                        "add --allow-plaintext to read it anyway\n");
+    }
+}
+
+/* Run one of the any-format operations: the secret from the options goes in from the start; when the archive turns out
+ * to need one and none was given, ask for it on a terminal (up to three tries). */
+#define ENC_RETRY(CALL)                                                           \
+    {                                                                             \
+        int rc_, tries_ = 0;                                                      \
+        if (enc_load_explicit() < 0) { g_enc_exit = 1; return BP_ERR_INVALID_ARG; } \
+        for (;;) {                                                                \
+            rc_ = (CALL);                                                         \
+            if (rc_ == BP_ERR_PASSWORD && (!g_enc_have_secret || g_enc_prompted) && tries_ < 3) { \
+                int pr_ = enc_prompt_secret(0);                                   \
+                if (pr_ == 0) { tries_++; continue; }                             \
+                if (pr_ == -2) { g_enc_exit = 1; return BP_ERR_INVALID_ARG; }     \
+            }                                                                     \
+            if (rc_ == BP_ERR_PASSWORD || rc_ == BP_ERR_NOT_ENCRYPTED) enc_note_rc(rc_); \
+            return rc_;                                                           \
+        }                                                                         \
+    }
+
+static int cli_list_volumes(const bp_volume_source_t *src, bp_list_fn fn, void *user)
+{
+    ENC_RETRY(bp_any_list_volumes(src, enc_params(), fn, user))
+}
+
+static int cli_info_volumes(const bp_volume_source_t *src, bp_archive_info_t *info, bp_uint32 *sidecars)
+{
+    ENC_RETRY(bp_any_info_volumes(src, enc_params(), info, sidecars))
+}
+
+static int cli_extract_volumes(const bp_volume_source_t *src, bp_extract_fn open_fn, bp_extract_done_status_fn done_fn,
+                               bp_progress_fn progress_fn, void *user)
+{
+    ENC_RETRY(bp_any_extract_volumes(src, enc_params(), open_fn, done_fn, progress_fn, user))
+}
+
+static int cli_test_volumes(const bp_volume_source_t *src, bp_test_fn fn, void *user, bp_progress_fn progress_fn,
+                            void *progress_user)
+{
+    ENC_RETRY(bp_any_test_volumes(src, enc_params(), fn, user, progress_fn, progress_user))
+}
+
+/* boltpack keygen FILE: a new 256-bit key as 64 hexadecimal digits and a line ending, mode 0600, from the operating
+ * system's random source; an existing file is replaced only with --force. */
+static int cmd_keygen(const char *path, int force)
+{
+    bp_uint8 key[32];
+    char text[80];
+    int fd, i;
+    const char *hex = "0123456789abcdef";
+
+    if (bp_random_secret(key, 32) != BP_CRYPTO_OK) {
+        fprintf(stderr, "boltpack: no strong random source is available on this system; cannot make a key\n");
+        return 1;
+    }
+    for (i = 0; i < 32; i++) { text[2 * i] = hex[key[i] >> 4]; text[2 * i + 1] = hex[key[i] & 15]; }
+    text[64] = '\n';
+    fd = open(path, O_WRONLY | O_CREAT | (force ? O_TRUNC : O_EXCL), 0600);
+    if (fd < 0) {
+        fprintf(stderr, "boltpack: cannot create %s: %s%s\n", path, strerror(errno), errno == EEXIST ? " (use --force to replace it)" : "");
+        memset(key, 0, sizeof key);
+        memset(text, 0, sizeof text);
+        return 1;
+    }
+    if (write(fd, text, 65) != 65 || close(fd) != 0) {
+        fprintf(stderr, "boltpack: cannot write %s: %s\n", path, strerror(errno));
+        unlink(path);
+        memset(key, 0, sizeof key);
+        memset(text, 0, sizeof text);
+        return 1;
+    }
+    memset(key, 0, sizeof key);
+    memset(text, 0, sizeof text);
+    printf("wrote a new key to %s; whoever has it can read the archives it protects, and without it they cannot be opened\n", path);
+    return 0;
+}
+
+#endif /* BOLTPACK_ENCRYPTION */
+#endif /* BP_LINUX_ENC_CLI_H */
