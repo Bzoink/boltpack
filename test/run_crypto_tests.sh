@@ -30,7 +30,7 @@ BASE="$C/bp_cutil.c $C/bp_crypto.c $C/bp_entropy.c $C/bp_entropy_os_posix.c $C/b
 S1SRC="$C/bp_s1.c $C/vendor/monocypher/monocypher.c"
 
 echo "== strict C89 compile of the C89 files (no S1; with and without test hooks)"
-for f in bp_cutil.c bp_crypto.c bp_entropy.c bp_ascon_c89.c; do
+for f in bp_cutil.c bp_crypto.c bp_entropy.c bp_ascon_c89.c bp_password.c; do
     for extra in "" "-DBP_CRYPTO_TESTING" "-DBP_ASCON_WORD16" "-DBP_ASCON_WORD16 -DBP_ASCON_LIMB_SHORT"; do
         if timeout 120 $CC -std=c89 -pedantic -Wall -Wextra -Werror -Wno-unused-function $extra \
               -I"$C" -c "$C/$f" -o "$OUT/c89_$f.o" 2>"$OUT/c89.log"; then ok "$f $extra"
@@ -86,6 +86,12 @@ run_variant() {
         r=$(tail -3 "$OUT/oracle_$name.log")
         case "$r" in *" 0 failed"*) [ "$rc" = 0 ] && ok "oracle comparison: $r" || { bad "oracle comparison: summary says ok but status $rc"; tail -5 "$OUT/oracle_$name.log"; };; *) bad "oracle comparison (status $rc): $r";; esac
     else echo "  SKIPPED oracle comparison (prerequisites missing)"; fi
+    # the password rules in C (decision D19) against the Python reference
+    if timeout 300 $CC $COMMON $flags "$ROOT/test/unit/pw_tool.c" "$C/bp_password.c" "$C/bp_cutil.c" -o "$OUT/pw_$name" 2>"$OUT/b.log"; then
+        timeout 600 python3 -I "$ROOT/test/check_password_c.py" "$OUT/pw_$name" $QUICK >"$OUT/pw_$name.log" 2>&1; rc=$?
+        r=$(tail -2 "$OUT/pw_$name.log" | tr '\n' ' ')
+        case "$r" in *" 0 failed"*passed*) [ "$rc" = 0 ] && ok "password rules in C: $r" || bad "password rules in C: summary says ok but status $rc";; *) bad "password rules in C (status $rc): $r"; tail -6 "$OUT/pw_$name.log";; esac
+    else bad "build of the password tool"; head -20 "$OUT/b.log"; fi
     # the format 8 reader (phase 3) against the byte oracle: golden archives and the attack battery
     if timeout 300 $CC $COMMON $flags -I"$ROOT/src/core" "$ROOT/test/unit/enc_tool.c" "$ROOT/src/core/archiver_enc.c" $srcs -o "$OUT/enc_$name" 2>"$OUT/b.log"; then
         if [ "$oracle_ok" = 1 ]; then
@@ -144,7 +150,7 @@ echo "== 16-bit smoke: compile-only with Open Watcom wcc (DOS, compact model, -0
 WCC=${WCC16:-/opt/watcom/binl64/wcc}
 if [ -x "$WCC" ]; then
     wfail=0
-    for f in bp_cutil bp_crypto bp_entropy bp_ascon_c89; do
+    for f in bp_cutil bp_crypto bp_entropy bp_ascon_c89 bp_password; do
         for extra in "" "-DBP_CRYPTO_TESTING" "-DBP_ASCON_WORD16"; do
             if WATCOM=/opt/watcom INCLUDE=/opt/watcom/h timeout 120 "$WCC" -bt=dos -mc -0 -za -os -zm -w4 -we -wcd=202 \
                  -DSIZEOF_INT=2 -DSIZEOF_LONG=4 $extra -I"$C" -fo="$OUT/w16_$f.obj" "$C/$f.c" >"$OUT/w16.log" 2>&1; then :
@@ -156,7 +162,7 @@ if [ -x "$WCC" ]; then
              -DSIZEOF_INT=2 -DSIZEOF_LONG=4 $extra -I"$ROOT/src/core" -I"$C" -fo="$OUT/w16_enc.obj" "$ROOT/src/core/archiver_enc.c" >"$OUT/w16.log" 2>&1; then :
         else wfail=1; echo "  wcc failed on archiver_enc.c $extra"; head -20 "$OUT/w16.log"; fi
     done
-    [ "$wfail" = 0 ] && ok "the four C89 files and archiver_enc.c compile with wcc -bt=dos -mc -0 -za (warnings are errors)" || bad "16-bit compile"
+    [ "$wfail" = 0 ] && ok "the five C89 files and archiver_enc.c compile with wcc -bt=dos -mc -0 -za (warnings are errors)" || bad "16-bit compile"
 else echo "  SKIPPED ($WCC not found): no 16-bit compiler was run"; skips=1; fi
 
 echo "== constant time (valgrind secret-taint)"
