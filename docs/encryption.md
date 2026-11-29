@@ -1,9 +1,11 @@
 # Encrypted archives (archive format 8)
 
 > **Status: experimental and opt-in.** Encryption is built only with `make ENABLE_ENCRYPTION=1` and only the
-> **Linux command-line program** reads and writes encrypted archives. Every other BoltPack program (the GUIs, the
-> Windows, macOS, DOS and retro command lines, the mini builds, `boltpack-recover`) reads only format 7 and refuses
-> a format 8 archive with `BP_ERR_VERSION` ("unsupported archive version").
+> **Linux command-line program** and the POSIX command lines that wrap it (FreeBSD, NetBSD, OpenBSD, Solaris, illumos,
+> Hurd, AIX, z/OS, QNX; see A.2: these are tested on a Linux host only, never run on those systems) read and write
+> encrypted archives. Every other BoltPack program (the GUIs, the Windows, macOS, DOS and retro command lines, the
+> mini builds, `boltpack-recover`) reads only format 7 and refuses a format 8 archive with `BP_ERR_VERSION`
+> ("unsupported archive version").
 >
 > **No qualified cryptographer has reviewed this design.** It uses established primitives (XChaCha20-Poly1305,
 > Argon2id, BLAKE2b, Ascon-AEAD128), but the way they are combined is new, and for the Ascon suite the keyed
@@ -32,11 +34,16 @@ implementation can be made from it; its section numbers (1 to 10) are the ones c
 
 ```sh
 make ENABLE_ENCRYPTION=1                 # the Linux CLI, build/linux/boltpack
+make FRONTEND=freebsd ENABLE_ENCRYPTION=1   # a POSIX wrapper of it: freebsd netbsd openbsd solaris illumos hurd aix zos qnx
 make crypto-test                         # the crypto layer, the format 8 reader and writer, the CLI (needs Python 3)
 ```
 
 Suite S1 uses Monocypher (C99), so the encrypting build needs a C99 compiler; the default build is unchanged and stays
-C89. The vendored code and its licences are listed in A.9. The independent Python checks need the `cryptography` package
+C89. The POSIX command lines that are thin wrappers around the Linux program take the same switch, with a C99 compiler. They
+are tested **on a Linux host only**: each wrapper is built there (with its own operating-system macros) and the CLI checks of A.8 run
+against it, and the non-Linux random source (`/dev/urandom`) has a small host test. None of them has been built or run on its own
+operating system, and they use `/dev/urandom` instead of `getrandom`/`getentropy`. The wrappers for old compilers (HP-UX, IRIX, NeXTSTEP,
+SCO, Tru64, which cannot build suite S1) and Haiku (its own `main.c`) do not take the switch yet. The vendored code and its licences are listed in A.9. The independent Python checks need the `cryptography` package
 (ChaCha20-Poly1305) and OpenSSL 3.2 or later (`openssl kdf ARGON2ID`); without them `make crypto-test` says what it skipped.
 
 ## A.3 Quick start
@@ -151,7 +158,7 @@ whole volumes (availability), and can do the following, which **no offline file 
    on Linux), mixed into a pool. The program refuses to write when the source fails. Where a build has no good random
    source, imported random bytes can stand in; an archive made with a repeating source seals equal content to equal
    bytes, which tells an attacker that two copies at the same position are equal and lets them test guesses about
-   a chosen content. The Linux CLI uses the system source and does not have this limit.
+   a chosen content. The Linux CLI uses the system source and does not have this limit; the POSIX wrappers use `/dev/urandom`, which is the system source on those systems too but has not been run there.
 4. **Non-ASCII passwords.** A password is converted to UTF-8 and normalised with a *pinned subset of Unicode NFC*
    (section 5.1a): printable ASCII, Latin, Greek and Cyrillic letters and the combining marks are normalised; other
    characters are used as typed. For text outside that set two spellings that Unicode considers equal give different
@@ -172,8 +179,8 @@ whole volumes (availability), and can do the following, which **no offline file 
 9. **Hostile key headers.** A key header is untrusted input before the password is checked. The program refuses an
    Argon2id cost above 256 MiB, 8 passes or 4 lanes before any allocation; a header just under these limits still
    costs one key derivation (about 0.7 s and 256 MiB) before the program can tell the password is wrong.
-10. **Other programs.** Only the Linux CLI of an `ENABLE_ENCRYPTION=1` build reads format 8. A format 8 archive is
-    opened by nothing else yet. The archive code (reader, writer, CLI) has not been run on big-endian systems or on the 16-bit
+10. **Other programs.** Only the Linux CLI and its POSIX wrappers (A.2) of an `ENABLE_ENCRYPTION=1` build read format 8. A format 8 archive is
+    opened by nothing else yet (not the GUIs, Windows, macOS, DOS, the retro systems, Haiku or `boltpack-recover`). The archive code (reader, writer, CLI) has not been run on big-endian systems or on the 16-bit
     builds. Only the S2 crypto layer has: on an emulated 8086 under DOSBox-X (both limb widths) and on an emulated 68000
     and 68030 (big-endian) under Hatari, where the golden key derivations, sealed frames, commitments and entropy pool,
     all computed with Ascon-Prf, pass. The 1,025 Ascon-Prf vectors themselves were run on 32-bit hosts, including builds

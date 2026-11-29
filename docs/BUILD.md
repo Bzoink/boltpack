@@ -143,13 +143,14 @@ make recover-sidecar-test     # protect / check / repair
 make win-recover-test         # the same suites for both Windows builds, under Wine
 ```
 
-### Encryption (experimental, Linux CLI)
+### Encryption (experimental, Linux CLI and its POSIX wrappers)
 
 Encrypted archives (format 8, [encryption.md](encryption.md)) are built only on request and are not part of the default
 target:
 
 ```sh
 make ENABLE_ENCRYPTION=1      # build/linux/boltpack with --encrypt, keygen and password/key options
+make FRONTEND=freebsd ENABLE_ENCRYPTION=1   # the same for a POSIX wrapper: freebsd netbsd openbsd solaris illumos hurd aix zos qnx (built and checked on a Linux host only)
 make crypto-test              # crypto layer, format 8 reader/writer, dispatcher and CLI checks
 make enc-cli-test             # only the CLI checks: native, plain and AddressSanitizer builds
 ```

@@ -72,15 +72,19 @@ NET_OBJS     = $(BUILDDIR)/frontend/bp_net.o
 endif
 endif
 
-# ---- encrypted archives (format 8; linux frontend only, experimental) ---
+# ---- encrypted archives (format 8; the Linux CLI and the POSIX wrappers of it, experimental) ---
 # ENABLE_ENCRYPTION=1 links the crypto layer, the format 8 reader and writer and the format 7/8 dispatcher into the
 # Linux CLI (-DBOLTPACK_ENCRYPTION).  Off by default: until the cryptographic review of decision D10 the feature is
-# an opt-in build, and a default build is what it always was.
+# an opt-in build, and a default build is what it always was.  The frontends that are thin wrappers around
+# linux/main.c and are built with a C99 compiler (suite S1 needs one: Monocypher) take it too; they are verified on
+# a Linux host only (docs/encryption.md).  The ones for old compilers (hpux irix nextstep sco tru64) and Haiku, which has its
+# own main.c, do not.
 ENABLE_ENCRYPTION ?= 0
+ENC_FRONTENDS = linux aix freebsd hurd illumos netbsd openbsd qnx solaris zos
 ENC_CPPFLAGS =
 ENC_OBJS     =
 CRYPTODIR    = $(COREDIR)/crypto
-ifeq ($(FRONTEND),linux)
+ifneq ($(filter $(FRONTEND),$(ENC_FRONTENDS)),)
 ifeq ($(ENABLE_ENCRYPTION),1)
 ENC_CPPFLAGS = -DBOLTPACK_ENCRYPTION -DBP_CRYPTO_S1 -DBP_ENC_CODECS
 ENC_OBJS     = $(BUILDDIR)/core/archive_any.o $(BUILDDIR)/core/archiver_enc.o \

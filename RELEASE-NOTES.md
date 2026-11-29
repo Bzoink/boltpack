@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Experimental encrypted archives (archive format 8), Linux CLI only, opt-in.** Built with `make ENABLE_ENCRYPTION=1`;
+- **Experimental encrypted archives (archive format 8), Linux CLI and its POSIX wrappers, opt-in.** Built with `make ENABLE_ENCRYPTION=1` (also `make FRONTEND=freebsd|netbsd|openbsd|solaris|illumos|hurd|aix|zos|qnx ENABLE_ENCRYPTION=1`, which have only been built and tested on a Linux host, never on those systems, and read random bytes from `/dev/urandom`);
   the default build, and every archive it writes, is unchanged (encrypted archives are a separate version, 8, which
   every other BoltPack program rejects with an unsupported-version error). `boltpack create --encrypt` seals names,
   types, times, sizes, data and the table of entries: with a password it uses Argon2id (64 MiB, 3 passes by default;
