@@ -20,7 +20,7 @@
   twelve golden archives and on 80 tamper cases; the CLI has 139 checks, run natively and under AddressSanitizer and
   UBSan; the cryptographic layer passes the NIST/LWC, RFC 7693, RFC 9106 and XChaCha20-Poly1305 known-answer vectors, and
   its S2 half (not the archive code) also ran on an emulated 8086 (DOSBox-X) and on emulated 68000 and 68030 machines (Hatari). **Limits, stated plainly:** no cryptographer has reviewed the design
-  (the way Ascon-Prf is used, and its data limits against this format's key-use budget, have not been checked by one), so the feature is
+  (the way Ascon-Prf is used has not been checked by one), so the feature is
   experimental and the format may still change incompatibly; the number of entries, name lengths and compressed sizes
   stay visible; the Ascon suite gives 128-bit security even with a 256-bit key file; a whole set cannot be detected rolling back to an older valid version of itself; a set copied and
   then appended to in two places must be archived again; passwords outside a pinned Latin/Greek/Cyrillic subset of
