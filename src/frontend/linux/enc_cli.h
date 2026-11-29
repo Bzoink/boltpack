@@ -24,6 +24,7 @@
 #define cli_extract_volumes bp_archive_extract_volumes
 #define cli_test_volumes    bp_archive_test_volumes
 #define cli_finalize(ar)    bp_archive_finalize(ar)
+#define cli_output_size     bp_archive_output_size
 
 #else
 
@@ -479,14 +480,99 @@ static void enc_writer_abandon(void)
     if (g_enc_wr != NULL) { bp_enc_close(g_enc_wr); g_enc_wr = NULL; }
 }
 
+static bp_uint64 g_enc_out_size;
+static int       g_enc_out_have = 0;
+
 static int cli_finalize(bp_archive_t *ar)
 {
     int rc;
     if (g_enc_wr == NULL) return bp_archive_finalize(ar);
     rc = bp_enc_finalize(g_enc_wr);
+    g_enc_out_have = rc == BP_OK && bp_enc_output_size(g_enc_wr, &g_enc_out_size) == BP_OK;
     bp_enc_close(g_enc_wr);
     g_enc_wr = NULL;
     return rc;
+}
+
+/* The archive's size after cli_finalize, for a frontend that truncates a file it appended to in place. */
+static int cli_output_size(const bp_archive_t *ar, bp_uint64 *size)
+{
+    if (!g_enc_out_have) return bp_archive_output_size(ar, size);
+    *size = g_enc_out_size;
+    return BP_OK;
+}
+
+/* ---- appending to an encrypted archive ------------------------------------------------------------------- */
+
+static int g_enc_codec_given = 0;        /* a compression codec was named on the command line */
+static bp_uint32 g_enc_user_block = 0;  /* the block size named with -b, before the Fluff default is applied */
+
+/* The format version of the archive in a stream (0 if it cannot be told). */
+static int enc_stream_version(bp_io_t *io)
+{
+    bp_uint8 h[6];
+    if (io->seek == NULL || io->read == NULL || io->seek(io->handle, 0, 0) != 0 || io->read(io->handle, h, 6) != 6) return 0;
+    if (h[0] != BP_MAGIC_0 || h[1] != BP_MAGIC_1 || h[2] != BP_MAGIC_2 || h[3] != BP_MAGIC_3) return 0;
+    return (int)bp_read_le16(h + 4);
+}
+
+/* Look at the staged copy of the archive that add is about to extend.  An encrypted one (format 8) gets its secret (the
+ * same routes and exit statuses as reading), is verified in full and opened for appending: *encrypted becomes 1 and the
+ * archive context only stands in for the writer.  A plain one is left to the format 7 code, but with a password or key
+ * given it is refused (exit status 4) unless --allow-plaintext: nobody should believe a plain archive is protected. */
+static int enc_add_open(bp_archive_t *ar, bp_io_t *io, bp_uint8 *method, int level, int interchange,
+                        int target, int *encrypted)
+{
+    bp_enc_append_t ap;
+    int ver, ex, rc, tries = 0;
+
+    *encrypted = 0;
+    ver = enc_stream_version(io);
+    if (ver != 8) {
+        if (ver == BP_FORMAT7_VERSION && !g_enc_allow_plain &&
+            (g_enc_password_file != NULL || g_enc_password_fd >= 0 || g_enc_password_env != NULL || g_enc_key_file != NULL || g_enc_key_fd >= 0)) {
+            enc_note_rc(BP_ERR_NOT_ENCRYPTED);
+            return BP_ERR_NOT_ENCRYPTED;
+        }
+        return BP_OK;
+    }
+    if (interchange || target) {
+        fprintf(stderr, "boltpack: a target profile or the interchange profile cannot be used with an encrypted archive\n");
+        return BP_ERR_INVALID_ARG;
+    }
+    if (*method == BP_METHOD_FLUFF) {
+        if (g_enc_codec_given) {
+            fprintf(stderr, "boltpack: Fluff is not available for encrypted archives yet; use --store, --boltlite or --boltlz\n");
+            return BP_ERR_INVALID_ARG;
+        }
+        *method = BP_METHOD_BOLTLZ;
+    }
+    ex = enc_load_explicit();
+    if (ex < 0) { g_enc_exit = 1; return BP_ERR_INVALID_ARG; }
+    for (;;) {
+        memset(&ap, 0, sizeof ap);
+        ap.secret = g_enc_have_secret ? g_enc_secret : NULL;
+        ap.secret_len = g_enc_secret_len;
+        ap.block_size = g_enc_user_block;        /* 0: the library default for the suite */
+        rc = bp_enc_open_append(&g_enc_wr, io, &ap);
+        if (rc == BP_ERR_PASSWORD && (!g_enc_have_secret || g_enc_prompted) && tries < 3 && enc_prompt_secret(0) == 0) {
+            tries++;
+            continue;
+        }
+        break;
+    }
+    if (rc == BP_ERR_PASSWORD || rc == BP_ERR_NOT_ENCRYPTED) enc_note_rc(rc);
+    if (rc == BP_OK) rc = bp_enc_set_method(g_enc_wr, *method, (bp_uint8)level);
+    if (rc != BP_OK) {
+        if (g_enc_wr != NULL) { bp_enc_close(g_enc_wr); g_enc_wr = NULL; }
+        return rc;
+    }
+    memset(ar, 0, sizeof *ar);
+    ar->method = *method;
+    ar->block_size = g_enc_user_block;
+    g_fast_thread_policy = FAST_THREAD_SINGLE;     /* the encrypted writer is sequential */
+    *encrypted = 1;
+    return BP_OK;
 }
 
 /* add_job and its helpers call bp_archive_add_entry_ex; while an encrypted archive is being made the entry goes to the

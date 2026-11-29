@@ -352,6 +352,83 @@ def main():
         rc, out, err = run(["create", "--encrypt", "--key-file", raw_key, os.path.join(d, "mk_default.bolt"), "tree"], cwd=d)
         check("create --encrypt with the default codec works", rc == 0, "%d %s" % (rc, err[:100]))
 
+        # ---- add (append) to an encrypted archive
+        extra_dir = os.path.join(d, "more")
+        os.makedirs(os.path.join(extra_dir, "new"))
+        newfiles = {"new/n1.txt": b"first addition\n", "new/n2.bin": C.pattern(40000, 9)}
+        for n, data in newfiles.items():
+            open(os.path.join(extra_dir, n), "wb").write(data)
+
+        def stage(label, create_args):
+            arc = os.path.join(d, "ad_%s.bolt" % label)
+            rc, out, err = run(["create"] + create_args + [arc, "tree"], cwd=d)
+            check("add setup %s: archive created" % label, rc == 0, "%d %s" % (rc, err[:100]))
+            return arc
+
+        for label, cargs, rargs, secret in (("key", ["--encrypt", "--key-file", raw_key], ["--key-file", raw_key], C.KEY),
+                                            ("password", ["--encrypt", "--kdf-profile", "fast", "--password-file", pwf], ["--password-file", pwf], pwb)):
+            arc = stage(label, cargs)
+            before = open(arc, "rb").read()
+            rc, out, err = run(["add"] + rargs + [arc, "new/n1.txt"], cwd=extra_dir)
+            check("add (%s): one file" % label, rc == 0 and "1 file added" in out, "%d %s %s" % (rc, out[-80:], err[:120]))
+            after = open(arc, "rb").read()
+            check("add (%s): key header, set ID and salt are kept" % label, after[8:16] == before[8:16] and after[32:84] == before[32:84] and after[84:90] == before[84:90])
+            rc, out, err = run(["add"] + rargs + ["--boltlite", arc, "new/n2.bin"], cwd=extra_dir)
+            check("add (%s): a second file with another codec" % label, rc == 0, "%d %s" % (rc, err[:120]))
+            rc, out, err = run(["test"] + rargs + [arc])
+            check("add (%s): test passes" % label, rc == 0 and "OK" in out, "%d %s %s" % (rc, out[-80:], err[:100]))
+            dest = os.path.join(d, "xa_" + label)
+            os.mkdir(dest)
+            rc, out, err = run(["extract", "-o", dest] + rargs + [arc])
+            ok = rc == 0 and tree_matches(os.path.join(dest, "tree"))
+            for n, data in newfiles.items():
+                p = os.path.join(dest, n)
+                ok = ok and os.path.exists(p) and open(p, "rb").read() == data
+            check("add (%s): everything extracts (old and added files)" % label, ok, "%d %s" % (rc, err[:100]))
+            res = B.read_set([open(arc, "rb").read()], secret, compressed_ok=True)
+            check("add (%s): the oracle verifies it: revision 2, %d entries" % (label, len(res.entries)), res.revision == 2 and len(res.entries) == len(files) + len(newfiles) + 3,
+                  "%d %d" % (res.revision, len(res.entries)))
+            # nothing changes when the secret is wrong, missing, or the archive is damaged
+            snap = open(arc, "rb").read()
+            rc, out, err = run(["add", "--password-file", badpw, arc, "new/n1.txt"] if label == "password" else ["add", "--key-file", wrong, arc, "new/n1.txt"], cwd=extra_dir)
+            check("add (%s) with a wrong secret: exit 3, archive untouched" % label, rc == 3 and open(arc, "rb").read() == snap, "%d %s" % (rc, err[:100]))
+            rc, out, err = run(["add", arc, "new/n1.txt"], cwd=extra_dir, stdin=b"")
+            check("add (%s) with no secret and no terminal: exit 3, archive untouched" % label, rc == 3 and open(arc, "rb").read() == snap, "%d %s" % (rc, err[:100]))
+            bad = bytearray(snap)
+            bad[len(bad) // 3] ^= 1
+            badarc = put("ad_%s_bad.bolt" % label, bytes(bad))
+            rc, out, err = run(["add"] + rargs + [badarc, "new/n1.txt"], cwd=extra_dir)
+            check("add (%s) to a damaged archive: refused, archive untouched" % label, rc == 1 and open(badarc, "rb").read() == bytes(bad), "%d %s" % (rc, err[:100]))
+            rc, out, err = run(["add"] + rargs + ["--fluff", arc, "new/n1.txt"], cwd=extra_dir)
+            check("add (%s) with --fluff is refused, archive untouched" % label, rc == 1 and "Fluff" in err and open(arc, "rb").read() == snap, "%d %s" % (rc, err[:100]))
+        # a typed password
+        arc = stage("pty", ["--encrypt", "--kdf-profile", "fast", "--password-file", pwf])
+        rc, out = prompted(["add", arc, "new/n1.txt"], [PW], cwd=extra_dir)
+        check("add with a typed password", rc == 0, "%d %s" % (rc, out[-200:]))
+        rc, out = prompted(["add", arc, "new/n2.bin"], ["nope", PW], cwd=extra_dir)
+        check("add with a wrong then the right typed password", rc == 0, "%d %s" % (rc, out[-200:]))
+        rc, out, err = run(["test", "--password-file", pwf, arc])
+        check("... both additions are there", rc == 0 and "OK" in out, "%d %s" % (rc, err[:100]))
+        # a plain archive with a secret given
+        parc = os.path.join(d, "ad_plain.bolt")
+        run(["create", "--store", parc, "plain_src"], cwd=d)
+        psnap = open(parc, "rb").read()
+        rc, out, err = run(["add", "--key-file", raw_key, parc, "new/n1.txt"], cwd=extra_dir)
+        check("add to a plain archive with a key given: exit 4, untouched", rc == 4 and open(parc, "rb").read() == psnap, "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["add", parc, "new/n1.txt"], cwd=extra_dir)
+        check("add to a plain archive as before", rc == 0, "%d %s" % (rc, err[:100]))
+        # a set at the revision cap, and a volume set
+        keys = B.Keys(2, 0x55, 0, 0, 0, 0, 0, C.SALT, C.KEY)
+        top = B._write(keys, [C.entry("x.txt", payload=b"x")], b"cap", 0, None, B.CHUNK_LIMIT[2], 512, (1, 1, 1, 0), 4096, None)
+        tarc = put("ad_cap.bolt", top.volumes[0])
+        rc, out, err = run(["add", "--key-file", raw_key, tarc, "new/n1.txt"], cwd=extra_dir)
+        check("add at revision 4096: refused (key budget), archive untouched", rc == 1 and "key budget" in err and open(tarc, "rb").read() == top.volumes[0], "%d %s" % (rc, err[:140]))
+        rc, out, err = run(["add", "--key-file", raw_key, os.path.join(vdir, "set.bolt"), "new/n1.txt"], cwd=extra_dir)
+        check("add to a volume set is refused", rc == 1 and "multi-volume" in err, "%d %s" % (rc, err[:140]))
+        dsnap = open(os.path.join(d, "ad_key.bolt"), "rb").read()
+        rc, out, err = run(["delete", "--key-file", raw_key, os.path.join(d, "ad_key.bolt"), "tree/a.txt"], cwd=d)
+        check("delete from an encrypted archive is refused for now and changes nothing", rc != 0 and open(os.path.join(d, "ad_key.bolt"), "rb").read() == dsnap, "%d %s" % (rc, err[:140]))
+
         # ---- a default build is unchanged
         if bp_plain:
             r = subprocess.run([bp_plain, "list", s2], capture_output=True, timeout=60)

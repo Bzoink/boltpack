@@ -4290,6 +4290,9 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size,
     int archive_open;
     int handlers_set;
     int result;
+#ifdef BOLTPACK_ENCRYPTION
+    int enc_add = 0;
+#endif
     void (*old_sigint)(int);
     void (*old_sigterm)(int);
 
@@ -4391,7 +4394,14 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size,
     }
 
     bp_io_from_file(&io, fp);
+#ifdef BOLTPACK_ENCRYPTION
+    rc = enc_add_open(&ar, &io, &method, level, interchange_profile,
+                      target_profile != TARGET_PROFILE_NONE, &enc_add);
+    if (rc == BP_OK && !enc_add)
+        rc = bp_archive_open_append(&ar, &io, block_size, method);
+#else
     rc = bp_archive_open_append(&ar, &io, block_size, method);
+#endif
     if (rc == BP_ERR_VOLUME) {
         fprintf(stderr,
                 "boltpack: %s is part of a multi-volume archive; add works on single-volume archives only\n",
@@ -4486,13 +4496,13 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size,
         goto add_cleanup;
     }
 
-    fin_rc = bp_archive_finalize(&ar);
+    fin_rc = cli_finalize(&ar);
     if (fin_rc == BP_OK) {
         /* The rewritten archive ends at the new trailer; drop anything the
          * old one left beyond it. */
         bp_uint64 final_size;
         bp_off_t final_off;
-        fin_rc = bp_archive_output_size(&ar, &final_size);
+        fin_rc = cli_output_size(&ar, &final_size);
         final_off = bp_u64_to_off(final_size);
         if (fin_rc == BP_OK &&
             (final_off < 0 || fflush(fp) != 0 ||
@@ -4575,6 +4585,9 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size,
     }
 
 add_cleanup:
+#ifdef BOLTPACK_ENCRYPTION
+    enc_writer_abandon();
+#endif
     if (archive_open) bp_archive_close(&ar);
     if (fp != NULL) fclose(fp);
     if (source_fp != NULL) fclose(source_fp);
@@ -5433,6 +5446,8 @@ int main(int argc, char **argv)
                                &method, &block_size, codec_given))
         return 1;
     if (g_enc_encrypt) g_fast_thread_policy = FAST_THREAD_SINGLE;   /* the encrypted writer is sequential */
+    g_enc_codec_given = codec_given;
+    g_enc_user_block = block_size;
 #endif
     g_target_plan9_profile =
         target_profile == TARGET_PROFILE_PLAN9_UTF8;
