@@ -194,7 +194,7 @@ int bp_keys_derive(bp_keys *out, bp_uint8 verifier_out[16], const bp_keyparams *
 /* The writer seals with this function and no other: it draws E from the entropy
  * pool, uses and bumps the process-wide counter ctr (starts at 0, +1 per frame,
  * never reset), computes the hedged nonce, seals, and returns the nonce
- * (rules 1 and 2 of plan section 5.4).  envelope is the 8 bytes kind, fflags,
+ * (docs/encryption.md 4.3).  envelope is the 8 bytes kind, fflags,
  * 0, 0, len(u32 LE) with len = nonce length + pt_len + 16.  extra is the AAD
  * tail (at most BP_AAD_EXTRA_MAX bytes).  nonce_out has bp_suite_nonce_len()
  * bytes, ct_out pt_len bytes (must not overlap pt), tag_out 16 bytes.

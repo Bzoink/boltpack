@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Independent Python model of the cryptographic layer of BoltPack format 8.
 
-Written from work/encryption-format-draft.md (sections 2 to 7), not from the C.
+Written from docs/encryption.md (sections 2 to 7), not from the C.
 It is the first piece of the phase 2 oracle (test/bp8_bytes.py will import it).
 
 Needs the `cryptography` package (ChaCha20-Poly1305) and the `openssl` command
@@ -131,7 +131,7 @@ def open_frame(aead, set8, k_seal, env, extra, nonce, ct, tag):
     return raw_open(aead, k_seal, nonce, aad(aead, set8, env, extra), ct + tag)
 
 
-# --- the entropy pool (plan 7.1) with no OS source: imported bytes, then draws
+# --- the entropy pool (docs/encryption.md 9.2) with no OS source: imported bytes, then draws
 
 def pool_model(imported, draws):
     """State: 32 bytes.  Add: CXOF128(Z = "bp8/pool/add", M = state | source | len u32 | data | 32 as u32, 32).

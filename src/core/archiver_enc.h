@@ -3,12 +3,12 @@
  *
  * ANSI C (C89/C90) only.
  *
- * Format 8 is format 7 with sealed structures (docs: work/encryption-format-draft.md until
- * phase 9 moves it to docs/encryption.md).  This module reads volume sets through the same
+ * Format 8 is format 7 with sealed structures (docs/encryption.md; "the draft" in older comments
+ * means that document).  This module reads and writes volume sets through the same
  * bp_volume_source_t interface and callbacks as the format 7 functions of archiver.h, plus a
- * secret.  It is not yet reached from the format 7 entry points: version dispatch, the
- * "allow plaintext" flag and the frontends are later phases.  A volume of another format
- * version is refused here (format 7 with BP_ERR_NOT_ENCRYPTED, others with BP_ERR_VERSION).
+ * secret.  Applications normally reach it through archive_any.h, which dispatches on the format
+ * version and applies the "allow plaintext" rule.  A volume of another format version is
+ * refused here (format 7 with BP_ERR_NOT_ENCRYPTED, others with BP_ERR_VERSION).
  *
  * Copyright (C) 2026 Tony Mattsson
  * Licensed under the BSD 2-Clause License

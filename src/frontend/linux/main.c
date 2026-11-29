@@ -3032,8 +3032,8 @@ static void usage_encryption(void)
         "  --cipher ascon|xchacha with a key: the suite (xchacha allows blocks up to 16 MiB)\n"
         "  --kdf-profile fast|E1|strong   Argon2id cost: 19 MiB x2, 64 MiB x3 (default), 256 MiB x4\n");
     fprintf(stderr,
-        "  Encrypted archives are stored, BoltLite or BoltLZ (BoltLZ unless chosen); Fluff, target\n"
-        "  profiles and add/delete are not available for them yet.\n"
+        "  Encrypted archives are stored, BoltLite or BoltLZ (BoltLZ unless chosen); Fluff and target\n"
+        "  profiles are not available for them, add works, and delete is not supported.\n"
         "  Exit status 3: the archive needs a password or key (none or a wrong one); 4: a\n"
         "  password or key was given for an archive that is not encrypted.\n");
 }

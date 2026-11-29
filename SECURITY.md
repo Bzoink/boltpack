@@ -40,6 +40,14 @@ priority issues are in the read path:
   non-terminating decompression loops
 - Anything that lets a crafted archive cause code execution or unintended file
   writes
+- The encrypted-archive code (`archiver_enc.c`, `archive_any.c`, `src/core/crypto/`, and the options in
+  `src/frontend/linux/enc_cli.h`; experimental, built only with `ENABLE_ENCRYPTION=1`): a change to an
+  encrypted archive that is accepted without the secret, a way to make a reader return unauthenticated data as
+  genuine, a path from a hostile key header to unbounded memory or time before the password check, a nonce
+  repeated by a writer that has a working operating-system random source, a secret reaching a command line, a log
+  or a file, and a flaw in the cryptographic construction itself (see
+  [docs/encryption.md](docs/encryption.md), which also says the construction has not been reviewed by a
+  cryptographer)
 
 ### Out of scope
 
@@ -49,6 +57,24 @@ priority issues are in the read path:
 - Missing hardening flags in a build you configured yourself
 - Archive corruption that is detected and reported correctly (`BP_ERR_CHECKSUM`,
   `BP_ERR_CORRUPT`, `BP_ERR_TRUNCATED`) — that is the format working as designed
+- What an encrypted archive is documented to show: the number of entries, the length of each name,
+  compressed sizes, the volume layout and the program that wrote it
+- Rolling a whole encrypted set back to an older valid version of itself, or grafting another copy's appended tail on
+  it: no offline format can detect this (documented in `docs/encryption.md`)
+- Equality of encrypted content under a *replayed or constant* random source, which only builds without an
+  operating-system random source can be given (documented)
+- Weak passwords: an offline guess costs one Argon2id run per try, and nothing can stop a weak password from being
+  guessed
+
+## Encryption threat model (experimental)
+
+Encrypted archives (format 8) assume an attacker who holds copies of the archive files, may modify, reorder, replace,
+truncate or replay them, and can guess passwords offline at the cost of the key derivation; the attacker does not see
+the machine's memory, the keyboard or the key file. Names, sizes, times and contents are sealed and every change is
+detected on reading. The design has been examined only by AI-assisted reviews and an independent reimplementation,
+not by a cryptographer, so the feature is labelled experimental: do not rely on it as the only protection of data whose
+exposure would be serious. Reports of cryptographic or key-handling flaws are welcome and are handled like any other
+vulnerability above.
 
 ## Supported Versions
 

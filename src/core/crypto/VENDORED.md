@@ -16,7 +16,7 @@ files; they are not edited. To check: compare with the sources named below.
 | SHA-256 | `monocypher.c` `57eb914fc88136119bd41655cccb8c250048bf54d470540625186f8ab16f64be`, `monocypher.h` `c494da712122da7ff679fdcf318a5317e84972b6c950fe9d896212947797facd` |
 
 Monocypher's own test suite (`tests/test.c`) was run on these files in five builds
-and its `ctgrind` check under valgrind (plan section 19.1); that is not repeated
+and its `ctgrind` check under valgrind when the code was vendored; that is not repeated
 by `make crypto-test`.
 
 ## ascon-c/ (suite S2 reference: Ascon-AEAD128, SP 800-232)

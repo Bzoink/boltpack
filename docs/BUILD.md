@@ -143,6 +143,23 @@ make recover-sidecar-test     # protect / check / repair
 make win-recover-test         # the same suites for both Windows builds, under Wine
 ```
 
+### Encryption (experimental, Linux CLI)
+
+Encrypted archives (format 8, [encryption.md](encryption.md)) are built only on request and are not part of the default
+target:
+
+```sh
+make ENABLE_ENCRYPTION=1      # build/linux/boltpack with --encrypt, keygen and password/key options
+make crypto-test              # crypto layer, format 8 reader/writer, dispatcher and CLI checks
+make enc-cli-test             # only the CLI checks: native, plain and AddressSanitizer builds
+```
+
+The independent Python checks need Python 3 with the `cryptography` package and OpenSSL 3.2 or later (for Argon2id); without
+them `make crypto-test` says what it skipped and the comparison with the oracle does not run. Suite S1 includes Monocypher (`src/core/crypto/vendor/monocypher`), which is C99; the encrypting build therefore needs a
+C99 compiler for those two files (`bp_s1.c`, `monocypher.c`) while the rest stays C89. Changing `ENABLE_ENCRYPTION`
+rebuilds everything. `make crypto-dos-test` and `make crypto-hatari-test` run the S2 crypto layer on emulated 8086 and 68000
+hardware and need DOSBox-X, Open Watcom or Hatari; they are not part of `crypto-test`.
+
 ### For Compile Packages
 
 When a target is not part of the aggregate Linux-hosted build workflow, create

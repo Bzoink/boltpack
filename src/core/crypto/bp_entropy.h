@@ -1,5 +1,5 @@
 /*
- * bp_entropy.h -- the entropy pool (plan section 7).  Strict C89.
+ * bp_entropy.h -- the entropy pool (docs/encryption.md 9.2).  Strict C89.
  *
  * Sources add bytes with a declared credit in bits (a declaration, not a
  * measurement).  The pool counts as seeded at 128 bits of credit; a secret key

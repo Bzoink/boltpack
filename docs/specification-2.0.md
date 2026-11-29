@@ -1,6 +1,6 @@
 # BoltPack Specification v2.0
 
-**Format Version:** 7 (only)
+**Format Version:** 7 (the optional encrypted format 8 is in [encryption.md](encryption.md))
 **Software Version:** 1.12 (every CLI and GUI)
 **Status:** Draft; implemented by `src/core/archiver.c`
 **Last updated:** 2026-11-21
@@ -11,9 +11,10 @@
 > strictly in order and never return to an earlier volume, so a set can be
 > written straight onto removable media one disk after another. The file
 > table and the end record are always in the last volume.
-> Readers accept only version 7 and reject every other archive version,
-> including format 6, with `BP_ERR_VERSION`. The codec representations
-> (methods 0–3) are unchanged from format 6.
+> This specification defines version 7. Readers of this specification accept only version 7 and reject every
+> other archive version, including format 6, with `BP_ERR_VERSION`. (Version 8, the optional encrypted format, is
+> defined in [encryption.md](encryption.md); a reader that does not implement it rejects it the same way.) The codec
+> representations (methods 0–3) are unchanged from format 6.
 
 ## 1. Introduction
 
@@ -174,7 +175,7 @@ Every volume starts with this header.
 | Offset | Size | Field | Type | Description |
 | --- | --- | --- | --- | --- |
 | 0 | 4 | `magic` | u32 LE | `0x544C4F42` (bytes: `42 4F 4C 54` = "BOLT") |
-| 4 | 2 | `format_version` | u16 LE | `0x0007`; readers reject every other version |
+| 4 | 2 | `format_version` | u16 LE | `0x0007`; readers of this specification reject every other version (`0x0008` is the encrypted format of [encryption.md](encryption.md)) |
 | 6 | 2 | `flags` | u16 LE | Reserved; MUST be `0x0000` |
 | 8 | 8 | `set_id` | u64 LE | Set ID, identical in every volume of the set; never zero |
 | 16 | 2 | `volume_number` | u16 LE | Number of this volume, 0 to 999 |
@@ -191,7 +192,7 @@ foreign file.
 **Validation:**
 
 - `magic != 0x544C4F42` → `ERR_NOT_ARCHIVE`
-- `format_version != 7` → `BP_ERR_VERSION`
+- `format_version != 7` → `BP_ERR_VERSION` (a reader that also implements the encrypted format 8 of [encryption.md](encryption.md) accepts 8 and reads it by that document)
 - `header_crc` mismatch, nonzero `flags` or `reserved`, `set_id == 0`, or
   `volume_number > 999` → `ERR_CORRUPT`
 - A volume whose `set_id` differs from the set being read, or whose
@@ -1597,6 +1598,13 @@ The reference implementation defines error codes as negative integers in
 | -15  | `BP_ERR_INVALID_ARG`        | NULL pointer or invalid parameter       |
 | -16  | `BP_ERR_PARTIAL`            | Some data or metadata could not be restored |
 | -17  | `BP_ERR_VOLUME`             | A volume is missing, belongs to another set, or has an unexpected number |
+| -18  | `BP_ERR_PASSWORD`           | Encrypted archive (format 8): no secret was given, the secret is wrong, or the key header was altered |
+| -19  | `BP_ERR_UNSUPPORTED_CIPHER` | Encrypted archive: the cipher/KDF pair is not defined or not implemented, or its cost is above the reader's limits |
+| -20  | `BP_ERR_NOT_ENCRYPTED`      | A secret was given but the archive is not encrypted, and plaintext was not allowed |
+| -21  | `BP_ERR_ENTROPY`            | Encrypted archive writer: the random source failed or is not seeded |
+| -22  | `BP_ERR_KEY_BUDGET`         | Encrypted archive writer: the key-use budget is used up; archive the files again into a new archive |
+
+Codes -18 to -22 belong to the optional encrypted format ([encryption.md](encryption.md)); an implementation of format 7 only never returns them.
 
 ---
 
@@ -1751,9 +1759,10 @@ To support future enhancements without breaking existing readers:
 
 ### 10.2 Archive version policy
 
-Writers MUST emit archive version 7. Readers MUST reject every other version,
-including format 6, with `BP_ERR_VERSION` before interpreting any other
-structure. No conversion or compatibility decoding is performed; archives in
+Writers of this specification MUST emit archive version 7. Readers of this specification MUST reject every other
+version, including format 6, with `BP_ERR_VERSION` before interpreting any other
+structure. The optional encrypted format uses version 8 and is defined in [encryption.md](encryption.md); an
+implementation of format 7 only is conforming and rejects it with `BP_ERR_VERSION`. No conversion or compatibility decoding is performed; archives in
 format 6 must be extracted with a release that reads format 6 and created
 again.
 

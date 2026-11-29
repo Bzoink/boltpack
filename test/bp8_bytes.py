@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Independent writer and reader of format 8 (encrypted) volume sets, written from the draft alone.
+"""Independent writer and reader of format 8 (encrypted) volume sets, written from docs/encryption.md alone.
 
-Phase 2 oracle (work/boltpack-encryption-plan.md section 13).  It follows work/encryption-format-draft.md
+Independent byte-level oracle for format 8.  It follows docs/encryption.md
 and docs/specification-2.0.md (format 7) and shares no code with the C implementation.  The cryptographic
 layer it builds on is the independent model test/bp8_crypto.py (Ascon from test/ascon_oracle.py,
 XChaCha20-Poly1305 from the `cryptography` package, BLAKE2b from hashlib).

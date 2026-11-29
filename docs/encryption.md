@@ -1,0 +1,764 @@
+# Encrypted archives (archive format 8)
+
+> **Status: experimental and opt-in.** Encryption is built only with `make ENABLE_ENCRYPTION=1` and only the
+> **Linux command-line program** reads and writes encrypted archives. Every other BoltPack program (the GUIs, the
+> Windows, macOS, DOS and retro command lines, the mini builds, `boltpack-recover`) reads only format 7 and refuses
+> a format 8 archive with `BP_ERR_VERSION` ("unsupported archive version").
+>
+> **No qualified cryptographer has reviewed this design.** It uses standard primitives (XChaCha20-Poly1305,
+> Argon2id, BLAKE2b, Ascon-AEAD128), but the way they are combined is new, and one part of it, the keyed hash
+> built on Ascon-CXOF128 (section 2), is not covered by any standard. The design has been examined by several
+> independent AI-assisted reviews and by an independent byte-level reimplementation (the test oracle); that is
+> not a substitute for a human review. Until such a review has been done the feature stays labelled
+> experimental, **the format may still change in incompatible ways, and you should not rely on it as the only
+> protection of data whose exposure would be serious**. Keep the original files until you have restored a
+> test archive.
+
+This document has two parts. **Part A** is for people who use encrypted archives: what they protect, what they do not,
+and how to use them. **Part B** is the format specification (format 8), written so that an independent
+implementation can be made from it; its section numbers (1 to 10) are the ones cited in the source code.
+
+# Part A: using encrypted archives
+
+## A.1 What you get
+
+- Everything in an entry is sealed with authenticated encryption: names, types, times, sizes, the data itself and
+  the table of entries. Any change to an encrypted archive that is not made with the secret is detected when it is
+  read (`BP_ERR_CORRUPT`, or `BP_ERR_PASSWORD` for the key header).
+- Compression still works (BoltLite and BoltLZ; Fluff is not available yet), volume sets work, and `add` works.
+- Unencrypted archives are unchanged: they stay format 7, and programs that cannot read format 8 keep working with them.
+
+## A.2 Building
+
+```sh
+make ENABLE_ENCRYPTION=1                 # the Linux CLI, build/linux/boltpack
+make crypto-test                         # the crypto layer, the format 8 reader and writer, the CLI (needs Python 3)
+```
+
+Suite S1 uses Monocypher (C99), so the encrypting build needs a C99 compiler; the default build is unchanged and stays
+C89. The vendored code and its licences are listed in A.9. The independent Python checks need the `cryptography` package
+(ChaCha20-Poly1305) and OpenSSL 3.2 or later (`openssl kdf ARGON2ID`); without them `make crypto-test` says what it skipped.
+
+## A.3 Quick start
+
+With a **key file** (no password to remember; protect the file as you would protect the data):
+
+```sh
+boltpack keygen backup.key                               # 64 hex digits, mode 0600
+boltpack create --encrypt --key-file backup.key backup.bolt documents/
+boltpack list    --key-file backup.key backup.bolt
+boltpack extract --key-file backup.key backup.bolt
+```
+
+With a **password** (asked for twice on a terminal when you create the archive, once when you open it):
+
+```sh
+boltpack create --encrypt backup.bolt documents/
+boltpack extract backup.bolt                             # asks for the password
+```
+
+For scripts, give the secret by file, descriptor or environment variable. **A password or key is never accepted on the
+command line**, because other users of the machine can read the command line:
+
+```sh
+boltpack create --encrypt --password-file pw.txt backup.bolt documents/
+boltpack extract --key-fd 3 backup.bolt 3< backup.key
+```
+
+## A.4 Options
+
+| Option | Meaning |
+| --- | --- |
+| `keygen FILE` | Make a new random 256-bit key: 64 hex digits and a line feed, mode 0600. It refuses to replace an existing file unless `--force` is given |
+| `--password-file FILE` | Read the password from FILE; one trailing line ending (CR LF or LF) is removed, nothing else |
+| `--password-fd N` / `--password-env NAME` | Read the password from descriptor N or from an environment variable (an environment can be read by other processes of the same user; prefer a file or descriptor) |
+| `--key-file FILE` / `--key-fd N` | Use the key in FILE or on descriptor N: 32 raw bytes, or 64 hex digits followed by optional spaces and a line ending |
+| `--allow-plaintext` | With a secret given, also read an archive that is **not** encrypted (see A.5) |
+| `create --encrypt` | Make an encrypted archive. With a password: Argon2id and XChaCha20-Poly1305 (profile E1). With a key: Ascon-AEAD128 (profile E2) |
+| `--cipher ascon\|xchacha` | With a key, choose the suite (default `ascon`; `xchacha` allows blocks up to 16 MiB) |
+| `--kdf-profile fast\|E1\|strong` | Argon2id cost for a password: `fast` 19 MiB, 2 passes; `E1` (default) 64 MiB, 3 passes; `strong` 256 MiB, 4 passes. One lane |
+| `-b`, `--store`, `--boltlite`, `--boltlz` | As for plain archives. Default block 32 KiB with a key and Ascon, 64 KiB otherwise; Ascon blocks are at most 32 KiB; default codec BoltLZ |
+| `-v SIZE`, `--volume-size SIZE` | Make a volume set, as for plain archives |
+
+With no secret option given, an encrypted archive asks for the password on the terminal (three tries, no echo). A key
+archive without `--key-file` or `--key-fd` fails with exit status 3.
+
+**Exit status.** 3: the archive needs a secret and none or a wrong one was given. 4: a secret was given for an
+archive that is not encrypted. 1: any other failure. 0: success.
+
+## A.5 Reading, adding, deleting
+
+- `list`, `info`, `test` and `extract` work as for plain archives. `list` and `info` read only the authenticated
+  table; they do not show that every volume is present or intact, but `test` and `extract` open every frame.
+- `extract` writes an entry's data while it reads it, and the entry is only known to be genuine when its last checks
+  pass (section 8). Data written before a failing check is provisional: the program reports the failure, and entries
+  already verified stay, as with plain archives. Run `test` first if you need to know the whole set is intact.
+- **A secret given for a plain archive is refused (exit 4)** unless you add `--allow-plaintext`. This is deliberate:
+  if someone replaced your encrypted backup with an unencrypted archive, a restore job that gave a password would
+  otherwise succeed and look as if it had decrypted something.
+- `add` works on encrypted archives of a single volume. It needs the secret, verifies the whole archive first,
+  keeps the key header, set ID and salt, and raises the archive's *revision* by one. Whatever fails leaves the
+  original untouched (the program works on a copy). Fluff, `--target-profile` and the interchange profile are
+  refused. A set may be appended to at most 4,096 times; after that, and at the other key-use limits of section 9.1,
+  the program refuses with a "key budget" message and the files must be archived again into a new archive (new
+  salt, new nonces).
+- **`delete` is not supported** for encrypted archives and fails without changing the archive. To remove files,
+  extract, and create a new archive with the files you want to keep.
+- Changing the password or key also means creating a new archive.
+- Volume sets (`-v`): every volume carries the same key header; `add` to a volume set is refused, as for plain archives.
+
+## A.6 What an attacker sees
+
+The attacker is assumed to hold copies of some or all of the files, to be able to modify, reorder, replace, truncate
+or replay them, and to be able to guess passwords offline at the cost of the key derivation. The attacker does not
+see your machine's memory, the keyboard, or the key file.
+
+| Item | An encrypted archive shows |
+| --- | --- |
+| Content of every entry, names, entry types, modes, timestamps, platform codes, checksums | hidden |
+| **Number of entries** | **visible** (the number of frames, and the end record) |
+| **Length of every name** | **visible** (to the byte) |
+| **Whether an entry has data**, **its compressed size**, and the sizes of its blocks | **visible**: this reveals compressibility and fingerprints known files |
+| Number and size of volumes, the set ID, the program version and the operating system and CPU that wrote it | visible, in the volume headers |
+| That it is BoltPack, that it is encrypted, the cipher suite, the Argon2id cost and the salt | visible; needed to open it |
+| Whether two archives contain the same content | hidden when the system's random source works. See the entropy limit below |
+
+An attacker who changes anything under the encryption, swaps, drops or reorders frames, entries or whole volumes, or
+mixes volumes of different sets, is detected when the archive is read. An attacker can still delete or corrupt
+whole volumes (availability), and can do the following, which **no offline file format can detect**:
+
+- **Roll a whole set back** to an older complete, valid version of itself, or build a valid archive from one copy's
+  base and another copy's appended tail. This is why a set that has been copied and then appended to independently in
+  two places has used its keys twice over and **must be archived again into a new archive**: the program cannot see it.
+
+## A.7 Limits and cautions
+
+1. **Not reviewed.** See the status box. The keyed hash that derives S2's keys, verifier and nonces (section 2) is built
+   on Ascon-CXOF128 the way NIST builds KMAC from cSHAKE, but NIST has not defined it, and no cryptographer has checked
+   it. The open question for a specialist is whether the key-prefixed CXOF is a sound PRF and MAC at about 128-bit
+   security, with the five uses and labels of section 2 staying independent. The AI-assisted analyses found
+   no attack below 2^128 work and no flaw in the encoding; that is an argument, not a proof. Profile E1 (password,
+   XChaCha20-Poly1305, BLAKE2b, Argon2id) uses BLAKE2b's standard keyed mode for its subkeys and nonces and does not
+   depend on this point. The entropy pool is built on the CXOF in both profiles, but a flaw there would weaken
+   salts and nonce hedging, not expose keys.
+2. **A key file next to the archive protects nothing.** The key is the whole secret. A password gives you protection that depends on
+   its strength: a short or common password is guessed offline at the Argon2id cost per try (about 0.12 s per try
+   at the default profile and 0.68 s at `strong`, measured once on the development machine). Profile E2 has **no** key
+   stretching, because a key file is random; do not use a typed word as a key.
+3. **Randomness.** Every salt, set ID and nonce comes from the operating system's random source (`getrandom`
+   on Linux), mixed into a pool. The program refuses to write when the source fails. Where a build has no good random
+   source, imported random bytes can stand in; an archive made with a repeating source seals equal content to equal
+   bytes, which tells an attacker that two copies at the same position are equal and lets them test guesses about
+   a chosen content. The Linux CLI uses the system source and does not have this limit.
+4. **Non-ASCII passwords.** A password is converted to UTF-8 and normalised with a *pinned subset of Unicode NFC*
+   (section 5.1a): printable ASCII, Latin, Greek and Cyrillic letters and the combining marks are normalised; other
+   characters are used as typed. For text outside that set two spellings that Unicode considers equal give different
+   bytes, so such a password may not open the archive on another system. **An archive that must open anywhere should use
+   an ASCII password or a key file.** A password is at most 1,024 bytes.
+5. **Compress-then-encrypt.** Compression ratios of attacker-influenced data can leak information about secret data
+   compressed in the same block stream. BoltPack does not mix the two in any defined way, but you should not put
+   attacker-supplied files and secrets in one archive if that matters to you.
+6. **Not key-committing.** Neither cipher is key-committing: the format does not prove that no second key opens an
+   archive, and the key header verifier is key confirmation, not such a proof.
+7. **Reading counts.** The standard limits the data processed per key. The format counts what is *written*
+   (about 2^14 complete reads stay below the standard's limit with the 2^40-byte write limit of S2) and cannot count
+   how often an archive is read.
+8. **Memory.** The program wipes its working copies of keys where it can, but does not lock memory pages or prevent
+   them from being swapped, and passwords handled by the terminal or the shell are outside its control.
+9. **Hostile key headers.** A key header is untrusted input before the password is checked. The program refuses an
+   Argon2id cost above 256 MiB, 8 passes or 4 lanes before any allocation; a header just under these limits still
+   costs one key derivation (about 0.7 s and 256 MiB) before the program can tell the password is wrong.
+10. **Other programs.** Only the Linux CLI of an `ENABLE_ENCRYPTION=1` build reads format 8. A format 8 archive is
+    opened by nothing else yet. Nothing was run on big-endian systems or on the 16-bit builds as a whole; the S2 crypto layer
+    (not the archive code) has been run on an emulated 8086 under DOSBox-X and on a 68000 under Hatari, and its speed there
+    is an emulator figure, not a measurement of real hardware.
+
+## A.8 What has been tested
+
+From a clean tree, `make crypto-test` runs, among others:
+
+- The cryptographic layer against published known-answer files: the NIST/LWC vectors for Ascon-AEAD128 (1,089 records),
+  Ascon-XOF128 (129) and Ascon-CXOF128 (1,089), the XChaCha20-Poly1305 vector of draft-irtf-cfrg-xchacha-03, the RFC 7693 BLAKE2b
+  and RFC 9106 Argon2id vectors, and a differential test of the C89 Ascon port against the upstream reference on random inputs.
+- An independent Python implementation of the whole format (`test/bp8_bytes.py`, `test/bp8_crypto.py`), written from
+  Part B alone, that writes and reads twelve golden archive sets (the nine smaller ones are stored in
+  `test/reference/encryption/archives`; the C writer reproduces every one byte for byte with a fixed entropy source) and 80 tamper and hostile-writer cases, each with the status
+  Part B names. The C reader gives the same statuses and entries.
+- The C reader, writer, appender, dispatcher, password rules and the CLI, natively, under AddressSanitizer and UBSan,
+  with `-m32`, with the S2-only build, with 16-bit-word variants of Ascon, in strict C89 and with an Open Watcom compile.
+  `check_enc_cli.py` runs 139 checks on the real program (all secret routes, a typed password on a pseudo-terminal, wrong and
+  missing secrets, damaged archives, `add`, volume sets).
+
+These checks show that the code agrees with this document and with an independent implementation of it. They do not show
+that the design is secure.
+
+## A.9 Third-party code
+
+| Code | Use | Licence |
+| --- | --- | --- |
+| Monocypher 4.0.3 (`src/core/crypto/vendor/monocypher`) | XChaCha20-Poly1305, BLAKE2b, Argon2id (suite S1) | BSD-2-Clause or CC0-1.0, at your choice |
+| ascon-c (`src/core/crypto/vendor/ascon-c`, commit 446347f) | the reference the C89 Ascon port is tested against; the library itself uses `bp_ascon_c89.c` | CC0-1.0 |
+
+Details and hashes: `src/core/crypto/VENDORED.md`.
+
+# Part B: format 8 specification
+
+Conventions: all integers are little-endian. **CRC-32 is the zlib / IEEE 802.3 CRC-32** (polynomial 0xEDB88320, reflected, initial value and final XOR 0xFFFFFFFF; `crc32("123456789") = CBF43926`), stored as a u32 like any other integer. `‖` is concatenation. `u8`, `u16`, `u32`, `u64` are unsigned. "MUST", "SHOULD" and "MAY" are used as in
+specification-2.0.md. Section references like "§2.4" are to [`specification-2.0.md`](specification-2.0.md) (format 7); references like "section 4.3" are to this part. Older comments in the source and the tests call this document "the draft".
+
+## 1. Overview
+
+Format 8 is format 7 with sealed structures. The volume and stream model is
+unchanged: volumes 0 … n−1, a header, a body of whole structures, a trailer,
+the placement rule (§2.1), set IDs, volume naming (§2.5), the volume trailer
+(§2.4) and the end record location rule (§5.2). A format 8 archive differs in
+these ways:
+
+1. The volume header has `format_version` 8; `flags` stay 0 as in format 7 (version 8 itself says "encrypted"; a flag bit would be redundant).
+2. The body of every volume starts with a **key header** (section 3).
+3. Entry headers, blocks, entry trailers and the file table are **frames**
+   (section 4): authenticated-encrypted, with a small plaintext envelope.
+4. The end structure carries an authentication tag, an archive revision and a hash of the table (section 7); the table records commit to the frames of their entries (section 6).
+
+Unencrypted archives remain format 7 and are unchanged. A reader that does not
+implement format 8 reports `BP_ERR_VERSION` (§10.2), which every shipped
+format 7 reader already does.
+
+## 2. Suites and profiles
+
+| | Suite S1 | Suite S2 |
+| --- | --- | --- |
+| `aead` id | 1 | 2 |
+| AEAD | XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03; RFC 8439 construction) | Ascon-AEAD128 (NIST SP 800-232) |
+| Key / nonce / tag | 32 / 24 / 16 bytes | 16 / 16 / 16 bytes |
+| Hash `Hu(data, n)` (unkeyed) | BLAKE2b, digest size n | Ascon-XOF128 over `data`, n bytes, for every n (Hash256 is never used, so there is no n = 32 special case) |
+| Keyed hash `Hk(key32, label, data, n)` | BLAKE2b with key `key32`, digest size n, over `label ‖ 00 ‖ data` | Ascon-CXOF128 with customisation string `label`, over `key32 ‖ data ‖ n`, n bytes (`n` as a u32 little-endian) |
+
+Defined (`kdf`, `aead`) pairs, and no others:
+
+| `kdf` | `aead` | Name | Secret |
+| --- | --- | --- | --- |
+| 1 (Argon2id) | 1 | **Profile E1** | Password |
+| 0 (none) | 2 | **Profile E2** | 32-byte key (key file or 64 hex characters) |
+| 0 (none) | 1 | Key file with S1 | 32-byte key |
+
+A reader that does not recognise or does not implement the pair returns
+`BP_ERR_UNSUPPORTED_CIPHER` before reading anything else from the archive.
+**Every format 8 reader MUST implement S2 with `kdf` 0.** S1 and Argon2id are
+optional: a build without S1 refuses every S1 archive with `BP_ERR_UNSUPPORTED_CIPHER`, and a 16-bit build has no S1 and no Argon2id.
+
+**The keyed hash of S2.** SP 800-232 has no MAC, PRF or KDF. S2 builds `Hk` from the standardised customised XOF the way NIST builds KMAC from cSHAKE: the label is the customisation string `Z` of Ascon-CXOF128 (1 to 64 bytes, no terminator; domain separation is in the standard's own mechanism, not in bytes of the message), the message is the 32-byte key, then the data, then the output length `n` as a u32 little-endian (so outputs of different lengths are unrelated), and `n` bytes are squeezed. S1 uses BLAKE2b's standardised keyed mode (RFC 7693) over `label ‖ 00 ‖ data`; the digest size is already part of its parameters. `Hu` (unkeyed) is used only for hashes over public values (the `commit` and `table_hash` over frame tags); the entropy pool follows the same pattern as `Hk` with its state as the key (section 9.2). The S1 form hashes `label ‖ 00 ‖ data`, so **a label must never contain a 00 byte** (all labels here are ASCII text without one; future labels must stay that way; the library rejects a label containing 00 for both suites). The key is always exactly 32 bytes (four whole 8-byte blocks of the sponge) and the label is 1 to 64 bytes: a variable-length key or a longer label would need a length prefix and padding as KMAC has, and is out of scope; `n` is a fixed 4-byte value, so no self-delimiting encoding is needed. (SP 800-232 section 5.2 allows a customisation string of up to 256 bytes; the 64-byte cap is this design's own.) The standard's own suggestion for output-length separation is to encode the length into the customisation string; this design instead appends `n` to the message, KMAC style. Both break the prefix property of the XOF (checked: the 16-byte output is not the first half of the 32-byte one), but this is a second deviation from the standard's idiom. The label strings used: `bp8/master`, `bp8/seal`, `bp8/nonce-key` (deriving `k_nonce`), `bp8/hedge` (the hedged nonce), `bp8/verify` (and `bp8/pool/add`, `bp8/pool/out` inside the pool). Every keyed function has a label of its own.
+
+*Security argument and its status.* The argument is the generic keyed-sponge one (capacity 256 bits, 32-byte key as message prefix), whose bound is about 2^(c/2) = 2^128 in the total number of permutation calls for PRF distinguishing, **plus an analogy** to KMAC. `Hk` is an *outer-keyed* sponge (the key is a message prefix), which is not the construction KMAC uses (a bytepadded, length-prefixed key); the analogy is heuristic, not a reduction. Two different properties are relied on: PRF security of the keys and verifier (about 2^128 work) and, for the nonce, **collision resistance of the 128-bit output** (about 2^64 queries; the nonce collision probability for `q` seals is about `q^2 / 2^129`). Independent AI-assisted analyses reached the same estimate and a tight generic distinguisher at that bound: with the key in the message prefix the capacity is not touched by the key, so about 2^128 chosen-data queries at one label find two inputs whose states have equal 256-bit capacities after a block and then stay synchronised under any common suffix. That is the capacity birthday bound for c = 256, the 128-bit target this design claims, and it recovers no key. **The construction has not been reviewed by a cryptographer; that review is a condition for leaving "experimental" status.** Two rules follow and are part of the format: **the output length and the label are fixed by each use and never taken from untrusted input** (a verifier compares a tag of one fixed length; `n` = 0 is not a valid use and the library refuses it), and a **public output of `Hk` is a pseudorandom-function observation**: the stored verifier and nonces let anyone test a candidate key, so "the master is pseudorandom given its verifier" is not a claim of this format; the claim is that recovering a high-entropy master from them is infeasible (about 2^128 candidates pass a 16-byte verifier, so a hit proves nothing without more known outputs).
+
+## 3. Key header (52 bytes)
+
+The first structure of every volume body, at volume offset 32. Identical in
+every volume of a set.
+
+| Offset | Size | Field | Meaning |
+| --- | --- | --- | --- |
+| 0 | 4 | `magic` | `42 4B 45 59` ("BKEY") |
+| 4 | 1 | `key_version` | 1 |
+| 5 | 1 | `kdf` | 0 none, 1 Argon2id |
+| 6 | 1 | `aead` | 1 or 2 |
+| 7 | 1 | `slot_count` | MUST be 1 (reserved for key slots) |
+| 8 | 4 | `m_cost_kib` | Argon2id memory in KiB; MUST be 0 when `kdf` is 0 |
+| 12 | 2 | `t_cost` | Argon2id passes; MUST be 0 when `kdf` is 0 |
+| 14 | 1 | `lanes` | Argon2id lanes; MUST be 0 when `kdf` is 0 |
+| 15 | 1 | `norm_version` | Secret normalisation: MUST be 1 when `kdf` is 1 (the password is normalised with the pinned NFC table of section 5.1a) and 0 when `kdf` is 0 (key bytes); other values are refused |
+| 16 | 16 | `salt` | unique per set (section 9.2) |
+| 32 | 16 | `verifier` | see 5.3 |
+| 48 | 4 | `header_crc` | CRC-32 of bytes [0, 48) (damage detection only) |
+
+Validation, before any other work: magic, `header_crc`, `key_version`, `slot_count`,
+`norm_version`, the defined pair, and for Argon2id the limits of section 8. Statuses, in this order: a wrong magic or `header_crc` is `BP_ERR_CORRUPT`; a `key_version` other than 1 is `BP_ERR_VERSION`; a `slot_count` other than 1 is `BP_ERR_CORRUPT`; an undefined (`kdf`, `aead`) pair is `BP_ERR_UNSUPPORTED_CIPHER`; a `kdf` 0 header with a nonzero cost or `norm_version` field, and a `kdf` 1 header with `norm_version` other than 1, a zero `lanes` or `t_cost`, or `m_cost_kib` below 8 × `lanes` are `BP_ERR_CORRUPT` (no conforming writer produces them); an Argon2id cost above the reader's limits is `BP_ERR_UNSUPPORTED_CIPHER`.
+A volume body is the key header plus at least one other structure: a frame, or in the
+last volume the end structure alone (the §2.1 rule that a body is never empty applies
+to structures after the key header). A writer therefore need not reserve a frame
+for the last volume. The first structure of the stream is at
+(volume 0, offset 84); the "first record
+at (0, 32)" rule of §5.1 becomes (0, 84), and every body's first frame begins at
+offset 84.
+
+## 4. Frames
+
+```text
+offset  size     field
+0       1        kind    1 entry header, 2 block, 3 entry trailer, 4 table chunk
+1       1        fflags  bit 0: last block of its entry (kind 2 only); others 0
+2       2        zero    MUST be 0 (a reader rejects nonzero before decrypting; they are also in the AAD)
+4       4        len     = nl + plaintext_length + 16   (nl = nonce length)
+8       nl       nonce
+8+nl    len-nl-16  ciphertext
+...     16       tag
+...     4        fcrc    CRC-32 of every byte of the frame before fcrc
+```
+
+Frame size is `8 + len + 4`. Overhead per frame: 52 bytes (S1), 44 (S2). A frame is
+one structure for the placement rule (§2.1). `fcrc` covers the envelope, nonce,
+ciphertext and tag; it detects damage and lets tools that have no key delimit and
+check frames. It is **not** an authenticity check and a reader never treats it
+as one.
+
+### 4.1 Plaintext of each kind
+
+| kind | Plaintext |
+| --- | --- |
+| 1 entry header | `name_len` u16, `name`, `original_size` u64, `method` u8, `block_size` u32, `entry_type` u8, `platform` u8, `mtime` u64, `flags` u16 (the same meanings and constraints as §2.3.1; there is no `header_size`, `checksum_type` or `header_crc`) |
+| 2 block | `block_orig_size` u32, `block_comp_size` u32, then `block_comp_size` bytes of block data (raw when the two sizes are equal, §2.3.2); there is no `block_crc` |
+| 3 entry trailer | `compressed_size` u64 (sum of the **frame sizes** of the entry's blocks), `block_count` u32, `payload_crc` u32 (CRC-32 of the plaintext payload, as in format 7, so the decode path is still cross-checked). There is no separate keyed payload hash: the per-block tags, the AAD indices and the sealed trailer already authenticate the payload |
+| 4 table chunk | whole table records (section 6), at most 1 MiB of plaintext; chunk 0 starts with the 16-byte table header |
+
+The envelope length of a kind 1 frame reveals the length of the entry name (it is
+`nonce length + 27 + name_len + 16` (nonce, plaintext, one tag), readable without the key), and a kind 2 frame
+exists only for an entry with data, so an entry that has blocks is not a directory. Both are
+accepted leakage (Part A, A.6).
+
+The §2.3.2 block rules (full blocks, end-of-volume blocks, raw blocks, size
+limits) apply unchanged. Size limits per kind, and the tighter limits of suite S2,
+are in section 8.1.
+
+### 4.2 Associated data
+
+```text
+AAD = "bp8/aad\0" ‖ aead u8 ‖ set_id (8 bytes as stored) ‖ envelope (the 8 bytes: kind, fflags,
+      two zero bytes, len u32) ‖ extra
+```
+
+| kind | `extra` |
+| --- | --- |
+| 1 entry header | empty |
+| 2 block | `entry_id` (16 bytes) ‖ `block_index` u32 (0-based, in the entry) |
+| 3 entry trailer | `entry_id` ‖ `block_count` u32 |
+| 4 table chunk | `chunk_index` u32 ‖ `chunk_count` u32 ‖ `revision` u32 |
+| 5 end structure | the 48 end record bytes ‖ `table_hash` (16 bytes), with the envelope of section 7 (`kind` 5, `len` = nonce length + 16); there is no sealed plaintext (it is empty) and no `entry_id` or index |
+
+`entry_id` is the first 16 bytes of the entry header frame's nonce. Volume
+numbers are not in the AAD, so a writer can split a payload at a volume end
+(§2.3.2) without changing a sealed frame.
+
+**Indices are derived from the keyless frame walk, never read from sealed
+plaintext.** A reader walks the frame envelopes (kind, `len`, `fcrc`) before it
+opens any frame and takes:
+
+- `block_index`: the ordinal, from 0, of a kind 2 frame among the kind 2 frames
+  that follow its entry's kind 1 frame;
+- `block_count` (kind 3): the number of kind 2 frames between the entry's kind 1
+  and kind 3 frames;
+- `chunk_index` and `chunk_count` (kind 4): the ordinal and the number of the
+  kind 4 frames from (`table_volume`, `table_offset`) up to where the end
+  structure begins;
+- `revision` (kind 4): the `revision` field of the end record, which the reader has
+  already authenticated (section 8 order of checks).
+
+The trailer's sealed `block_count` and `compressed_size` are then consistency
+checks against the walk, not inputs to the AAD: nothing in the AAD needs a value
+that exists only inside sealed plaintext.
+
+### 4.3 Nonces
+
+The nonce of every frame, and of the end record, is
+
+```text
+nonce = Hk(k_nonce, "bp8/hedge", E ‖ ctr u64 ‖ len(AAD) u32 ‖ AAD ‖ plaintext, nl)
+```
+
+`E` is 32 bytes drawn from the writer's entropy pool for this frame, `ctr` a
+per-process 64-bit counter (little-endian in the hash input) that starts at 0, is
+used by the frame being sealed and is incremented by 1 after each sealed frame;
+it is never reset and never stored; it **never wraps**: a writer whose counter is at its maximum (2^64 - 1) refuses to seal (`BP_CRYPTO_E_LIMIT`; far beyond the 2^32-frame budget of 9.1, so unreachable in practice). It is one counter for the whole process: all
+key sets and all copies of the key state in that process share it. The nonce is stored in
+the frame; readers do not recompute it. No nonce is ever derived from a position
+or offset. Two different (AAD, plaintext) pairs get the same nonce only with probability about
+`q^2 / 2^129` over `q` seals (2^-81 at the 2^24-frame S2 budget); the claim is never "cannot collide".
+
+**What the nonce reveals.** The stored nonce is a *deterministic public commitment* to (E, ctr, AAD,
+plaintext) under `k_nonce`. Keying stops an *offline* guess: without `k_nonce` nobody can recompute it.
+It does not stop an *online* comparison when `E` repeats: an attacker who can restart a writer with the same
+`E` and `ctr` (a replayed entropy source, tiers 2 and 3) and make it seal chosen candidate plaintexts at the
+same position and AAD recovers the plaintext of a target frame by comparing stored nonces, at the cost of one
+writer run per candidate and no cryptography. This follows from the accepted equality leak of a replayed entropy source
+and is blocked only by a fresh `E` on every seal, which is why the OS tier is the recommended one. A writer seals a piece only after its extent is decided and never
+seals a buffer twice. A writer whose pool is not seeded (section 9.2) MUST NOT
+write.
+
+## 5. Keys
+
+### 5.1 Master key
+
+```text
+kdf 1:  master = Argon2id(password, salt, m_cost_kib, t_cost, lanes, outlen 32)
+                  (RFC 9106, version 0x13, no secret, no associated data)
+kdf 0:  master = Hk(secret32, "bp8/master", salt, 32)      (the 32-byte key is the key of the hash)
+```
+
+The password is UTF-8, NFC-normalised (section 5.1a). `secret32` is the 32-byte key.
+
+### 5.1a Password to bytes (`norm_version` 1)
+
+The Argon2id input is the password as bytes, produced by these rules. The reference is `test/bp8_password.py`; the
+pinned table is `test/reference/encryption/norm1-table.txt` (generated from Unicode 15.1.0 by `test/gen_norm1.py`); the
+vectors are `test/reference/encryption/password-vectors-v1.json` (45 cases, checked by `test/check_password.py`). An
+implementation conforms if it reproduces every vector.
+
+1. **Source.** A password prompt gives the line without its line ending. A password **file** gives its bytes with
+   **exactly one** trailing line ending removed (CR LF, else LF) and nothing else: a lone CR, a second line ending,
+   spaces and tabs all stay part of the password.
+2. **To Unicode.** UTF-8 is decoded strictly (no overlong forms, no surrogates, nothing above U+10FFFF, no truncated
+   sequence). A host that reads the password in a code page (a Windows console, Atari, Shift JIS, Mac Roman, DOS) converts it
+   with its own table; a byte the table does not define makes the input invalid. A replacement character is never
+   substituted. A host with a code page must test its conversion table against the vectors for the characters it can type.
+3. **Invalid input** (the archive is not touched; the status is `BP_ERR_ARG` with the reason): empty (after rule 1), containing U+0000,
+   malformed or unconvertible, or longer than **1,024 bytes of UTF-8, checked before and after normalisation** (so an input
+   over the limit is refused even if it would compose to something shorter). Other control characters are allowed.
+4. **Normalisation.** The text is normalised with a **pinned subset of NFC**: canonical decomposition, canonical ordering of marks and
+   canonical composition, using only the table file. The table's *repertoire* is 1,522 characters in 31 ranges: printable
+   ASCII, Latin-1 and Latin Extended-A/B letters, the combining marks U+0300 to U+0373, Greek and Cyrillic, Latin Extended
+   Additional and Greek Extended, the Kelvin, Ohm and Angstrom signs, and the three "not equal" composites; it is closed under
+   canonical decomposition and composition (a generated check fails otherwise). A character **outside** the repertoire is a
+   starter that is neither decomposed nor composed, and is passed through unchanged. For any text entirely inside the repertoire
+   the result is identical to Unicode 15.1 NFC (the checker proves this on 464,618 cases: every character, every starter with every
+   mark, and 300,000 random strings). Outside it, two spellings that Unicode calls equivalent (for example a Hangul syllable and its
+   jamo, or a Devanagari letter with a nukta) give different bytes, and the documentation says so: for archives that must open
+   on any host, use an ASCII password or a key file.
+5. **Output** is the normalised text in UTF-8. A later table is a new `norm_version` (header byte, covered by the verifier).
+
+### 5.2 Subkeys
+
+```text
+set8      = the 8 bytes of set_id exactly as stored in the **volume header** (the key header has no set_id
+            field; the set ID reaches the keys through `set8` here and is checked through the verifier, 5.3)
+            (an opaque identifier: never byte-reversed and never treated as a number)
+k_seal    = Hk(master, "bp8/seal", set8, 32)        S1: the 32-byte key
+                                                    S2: its first 16 bytes are the AEAD key; the derived
+                                                        value itself is the full 32 bytes (the test vectors
+                                                        and `derive` outputs give all 32)
+k_nonce   = Hk(master, "bp8/nonce-key", set8, 32)
+```
+
+### 5.3 Verifier
+
+```text
+verifier = Hk(master, "bp8/verify", set8 ‖ key header bytes [0,32), 16)
+```
+
+The verifier covers `kdf`, `aead` and every parameter, so a header cannot be
+changed to another suite or cost without detection. A reader computes the master
+key once, checks the verifier **before any frame is opened**, and reports
+`BP_ERR_PASSWORD` if it differs. The verifier is **key confirmation and header binding**: it
+confirms one candidate secret against this exact header. It is not a proof that no second
+secret opens the whole archive: with a 16-byte output, finding two chosen secrets with the
+same verifier costs about 2^64 evaluations, and blind guessing succeeds with probability about
+`v / 2^128` over `v` attempts. Neither AEAD is key-committing; this document claims no more.
+
+## 6. File table
+
+The table is the format 7 table (§5.1) carried in table chunks.
+
+- Chunk 0 plaintext starts with the 16-byte format 7 table header (§5.1):
+  `table_magic` u32 (`54 42 4C 54`), `entry_count` u32, `total_orig` u64. There
+  is no chunk count in it; the chunk count is derived from the frame walk
+  (4.2).
+- Records are the §5.1 records with these differences: `compressed_size` is the
+  sum of the entry's block frame sizes; `header_size` is the entry header
+  **frame size** and is a **u32** (a 65,501-byte name gives a frame of 65,580
+  bytes for S1, which does not fit the u16 of format 7; S2 names are at most 1,024 bytes, section 8.1);
+  `checksum` is the entry's `payload_crc`; `volume` and `offset` locate the
+  entry header frame. Each record ends with `commit`, 16 bytes:
+  `Hu(tag of the entry header frame ‖ tags of its block frames in order ‖ tag of its
+  trailer frame, 16)`: the plain concatenation of the 16-byte tags in that order (frame order in the archive), nothing added between them. A reader recomputes it from the tags it has read (tags are
+  visible without the key) and compares; it ties each entry's frames to the
+  authenticated table. The fixed tail of a record is 63 bytes (format 7: 45): +2 for the
+  wider `header_size`, +16 for `commit`.
+- A record is never split across chunks. Chunk plaintext is at most 1 MiB (S1) or 16,384 bytes (S2).
+- **An append never reduces the number of table chunks**: the writer keeps the existing chunk
+  boundaries (chunks may be left partly filled) and adds records to the last chunk or in new
+  chunks. This keeps the budget estimate of 9.1 an upper bound.
+- Record locations are strictly increasing (volume, offset); the first is
+  (0, 84).
+- **The table rules of format 7 apply unchanged** (the shipped reader's `vr_read_table`): a name is valid (§2.3.1) and agrees with the entry type (a directory's ends in a
+  slash, a file's and a symlink's do not), `mtime` is zero unless the mtime-valid flag is set, the type is at most 4 (directory), a directory has no data, an entry without
+  data has no blocks, a name is not used twice, and a resource fork (type 1) or metadata (type 2) entry **immediately follows its subject and has its name**, with at most one resource
+  fork (a file's only) and one portable metadata entry per subject. A reader that finds a violation returns `BP_ERR_CORRUPT`; a writer refuses to write it. Extraction and test apply the
+  format 7 policy for sidecars and portable metadata (spec §5.4 and the `bp_metadata` rules) unchanged.
+- `table_volume` and `table_offset` locate the first table chunk frame: `table_offset` is the offset of that frame **within the file of `table_volume`** (as in format 7, so at least 84). `table_size` and `table_offset` count **stored frame bytes**
+  (each frame from its envelope through its `fcrc`), across volumes, excluding the
+  volume headers, key headers and volume trailers that fall between volumes
+  (as format 7's `table_size` excludes them). The table
+  chunk frames end exactly where `end_nonce` begins.
+- `table_crc` is the CRC-32 of those stored bytes, concatenated across volumes.
+
+## 7. End structure
+
+The last structure of the last volume, before the volume trailer. The four parts
+below are **one structure** for the placement rule (never split across volumes):
+
+```text
+end_nonce   nl bytes   hedged (4.3), over the AAD below
+end_tag     16 bytes   AEAD tag of an empty plaintext
+table_hash  16 bytes   Hu(tag of each table chunk frame, in order, 16)
+end record  48 bytes   the format 7 end record (§5.2) with one change: the u32 at
+                       bytes [36,40), `reserved` and zero in format 7, is `revision`
+```
+
+`revision` is 0 when a set is created and increases by 1 with every append (9). It is
+covered by `end_crc` (bytes [0,40)). `end_tag` is the AEAD seal of the **empty**
+plaintext under `k_seal` with
+
+```text
+AAD = "bp8/aad\0" ‖ aead u8 ‖ set_id (8 bytes as stored) ‖ envelope (8 bytes) ‖ end record [0,48) ‖ table_hash
+envelope = 05 00 00 00 ‖ len u32     len = nl + 16   (as for a frame whose plaintext is empty)
+```
+
+that is, the layout of 4.2 with `kind` 5, `fflags` 0, the two zero bytes, `len` =
+nonce length + 16 (S1: 40, S2: 32) and `extra` = the 48 end record bytes followed by
+`table_hash` (64 bytes). The end structure has no `len` field on disk; the value is the
+one a frame with an empty plaintext would carry, so the same rule serves every kind. The
+end tag therefore authenticates the locator (`table_volume`, `table_offset`,
+`table_size`), `revision`, `entry_count` and the hash of the table's tags before any of
+them is used; the table chunks are then checked against `table_hash`, and the entries
+against the table's `commit` fields: the chain from the end structure down to every frame
+is cryptographic, and CRC-32 values remain only for damage detection. The 48 end record
+bytes stay at a fixed distance from the end of the file so that tools can find them without
+a key. Without a key a reader checks `end_crc`, `end_magic` and `table_crc`; with the key it
+also checks `end_tag` and `table_hash`.
+
+## 8. Reading
+
+Untrusted-input limits (defaults; a caller may lower them):
+
+- Argon2id `m_cost_kib` at most 262,144 (256 MiB), `t_cost` at most 8, `lanes`
+  at most 4. Larger values are refused, naming the value, before any allocation;
+  a caller may raise them explicitly for a known archive. A host that cannot
+  supply the memory refuses the same way. Residual: a hostile key header can
+  still cost one such KDF run (about 0.7 s and 256 MiB at the top of the range
+  on the development machine) before `BP_ERR_PASSWORD`; the header cannot be
+  authenticated before the KDF runs.
+  A reader on a slow host SHOULD also refuse a cost it estimates it cannot meet in a
+  reasonable time (`BP_ERR_UNSUPPORTED_CIPHER` with the estimated time in the message),
+  by lowering these limits for its host class; Argon2id is optional, so a build
+  without it refuses every `kdf` 1 header.
+- Frame `len`: the per-kind limits of 8.1 (the crypto layer enforces them in
+  `bp_frame_seal` and `bp_frame_open`); where the reader has the entry's `block_size` a
+  kind 2 frame is also bounded by nl + 8 + `block_size` + 16.
+- No frame is opened before `fcrc` and the length bounds pass.
+- One KDF run per set per process.
+
+Per entry (the last step of the order below): the reader reads the entry's frames from its recorded location in archive order (envelopes, lengths, `fcrc`), derives `block_index` and `block_count` from the walk, and checks that only the last block frame has the last-block flag. A reader that can read an entry twice (a seekable single volume) MAY recompute the `commit` first and open the frames afterwards; a **streaming reader** (the C reader, which must not swap volumes twice) opens the frames as it walks and hashes their tags incrementally. Either way an entry is **reported as successfully read only after** the `commit` has been compared with the table record and the entry trailer has been compared with the record and the computed values, **in that order, before the payload CRC-32 is compared** (so a swapped payload under a duplicated `entry_id` is `BP_ERR_CORRUPT`, not `BP_ERR_CHECKSUM`). Plaintext a streaming reader has already written is provisional, as in format 7: the extraction callback receives the failure status and removes it.
+
+Order of checks (**normative**: a reader performs these checks in this order, and no step may be skipped
+or replaced by a later one): volume header and trailer → key headers of every available
+volume compared byte for byte (a difference is `BP_ERR_CORRUPT`, damage or
+tampering, with the volume numbers) → one KDF run → verifier compared in
+constant time (a mismatch is `BP_ERR_PASSWORD`, "wrong secret, or the key
+header was altered") → **the end structure: `end_crc`, `end_magic` and `end_tag`, before
+`table_offset`, `table_volume` or `table_size` is used for anything** → table chunks
+(read from the authenticated locator; `Hu` of their tags equal to `table_hash`; derived chunk
+indices; `revision` into their AAD; `table_crc`) → per entry: the `commit` recomputed from
+the entry's frame tags and compared with its table record, the
+entry header frame against its table record, each block frame (tag, index, last
+flag), the entry trailer against the table record and the computed values. An
+entry is published only after its trailer verifies. Name rules (§2.3.1) and
+`bp_name_is_safe` apply after decryption.
+
+**What no offline check detects.** A reader cannot tell that it has been given an **older or a divergent**
+complete, valid version of a set: a base archive with another copy's appended tail (entries, table and end
+structure) grafted on is a valid archive, equal to that other copy. The key set's nonce space is then shared by
+both histories without either copy counting the other, so the rekey warning of 9.1 applies to every copy that has
+been appended to independently.
+
+### 8.1 Limits by kind and suite
+
+Plaintext length of a frame (the frame `len` is nl + plaintext + 16):
+
+| kind | S1 (`aead` 1) | S2 (`aead` 2, profile E2) |
+| --- | --- | --- |
+| 1 entry header | at most 27 + 65,501 | at most 27 + 1,024 (`name_len` at most 1,024) |
+| 2 block | at most 8 + 16,777,216 | at most 8 + 32,768 (`block_size` at most 32,768) |
+| 3 entry trailer | exactly 16 | exactly 16 |
+| 4 table chunk | at most 1,048,576 | at most 16,384 |
+| 5 end structure | exactly 0 | exactly 0 |
+
+Any other kind is invalid. A frame exceeding its limit is refused before any allocation;
+an S2 writer enforces the limits when it writes (an entry with a longer name, or a table
+record that does not fit a chunk, is refused with a message naming the limit), and an S2
+reader that meets an archive beyond them says so. No S2 frame exceeds about 33 KiB, so a
+16-bit reader needs about 66 KiB of working buffer (plaintext and ciphertext); the working
+memory has not been measured on a 16-bit build; the figure is arithmetic.
+
+Count and size checks, before any allocation or loop that depends on them:
+`entry_count`, `volume_count`, `table_size` and each frame `len` are bounded by the
+limits above and by the bytes actually present (numerically: `entry_count` is at most `table_size / 63`, and
+at most the body bytes of the set divided by the smallest entry frames, an entry header plus a trailer frame); `total_orig` and the sum of
+`original_size` are added with overflow checks; the number of table chunks is
+bounded by `table_size` divided by the smallest chunk frame; a volume whose last 32 bytes are not a valid trailer (bad magic or CRC: junk appended, a cut-off file) is `BP_ERR_TRUNCATED`, as in the shipped format 7 reader; reserved or flag bits set in a valid trailer are `BP_ERR_CORRUPT`; a valid trailer whose `volume_size` differs from the file size (bytes removed from the middle, or a replayed end structure and trailer appended after the real ones) is `BP_ERR_TRUNCATED`; a body length plus
+the frame overhead that would exceed 32 bits is refused (`bp_frame_seal` and
+`bp_frame_open` do this for the AEAD layer).
+
+Reads that do not walk everything: an indexed read (extract one entry) seeks to the
+entry's recorded location and counts its kind 2 frames from the entry header frame
+forward, which is all the AAD needs; a table-only read (list) walks only the table
+range from the authenticated `table_offset`. Neither needs the other entries. The derived indices only supply the AAD of the frames
+that are opened. **An indexed read MUST still verify, exactly as a full read does, the entry's `commit`
+against its table record (after the end tag and `table_hash` have verified the table) and the entry
+trailer against the table record and the computed values.** The security of the format against
+splices rests on that chain, not on the frame tags alone: under a duplicated `entry_id` (two writers with a
+replayed entropy source) only the `commit` and the trailer-against-record check stop a swapped payload.
+
+**Publication.** A reader publishes an entry only after its trailer verifies and
+never rolls back entries it published earlier: a failure stops the operation and
+leaves the verified entries in place, as in format 7 (§5.4). `test` can verify the
+whole set before anything is extracted. No format 8 reader promises all-or-nothing
+extraction of a set.
+
+**Fields without cryptographic authentication.** The volume header and trailer
+(`creator_os`, `creator_cpu`, `creator_ver`, `volume_number`, `volume_size`, the
+last-volume flag) and `header_crc`, `fcrc`, `end_crc` and `table_crc` are protected by
+CRC-32 only: they detect damage, not tampering. The set ID is bound into every
+frame's AAD and the key header into the verifier, so changing either makes frames
+fail; the other volume fields are checked for consistency with the walk (a swapped
+or wrong volume breaks the placement rule and the frame indices) but are not
+authenticated, and `creator_*` is informational. A reader never relies on them for a
+security decision.
+
+**Restore with a secret.** When the caller supplies a secret (a password, a key file or a key),
+a reader that finds a format 7 (unencrypted) archive MUST refuse it with `BP_ERR_NOT_ENCRYPTED`
+unless the caller has explicitly allowed plaintext (a flag, never the default). Otherwise a
+complete plaintext replacement of an encrypted backup would satisfy a restore job that believes it
+decrypted something. A reader given no secret and an encrypted archive asks for one (or fails if it
+cannot), as before.
+
+**What a table-only listing attests.** Listing reads the end structure and the table, which are
+authenticated; it does not read the entry frames, so it does not attest that the entries'
+volumes are present or intact. Only extraction or `test` opens them.
+
+Status codes: `BP_ERR_NOT_ENCRYPTED` (a secret was supplied but the archive is format 7 and plaintext was
+not allowed), `BP_ERR_PASSWORD` (verifier mismatch or no secret given; the format
+cannot tell a wrong secret from a key header altered in every copy, because the
+fields the KDF needs cannot be authenticated before it runs),
+`BP_ERR_UNSUPPORTED_CIPHER` (unknown or unimplemented pair, or a cost above the
+reader's limits), `BP_ERR_CORRUPT` (any tag or structure failure after a correct
+verifier, and key headers that differ between volumes), the existing `BP_ERR_VERSION`, `BP_ERR_TRUNCATED` and `BP_ERR_VOLUME`. Numbers: `BP_ERR_PASSWORD` -18, `BP_ERR_UNSUPPORTED_CIPHER` -19, `BP_ERR_NOT_ENCRYPTED` -20 (the existing codes keep theirs). The oracle's `NOT_ARCHIVE` is the existing `BP_ERR_MAGIC`. Writer statuses: `BP_ERR_ENTROPY` -21 (the entropy pool is not seeded: a writer MUST NOT write) and `BP_ERR_KEY_BUDGET` -22 (the key-use budget of 9.1 is used up: rewrite the set under a new salt).
+
+## 9. Writing and editing
+
+- A new set gets a new set ID **drawn from the entropy pool** (never zero), a
+  fresh salt from the pool, and the same key header in every volume.
+- Appending to a single-volume archive (§9.5) requires the secret, keeps the key
+  header (so the same suite), set ID and salt, increases `revision` by 1, writes new entry frames with fresh nonces, writes a
+  new table (fresh chunk nonces), end structure and trailer.
+  An append reads and verifies the whole set first, keeps the key header bytes, set ID and salt, and starts writing the new entry frames where the old table's first chunk frame began (the old table and end structure are overwritten), then writes the table chunks (existing chunks keep their records, new records go into the last chunk or into new chunks, chunk 0's 16-byte header carries the new `entry_count` and `total_orig`), the new end structure with `revision` + 1, and the trailer. Every new frame uses fresh entropy, so the process-wide counter of the appending process starts at 0 again.
+- **End-of-volume blocks (informative).** A writer ends a volume early when less than 512 bytes of body remain, and otherwise fills it exactly with a shorter block (its frame is `overhead + 8 + k` bytes for `k` payload bytes); the payload continues in the first block of the next volume, which may be full or short (the §2.3.2 rules). The oracle fills with at least `max(512, overhead + 1)` bytes remaining.
+- **Blocks larger than a volume body and compressed blocks (informative).** The end-of-volume rule applies to any block, whatever the block size: when the next block does not fit the space left and at least `max(512, overhead + 1)` bytes remain, or the body is empty, a shorter block fills the volume exactly; when less remains the volume ends early, and a block that then does not fit an empty body is cut the same way. A writer of compressed blocks compresses a block first (a block that saves less than 1% is written raw), and if its frame does not fit it writes a **raw** piece of the bytes that fills the volume exactly and begins the next block with the rest, so no codec history is involved.
+- Deleting entries produces a new set (new set ID, new salt, new nonces).
+- Changing the secret rewrites the set.
+
+### 9.1 Key-use budget
+
+Every frame sealed under one key set uses a fresh 128-bit (S2) or 192-bit (S1) nonce
+value, and NIST SP 800-232 caps the total data processed per key. A writer therefore
+refuses to seal further under a key set once any of these would be exceeded, and says that
+the set must be rewritten under a new salt:
+
+| | S2 | S1 |
+| --- | --- | --- |
+| frames sealed | 2^24 | 2^32 |
+| bytes sealed (the **full stored size** of each frame, envelope through `fcrc`) | 2^40 | no limit set |
+| `revision` | 4,096 | 4,096 |
+
+The counts `frames` and `bytes` come from the archive layer's frame walk (every frame from envelope through `fcrc`; the end structure currently present counts as one frame of the bytes it occupies, and any overestimate of retired end structures is covered by the 16,428-byte charge below). `bp_budget_ok` takes the numbers as given. A total **equal** to a limit is allowed; the budget is exceeded, and sealing refused, only when it would go above it.
+
+The `revision` limit is checked against the **present** revision: an append is refused when the end record's `revision` is
+already 4,096 (an append makes it `revision + 1`, so the largest stored value is 4,096). The same function refuses
+creating or appending when the present revision is at the cap.
+
+At append the writer takes the frames and bytes from the frame walk of the archive and adds
+the frames that earlier appends overwrote: every earlier revision sealed its table chunks and one
+end structure, so `revision × (table chunks + 1)` frames, each counted as at most 16,428 bytes for
+S2 (the largest table chunk frame). This is an upper bound because an append never reduces the
+number of table chunks (6). The bounds sit at least 2^8 below the collision-probability and NIST
+limits. `bp_budget_ok` in the crypto layer implements the comparison; the archive layer supplies
+the counts.
+
+**Assumptions and what the budget does not cover.**
+- **One linear history.** The count assumes one copy of the archive that is appended to in turn. A
+  set that has been copied and appended to **independently** in two places (a restored backup, a
+  second machine) has sealed more under the same keys than either copy shows; such a set must be
+  rewritten under a new salt. The tool cannot detect it, and the documentation says so.
+- **Reads count too.** SP 800-232 (section 4.3) counts the data processed in decryption towards the
+  per-key limit as well. A format 8 archive cannot count how often it is read. At most 2^40 bytes
+  are sealed per key set, so about 2^14 complete reads stay below the 2^54-byte limit; far more than
+  that, or reading with a key that is also used elsewhere, is outside what the format can account for.
+- **SP 800-232 section 4.3, requirements R1 to R7** (checked against the final standard text, August 2025). R6
+  (at most 2^54 bytes processed per key, encryption and decryption together, nonce included) and R7 (update the key
+  when the limit is reached) are met by this budget and the rewrite rule. R3 (nonce uniqueness) is violated by design
+  on the weak tiers (below). **R1** requires the key to be generated by an approved path (SP 800-133, an approved
+  random bit generator of at least 128-bit strength) and not used for other purposes: S2's `k_seal` and `k_nonce`
+  come from the unreviewed `Hk`, which is outside that path (a compliance gap that belongs with the missing cryptographic review, not a break).
+  R5 (decryption failures at most 2^96 with the full tag) is not a practical limit here.
+- **The repetition cap of the standard's misuse bounds.** Section 4.4.3 gives integrity bounds under nonce misuse only
+  if each (nonce, AAD) pair is reused at most 2^8 times with the same key. A deterministic writer that re-runs the
+  same backup with a replayed entropy source reseals identical frames with no such cap, and the format cannot count
+  it across processes: after more than 256 identical re-seals under one key the standard's stated bound formally no
+  longer applies. Accepted on tiers 2 and 3; it is a reason to prefer the OS tier and to rewrite under a new salt.
+- **Identical repeated seals.** Under a replayed entropy source the same plaintext at the same position
+  seals to the same frame (an equality leak, section 4.3); formally that repeats a nonce with
+  the same data, which the standard's distinct-nonce condition does not allow. The format accepts this
+  on the tiers that have no independent entropy.
+
+### 9.2 The entropy pool (reference algorithm)
+
+The pool is writer-side and is never stored, so two implementations need not share it to read each other's archives; it is
+specified here because every nonce, salt and set ID depends on it and so that an independent implementation (and the review
+vectors) can be checked. All hashing is **Ascon-CXOF128 whatever the archive's suite** (the pool does not use BLAKE2b).
+
+```text
+state   32 bytes, all zero at start          ctr  u64, 0 at start (counts draws)
+source ids: OS 1, HW 2, IMPORT 3, GATHER 4, WEAK 5
+
+add(source, data):    state' = CXOF128(Z = "bp8/pool/add",
+                                       M = state ‖ source u8 ‖ len(data) u32 ‖ data ‖ 32 as u32, 32 bytes)
+
+draw(n):              block  = CXOF128(Z = "bp8/pool/out",
+                                       M = state ‖ ctr u64 ‖ [32 fresh OS bytes] ‖ (n + 32) as u32, n + 32 bytes)
+                      output = block[0, n)           state' = block[n, n + 32)           ctr' = ctr + 1
+```
+
+The 32 fresh OS bytes are present only where the build has an OS source (they are absent in the test vectors, which model a pool without one). A draw of n bytes is **one** CXOF call; drawing 70 bytes is not the same as drawing 32 and then 38.
+`import(data)` is `add(IMPORT, data)` with credit bookkeeping, which never changes any output. The `ctr` of a draw never wraps (a draw at the maximum is refused). **Credit** decides only whether
+a writer may draw: a draw for a nonce, salt or set ID needs 128 bits of credit and one for a secret key needs 256; the OS source counts 256,
+hardware 128, imported bytes 8 bits per byte up to 256 (one credit per distinct buffer, at most eight credited buffers), timing
+gathering at most 64 (never towards a secret), weak data 0; where the build has an OS source the pool requires it and fails closed if it fails. The test vector for a pool is: `add(IMPORT, imported)` once, then the draws in order, and the answer is the
+**concatenation of the draws' outputs**.
+
+## 10. Test vectors and the hand-checked fixture
+
+The oracle `test/bp8_bytes.py` writes and reads whole sets; `test/check_bp8_bytes.py` regenerates every golden archive in
+`test/reference/encryption/archives/` from the specifications in `manifest-v1.json` (12 fixtures, the nine smaller ones stored as files: S1 and S2, kdf 0 and Argon2id,
+multi-volume sets with a table spanning volumes and end-of-volume blocks, appends, the longest legal name (S2 1,024, S1 65,501), the maximum
+block (S2 32,768, S1 16 MiB), an empty entry and a directory), compares sizes and SHA-256 (and, for the small ones, every byte), runs 80 tamper
+and hostile-writer cases (one per link of the chain, each with the status this document names), and compares **every sealed frame and end
+structure** with the C crypto layer (`bp_frame_seal`, through `crypto_tool`); the C reader and writer reproduce the same bytes. Writer entropy in the fixtures is
+`E = BLAKE2b-256("bp8/fixture-E" ‖ 00 ‖ seed ‖ ctr u64)`, `ctr` the seal counter, so the C writer reproduces the bytes with its test hook.
+Any change to those bytes is a format change.
+
+### 10.1 The hand-checked fixture `hand-s2` (555 bytes)
+
+Inputs: suite S2, `kdf` 0, secret = bytes `A0 A1 … BF` (32 bytes), salt = bytes `30 31 … 3F`, set ID `0x1122334455667788` (stored `88 77 66 55 44 33 22 11`),
+creator fields `01 01 01 00`, seed `"hand"`, counter 0; one entry `hello.txt` (17 bytes `Hello, BoltPack!\n`, stored, block size 8192, type 0, platform 1,
+mtime 1700000000, flags `0xC1A4`). The volume has these parts (offsets within the file; all checked by arithmetic: 84 + 80 + 69 + 60 + 134 + 96 + 32 = 555):
+
+| Offset | Size | Part | Contents |
+| --- | --- | --- | --- |
+| 0 | 32 | volume header | `42 4F 4C 54` "BOLT", version `08 00`, flags `00 00`, set ID `88 77 66 55 44 33 22 11`, volume 0, creator `01 01 01 00`, 6 zero bytes, CRC-32 `36 F2 B4 E8` |
+| 32 | 52 | key header | "BKEY", key_version 1, kdf 0, aead 2, slot_count 1, m 0, t 0, lanes 0, norm_version 0, salt `30…3F`, verifier `AA 98 23 4C 5C C2 EF EE 4D FE DB A0 9F 65 6E 15`, CRC-32 |
+| 84 | 80 | entry header frame | envelope `01 00 00 00 44 00 00 00` (len 68 = 16 + 36 + 16), nonce `99 1E FF F7 2B 49 42 0C C5 7D 5F D5 5C 8A F5 82`, 36 ciphertext bytes, 16-byte tag, fcrc |
+| 164 | 69 | block frame | envelope `02 01 00 00 39 00 00 00` (last-block flag set, len 57), plaintext `11 00 00 00 11 00 00 00` + the 17 bytes (orig 17, comp 17); AAD tail = entry_id (the header nonce) ‖ block_index 0 |
+| 233 | 60 | entry trailer frame | envelope `03 00 00 00 30 00 00 00`, plaintext `compressed_size` 69, `block_count` 1, `payload_crc` `7F 61 17 0D` (the 16 bytes `45 00 00 00 00 00 00 00 01 00 00 00 7F 61 17 0D`); AAD tail = entry_id ‖ block_count 1 |
+| 293 | 134 | table chunk frame | envelope `04 00 00 00 7A 00 00 00` (len 122), plaintext 90 bytes: `TBLT`, entry_count 1, total_orig 17, then the record (name_len 9, `hello.txt`, orig 17, comp 69, type 0, platform 1, mtime, volume 0, offset 84, method 0, header_size 80, checksum, flags, commit 16 bytes = `Hu(tag of the 3 entry frames, 16)`); AAD tail = chunk_index 0, chunk_count 1, revision 0 |
+| 427 | 96 | end structure | end_nonce 16, end_tag 16, table_hash 16 (`Hu` of the one chunk tag), end record 48: set ID, volume_count 1, table_volume 0, table_crc `1C DF 44 21`, table_offset 293, table_size 134, entry_count 1, revision 0, end_crc, "TLOB" |
+| 523 | 32 | volume trailer | set ID, volume 0, flags 1 (last), reserved 0, volume_size 555, CRC-32, "BVOL" |
+
+The fixture's bytes are `test/reference/encryption/archives/hand-s2.vol0.bp8`; the sizes, the record offsets (84 for the entry, 293 for the table) and the
+end record fields above are asserted by `check_bp8_bytes.py` (`check_hand_fixture`) from this document's formulas, not from the reader.

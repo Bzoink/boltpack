@@ -23,6 +23,7 @@ make
 | `specification-2.0.md` | Normative rules for archive format 7 (volume sets), used by every CLI (the full CLIs and the mini frontends: 16-bit DOS, Win16, OS/2 16-bit, CP/M-86, Linux mini) |
 | `specification-1.0.md` | Normative rules for archive format 6, retired: no current program writes or reads it |
 | `format.md` | Concise overview of the `.bolt` / `.blt` file format |
+| [encryption.md](encryption.md) | Experimental encrypted archives (format 8): how to use them, what they protect and leak, their limits, and the format specification (Linux CLI, opt-in build) |
 | `algorithms.md` | BoltLite, boltlz, and Fluff implementation behavior |
 | `portability.md` | Supported environments, C89 constraints, and toolchain reference |
 | `frontends.md` | Frontend responsibilities and platform-specific integration notes |

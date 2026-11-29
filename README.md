@@ -123,6 +123,11 @@ at a time, so a volume set must be read with a CLI (see
 Run `boltpack help` for the full command list, or `boltpack help advanced` for
 expert tuning switches.
 
+**Experimental encryption (Linux CLI, opt-in).** `make ENABLE_ENCRYPTION=1` builds a CLI that can also write and read
+password- or key-protected archives (`boltpack create --encrypt ...`, format 8). It has not been reviewed by a
+cryptographer, the format may still change, and no other BoltPack program reads it. Read
+[docs/encryption.md](docs/encryption.md) before using it.
+
 ## Compression Methods
 
 | Flag | Method | ID  | Description                                               |
@@ -198,6 +203,7 @@ python3 test/check_boltpack.py --verbose     # integration tests, verbose
 | [docs/specification-2.0.md](docs/specification-2.0.md) | Archive format 7 (volume sets): every CLI                |
 | [docs/specification-1.0.md](docs/specification-1.0.md) | Archive format 6 (retired, for reference)                 |
 | [docs/format.md](docs/format.md)                       | Concise `.bolt` / `.blt` archive format overview          |
+| [docs/encryption.md](docs/encryption.md)               | Experimental encrypted archives (format 8): use, limits, specification |
 | [docs/algorithms.md](docs/algorithms.md)               | BoltLite, BoltLZ, and Fluff implementation details            |
 | [docs/portability.md](docs/portability.md)             | Supported platforms, C89 constraints, and toolchain notes |
 | [docs/frontends.md](docs/frontends.md)                 | Frontend responsibilities and platform integration guide  |

@@ -1,6 +1,6 @@
 /*
  * bp_crypto.c -- hashes, keys, frame sealing for format 8.  Strict C89.
- * Layouts follow work/encryption-format-draft.md (sections 2 to 7).
+ * Layouts follow docs/encryption.md (sections 2 to 7 of the format).
  *
  * Copyright (C) 2026 Tony Mattsson
  * Licensed under the BSD 2-Clause License
@@ -440,7 +440,7 @@ int bp_frame_seal(bp_keys *k, const bp_uint8 envelope[8],
     nl = bp_suite_nonce_len(k->aead);
     if (g_ctr_lo == 0xFFFFFFFFUL && g_ctr_hi == 0xFFFFFFFFUL) return BP_CRYPTO_E_LIMIT;   /* the counter never wraps (draft 4.3) */
 
-    /* rule 2 of plan 5.4: E from the pool (fails closed), ctr, AAD, plaintext */
+    /* the nonce rule of docs/encryption.md 4.3: E from the pool (fails closed), ctr, AAD, plaintext */
 #ifdef BP_CRYPTO_TESTING
     if (bp_test_E_hook != NULL) rc = bp_test_E_hook(E) == 0 ? 0 : -1;
     else

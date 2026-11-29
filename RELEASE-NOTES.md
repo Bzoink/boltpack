@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **Experimental encrypted archives (archive format 8), Linux CLI only, opt-in.** Built with `make ENABLE_ENCRYPTION=1`;
+  the default build, and every archive it writes, is unchanged (encrypted archives are a separate version, 8, which
+  every other BoltPack program rejects with an unsupported-version error). `boltpack create --encrypt` seals names,
+  types, times, sizes, data and the table of entries: with a password it uses Argon2id (64 MiB, 3 passes by default;
+  `--kdf-profile fast|E1|strong`) and XChaCha20-Poly1305; with a key file (`boltpack keygen`) Ascon-AEAD128
+  (NIST SP 800-232), or XChaCha20-Poly1305 with `--cipher xchacha`. Secrets are never taken from the command line
+  (`--password-file`, `--password-fd`, `--password-env`, `--key-file`, `--key-fd`, or a prompt without echo).
+  `list`, `info`, `test`, `extract`, `create` (also with `-v` volume sets) and `add` work on encrypted archives;
+  `delete` does not, and Fluff and the target profiles are not available for them. Exit status 3 means a secret is
+  needed or wrong; status 4 means a secret was given for an archive that is not encrypted (refused unless
+  `--allow-plaintext`). Errors -18 to -22 were added to `bp_types.h`. An independent Python implementation of the
+  format, written from [docs/encryption.md](docs/encryption.md) alone, and the C code agree byte for byte on
+  twelve golden archives and on 80 tamper cases; the CLI has 139 checks, run natively and under AddressSanitizer and
+  UBSan; the cryptographic layer passes the NIST/LWC, RFC 7693, RFC 9106 and XChaCha20-Poly1305 known-answer vectors, and
+  its Ascon half also ran on an emulated 8086 (DOSBox-X). **Limits, stated plainly:** no cryptographer has reviewed the design
+  (one construction, a keyed hash built on Ascon-CXOF128, is not covered by any standard), so the feature is
+  experimental and the format may still change incompatibly; the number of entries, name lengths and compressed sizes
+  stay visible; a whole set cannot be detected rolling back to an older valid version of itself; a set copied and
+  then appended to in two places must be archived again; passwords outside a pinned Latin/Greek/Cyrillic subset of
+  Unicode normalisation may not open an archive on another system. Nothing else reads format 8 yet (GUIs, Windows,
+  macOS, retro and mini builds, `boltpack-recover`). Vendored code: Monocypher 4.0.3 (BSD-2-Clause or CC0-1.0) and
+  the ascon-c reference (CC0-1.0).
 - BoltLZ on the 68000 and 68008 uses a shift-and-add hash in the encoder.
   In Hatari at 8 MHz, the assembly encoder's throughput rose from 40.2 to
   42.6 KiB/s in Fast mode and from 18.0 to 18.6 KiB/s in Balanced mode

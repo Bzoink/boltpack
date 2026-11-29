@@ -1,5 +1,5 @@
 /*
- * bp_entropy.c -- the entropy pool (plan section 7).  Strict C89.
+ * bp_entropy.c -- the entropy pool (docs/encryption.md 9.2).  Strict C89.
  *
  * State: 32 bytes.  Adding input folds it in with a labelled Ascon-XOF128 call
  * tagged with the source and the length.  Output squeezes n + 32 bytes from the

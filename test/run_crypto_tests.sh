@@ -1,5 +1,5 @@
 #!/bin/sh
-# Phase 1 tests of src/core/crypto (plan section 13, phase 1).
+# Tests of src/core/crypto and of the format 8 reader, writer and CLI.
 #
 #   sh test/run_crypto_tests.sh [--quick]     (make crypto-test)
 #
