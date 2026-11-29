@@ -174,6 +174,13 @@ def expect(name, code, fn):
     print("FAIL", name, "expected", code, "but the read succeeded")
 
 
+READER = B.read_set          # the reader the attack cases run against; check_enc_reader.py substitutes the C reader
+
+
+def RD(vols, key, **kw):
+    return READER(vols, key, **kw)
+
+
 def frames_of(vols):
     return B.walk_set(vols)
 
@@ -248,15 +255,24 @@ def check_tamper():
             raw = bytearray(base)
             fn(raw)
             return [bytes(raw)]
-        read = lambda vols, key=KEY: B.read_set(vols, key)
+        read = lambda vols, key=KEY: RD(vols, key)
         expect(nm + "wrong secret", "PASSWORD", lambda: read(w.volumes, bytes(32)))
-        expect(nm + "no secret", "PASSWORD", lambda: B.read_set(w.volumes, None))
+        expect(nm + "no secret", "PASSWORD", lambda: RD(w.volumes, None))
         expect(nm + "salt changed", "PASSWORD", lambda: read(mut(lambda r: (r.__setitem__(48, r[48] ^ 1), refix_keyheader(r)))))
         expect(nm + "verifier changed", "PASSWORD", lambda: read(mut(lambda r: (r.__setitem__(70, r[70] ^ 1), refix_keyheader(r)))))
         expect(nm + "version 9", "VERSION", lambda: read(mut(lambda r: (r.__setitem__(4, 9), r.__setitem__(slice(28, 32), struct.pack("<I", B.crc(r[:28])))))))
         expect(nm + "magic", "NOT_ARCHIVE", lambda: read(mut(lambda r: r.__setitem__(0, 0x58))))
         expect(nm + "key header crc", "CORRUPT", lambda: read(mut(lambda r: r.__setitem__(60, r[60] ^ 1))))
         expect(nm + "undefined (kdf, aead) pair", "UNSUPPORTED_CIPHER", lambda: read(mut(lambda r: (r.__setitem__(38, 3), refix_keyheader(r)))))
+        expect(nm + "Argon2id m below 8 * lanes", "CORRUPT", lambda: read(mut(lambda r: (
+            r.__setitem__(37, 1), r.__setitem__(38, 1), r.__setitem__(47, 1), r.__setitem__(slice(40, 44), struct.pack("<I", 15)),
+            r.__setitem__(slice(44, 46), struct.pack("<H", 1)), r.__setitem__(46, 2), refix_keyheader(r)))))
+        expect(nm + "Argon2id with zero passes", "CORRUPT", lambda: read(mut(lambda r: (
+            r.__setitem__(37, 1), r.__setitem__(38, 1), r.__setitem__(47, 1), r.__setitem__(slice(40, 44), struct.pack("<I", 64)),
+            r.__setitem__(slice(44, 46), struct.pack("<H", 0)), r.__setitem__(46, 1), refix_keyheader(r)))))
+        expect(nm + "kdf 0 with a cost field", "CORRUPT", lambda: read(mut(lambda r: (r.__setitem__(40, 1), refix_keyheader(r)))))
+        expect(nm + "slot_count 2", "CORRUPT", lambda: read(mut(lambda r: (r.__setitem__(39, 2), refix_keyheader(r)))))
+        expect(nm + "key_version 2", "VERSION", lambda: read(mut(lambda r: (r.__setitem__(36, 2), refix_keyheader(r)))))
         expect(nm + "Argon2id cost over the limit", "UNSUPPORTED_CIPHER", lambda: read(mut(lambda r: (
             r.__setitem__(37, 1), r.__setitem__(38, 1), r.__setitem__(47, 1), r.__setitem__(slice(40, 44), struct.pack("<I", 1 << 20)),
             r.__setitem__(slice(44, 46), struct.pack("<H", 3)), r.__setitem__(46, 1), refix_keyheader(r)))))
@@ -284,8 +300,8 @@ def check_tamper():
         expect(nm + "end tag flipped", "CORRUPT", lambda: read(mut(lambda r: r.__setitem__(es0 + nl + 2, r[es0 + nl + 2] ^ 1))))
         expect(nm + "table_hash flipped", "CORRUPT", lambda: read(mut(lambda r: r.__setitem__(es0 + nl + 16 + 2, r[es0 + nl + 16 + 2] ^ 1))))
         expect(nm + "bytes cut from the middle, trailer intact", "TRUNCATED", lambda: read([base[:100] + base[110:]]))
-        expect(nm + "file cut short (the trailer is gone)", "CORRUPT", lambda: read([base[:-10]]))
-        expect(nm + "junk after the trailer", "CORRUPT", lambda: read([base + b"junk"]))
+        expect(nm + "file cut short (the trailer is gone)", "TRUNCATED", lambda: read([base[:-10]]))
+        expect(nm + "junk after the trailer", "TRUNCATED", lambda: read([base + b"junk"]))
         expect(nm + "replayed end structure + trailer after the volume", "TRUNCATED", lambda: read([base + base[es0:]]))
         expect(nm + "volume_size edited, trailer crc fixed", "TRUNCATED",
                lambda: read(mut(lambda r: (r.__setitem__(slice(len(r) - 16, len(r) - 8), struct.pack("<Q", len(r) + 1)), refix_trailer(r)))))
@@ -298,11 +314,11 @@ def check_tamper():
     v = [bytearray(x) for x in wv.volumes]
     v[1][48] ^= 1
     v[1][80:84] = struct.pack("<I", B.crc(v[1][32:80]))
-    expect("key headers differ between volumes", "CORRUPT", lambda: B.read_set([bytes(x) for x in v], KEY))
-    expect("a volume missing", "VOLUME", lambda: B.read_set(wv.volumes[:1] + wv.volumes[2:], KEY))
+    expect("key headers differ between volumes", "CORRUPT", lambda: RD([bytes(x) for x in v], KEY))
+    expect("a volume missing", "VOLUME", lambda: RD(wv.volumes[:1] + wv.volumes[2:], KEY))
     other = B.write_set(es, KEY, 2, salt=SALT, set_id=0x77, volume_size=1700, chunk_limit=250, eov_min=100)
-    expect("a volume of another set", "VOLUME", lambda: B.read_set([wv.volumes[0], other.volumes[1]] + wv.volumes[2:], KEY))
-    expect("two volumes of the same number", "VOLUME", lambda: B.read_set([wv.volumes[0], wv.volumes[0]] + wv.volumes[2:], KEY))
+    expect("a volume of another set", "VOLUME", lambda: RD([wv.volumes[0], other.volumes[1]] + wv.volumes[2:], KEY))
+    expect("two volumes of the same number", "VOLUME", lambda: RD([wv.volumes[0], wv.volumes[0]] + wv.volumes[2:], KEY))
     # a duplicated entry_id (two writers with a replayed entropy source): the sealed frames of one entry are valid
     # frames of the other, so only the commit and the trailer-against-record checks stop the swap (draft 8.1)
     e1 = [entry("x", payload=pattern(600, 1), bs=200), entry("y", 10, 64, 3)]
@@ -315,14 +331,14 @@ def check_tamper():
         raw = bytearray(wa.volumes[0])
         for x, y in zip(fa[1:4], fb[1:4]):
             raw[x.off:x.off + x.size] = wb.volumes[0][y.off:y.off + y.size]
-        expect("s%d duplicated entry_id, payload frames swapped (commit)" % aead, "CORRUPT", lambda: B.read_set([bytes(raw)], KEY))
+        expect("s%d duplicated entry_id, payload frames swapped (commit)" % aead, "CORRUPT", lambda: RD([bytes(raw)], KEY))
     # a malicious writer: authentic frames with a wrong last-block flag
     B.HOOK["last_flag"] = lambda i, nb: 1 if i == 0 else 0
     try:
         wbad = B.write_set([entry("x", payload=pattern(600, 1), bs=200)], KEY, 2, salt=SALT)
     finally:
         del B.HOOK["last_flag"]
-    expect("authentic frames with the last-block flag on the first block", "CORRUPT", lambda: B.read_set(wbad.volumes, KEY))
+    expect("authentic frames with the last-block flag on the first block", "CORRUPT", lambda: RD(wbad.volumes, KEY))
     # divergent siblings: the same revision, the same key set, a table chunk of one grafted onto the other
     base = B.write_set([entry("b%d" % i, 5, 64, i) for i in range(3)], KEY, 2, salt=SALT, chunk_limit=240)
     sa = B.append_set(base.volumes, [entry("s1", 5, 64, 1)], KEY, seed=b"A")
@@ -332,10 +348,10 @@ def check_tamper():
     check("siblings have equal table frame sizes", [f.size for f in ta] == [f.size for f in tb])
     raw = bytearray(sa.volumes[0])
     raw[ta[0].off:ta[0].off + ta[0].size] = sb.volumes[0][tb[0].off:tb[0].off + tb[0].size]
-    expect("a sibling's table chunk grafted in (table_hash)", "CORRUPT", lambda: B.read_set([bytes(raw)], KEY))
+    expect("a sibling's table chunk grafted in (table_hash)", "CORRUPT", lambda: RD([bytes(raw)], KEY))
     # a table-only listing opens no entry, so here the table_hash is the only link that stops the graft
-    expect("a sibling's table chunk grafted in, listing only (table_hash)", "CORRUPT", lambda: B.read_set([bytes(raw)], KEY, only=set()))
-    check("listing of the intact sibling works", [r["name"] for r in B.read_set(sa.volumes, KEY, only=set()).records][-1] == b"s1")
+    expect("a sibling's table chunk grafted in, listing only (table_hash)", "CORRUPT", lambda: RD([bytes(raw)], KEY, only=set()))
+    check("listing of the intact sibling works", [r["name"] for r in RD(sa.volumes, KEY, only=set()).records][-1] == b"s1")
     # an older table chunk (same size, other revision) spliced into the newer archive
     w0 = B.write_set([entry("m%02d" % i, 5, 64, i) for i in range(6)], KEY, 2, salt=SALT, chunk_limit=240)
     w1 = B.append_set(w0.volumes, [entry("n%02d" % i, 5, 64, i) for i in range(6)], KEY, chunk_limit=240)
@@ -344,7 +360,7 @@ def check_tamper():
     check("older chunk has the same size", f0.size == f1.size, "%d %d" % (f0.size, f1.size))
     raw = bytearray(w1.volumes[0])
     raw[f1.off:f1.off + f1.size] = w0.volumes[0][f0.off:f0.off + f0.size]
-    expect("older table chunk spliced in", "CORRUPT", lambda: B.read_set([bytes(raw)], KEY))
+    expect("older table chunk spliced in", "CORRUPT", lambda: RD([bytes(raw)], KEY))
 
 
 def check_fixtures():

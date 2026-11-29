@@ -37,6 +37,12 @@ for f in bp_cutil.c bp_crypto.c bp_entropy.c bp_ascon_c89.c; do
         else bad "$f $extra"; cat "$OUT/c89.log"; fi
     done
 done
+echo "== the format 8 reader compiles as strict C89 (stored-only build and with the codecs' headers absent)"
+for extra in "" "-DBP_CRYPTO_TESTING" "-DBP_CRYPTO_S1"; do
+    if timeout 120 $CC -std=c89 -pedantic -Wall -Wextra -Werror -Wno-unused-function $extra -I"$ROOT/src/core" -I"$C" \
+          -c "$ROOT/src/core/archiver_enc.c" -o "$OUT/c89_enc.o" 2>"$OUT/c89.log"; then ok "archiver_enc.c $extra"
+    else bad "archiver_enc.c $extra"; cat "$OUT/c89.log"; fi
+done
 echo "== the same files compile with BP_CRYPTO_S1 defined (C89 side of the S1 switch)"
 timeout 120 $CC -std=c89 -pedantic -Werror -Wno-unused-function -DBP_CRYPTO_S1 -I"$C" -c "$C/bp_crypto.c" -o "$OUT/c89_s1.o" 2>"$OUT/c89.log" && ok "bp_crypto.c -DBP_CRYPTO_S1" || { bad "bp_crypto.c -DBP_CRYPTO_S1"; cat "$OUT/c89.log"; }
 
@@ -75,6 +81,14 @@ run_variant() {
         r=$(tail -3 "$OUT/oracle_$name.log")
         case "$r" in *" 0 failed"*) [ "$rc" = 0 ] && ok "oracle comparison: $r" || { bad "oracle comparison: summary says ok but status $rc"; tail -5 "$OUT/oracle_$name.log"; };; *) bad "oracle comparison (status $rc): $r";; esac
     else echo "  SKIPPED oracle comparison (prerequisites missing)"; fi
+    # the format 8 reader (phase 3) against the byte oracle: golden archives and the attack battery
+    if timeout 300 $CC $COMMON $flags -I"$ROOT/src/core" "$ROOT/test/unit/enc_tool.c" "$ROOT/src/core/archiver_enc.c" $srcs -o "$OUT/enc_$name" 2>"$OUT/b.log"; then
+        if [ "$oracle_ok" = 1 ]; then
+            timeout 900 python3 -I "$ROOT/test/check_enc_reader.py" "$OUT/enc_$name" $QUICK $drv >"$OUT/enc_$name.log" 2>&1; rc=$?
+            r=$(tail -2 "$OUT/enc_$name.log" | tr '\n' ' ')
+            case "$r" in *" 0 failed"*passed*) [ "$rc" = 0 ] && ok "format 8 reader: $r" || bad "format 8 reader: summary says ok but status $rc";; *) bad "format 8 reader (status $rc): $r"; tail -6 "$OUT/enc_$name.log";; esac
+        else echo "  SKIPPED format 8 reader comparison (prerequisites missing)"; fi
+    else bad "build of the format 8 reader tool"; head -20 "$OUT/b.log"; fi
 }
 cd "$ROOT" || exit 1
 run_variant native   "-O2 -DBP_CRYPTO_S1"                                                "$BASE $S1SRC" ""
@@ -124,7 +138,12 @@ if [ -x "$WCC" ]; then
             else wfail=1; echo "  wcc failed on $f $extra"; cat "$OUT/w16.log" | head -10; fi
         done
     done
-    [ "$wfail" = 0 ] && ok "the four C89 files compile with wcc -bt=dos -mc -0 -za (warnings are errors)" || bad "16-bit compile"
+    for extra in "" "-DBP_CRYPTO_TESTING"; do
+        if WATCOM=/opt/watcom INCLUDE=/opt/watcom/h timeout 120 "$WCC" -bt=dos -mc -0 -za -os -zm -w4 -we -wcd=202 \
+             -DSIZEOF_INT=2 -DSIZEOF_LONG=4 $extra -I"$ROOT/src/core" -I"$C" -fo="$OUT/w16_enc.obj" "$ROOT/src/core/archiver_enc.c" >"$OUT/w16.log" 2>&1; then :
+        else wfail=1; echo "  wcc failed on archiver_enc.c $extra"; head -20 "$OUT/w16.log"; fi
+    done
+    [ "$wfail" = 0 ] && ok "the four C89 files and archiver_enc.c compile with wcc -bt=dos -mc -0 -za (warnings are errors)" || bad "16-bit compile"
 else echo "  SKIPPED ($WCC not found): no 16-bit compiler was run"; skips=1; fi
 
 echo "== constant time (valgrind secret-taint)"

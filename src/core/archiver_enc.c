@@ -1,0 +1,1037 @@
+/*
+ * archiver_enc.c -- reader for encrypted archives (format 8), see archiver_enc.h
+ *
+ * ANSI C (C89/C90) only.  The structure mirrors the format 7 volume reader of archiver.c
+ * (lazy volume loading through a bp_volume_source_t, offsets as bp_uint64) and follows the
+ * normative order of checks of the format draft, section 8: volume headers and trailers,
+ * key headers, one KDF run, the verifier, the end structure (crc, magic and tag before any
+ * locator field is used), the table chunks (table_hash over their tags before any chunk is
+ * parsed), then each entry.  Entries are read once, in archive order: frames are opened as
+ * they are walked, their tags are hashed incrementally into the commit, and an entry is
+ * reported as read only after the commit and the trailer have been compared with the table
+ * record (before the payload CRC-32).  Every allocation is bounded by the per-kind frame
+ * limits (bp_frame_body_limits) and the entry's block size before it is made.
+ *
+ * Copyright (C) 2026 Tony Mattsson
+ * Licensed under the BSD 2-Clause License
+ */
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "archiver_enc.h"
+#include "archive_name.h"
+#ifdef BP_ENC_CODECS
+#include "compress.h"
+#include "boltlite.h"
+#include "fluff.h"
+#endif
+
+#define ENC_VH        32U   /* volume header */
+#define ENC_KH        52U   /* key header */
+#define ENC_BODY0     84U   /* first structure of every volume body */
+#define ENC_VT        32U   /* volume trailer */
+#define ENC_ENDREC    48U
+#define ENC_TABLE_HDR 16U
+#define ENC_REC_TAIL  63U   /* table record after name_len + name */
+#define ENC_MAX_VOLNUM 999U
+#define ENC_FLAG_LAST 0x0001U
+
+/* ---- small helpers ----------------------------------------------------- */
+
+static bp_uint32 enc_crc32(bp_uint32 crc, const bp_uint8 *data, bp_uint32 len)
+{
+#ifdef BP_ENC_CODECS
+    return bp_crc32(crc, data, len);
+#else
+    static bp_uint32 table[256];
+    static int ready;
+    bp_uint32 i;
+    if (!ready) {
+        bp_uint32 n, k, c;
+        for (n = 0; n < 256; n++) {
+            c = n;
+            for (k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320UL ^ (c >> 1)) : (c >> 1);
+            table[n] = c;
+        }
+        ready = 1;
+    }
+    crc = ~crc;
+    for (i = 0; i < len; i++) crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+    return ~crc;
+#endif
+}
+
+static int enc_io_read(bp_io_t *io, void *buf, bp_uint32 count)
+{
+    long n;
+    if (count == 0) return BP_OK;
+    n = io->read(io->handle, buf, count);
+    return (n == (long)count) ? BP_OK : BP_ERR_TRUNCATED;
+}
+
+static int enc_io_write(bp_io_t *io, const void *buf, bp_uint32 count)
+{
+    long n;
+    if (count == 0) return BP_OK;
+    n = io->write(io->handle, buf, count);
+    return (n == (long)count) ? BP_OK : BP_ERR_IO;
+}
+
+static int enc_io_seek(bp_io_t *io, bp_uint64 offset)
+{
+    bp_off_t off = bp_u64_to_off(offset);
+    if (off < 0) return BP_ERR_OVERFLOW;
+    return io->seek(io->handle, off, 0) == 0 ? BP_OK : BP_ERR_IO;
+}
+
+static bp_uint64 enc_add32(bp_uint64 a, bp_uint32 b)
+{
+    return bp_u64_add(a, bp_u64_from_u32(b));
+}
+
+static int enc_eq64(bp_uint64 a, bp_uint64 b)
+{
+    return a.lo == b.lo && a.hi == b.hi;
+}
+
+static long enc_discard_write(void *handle, const void *buf, bp_uint32 count)
+{
+    (void)handle;
+    (void)buf;
+    return (long)count;
+}
+
+bp_io_t *bp_enc_dry_run_stream(void)
+{
+    static bp_io_t discard_io = { NULL, enc_discard_write, NULL, NULL, NULL };
+    return &discard_io;
+}
+
+static int enc_is_dry_run(bp_io_t *out)
+{
+    if (out == bp_enc_dry_run_stream()) return 1;
+#ifdef BP_ENC_CODECS
+    if (out == bp_archive_dry_run_stream()) return 1;
+#endif
+    return 0;
+}
+
+/* Map the crypto layer's statuses to the archive layer's. */
+static int enc_map_crypto(int rc)
+{
+    if (rc == BP_CRYPTO_OK) return BP_OK;
+    if (rc == BP_CRYPTO_E_UNSUPPORTED || rc == BP_CRYPTO_E_LIMIT) return BP_ERR_UNSUPPORTED_CIPHER;
+    if (rc == BP_CRYPTO_E_AUTH) return BP_ERR_CORRUPT;
+    if (rc == BP_CRYPTO_E_NOMEM) return BP_ERR_NOMEM;
+    if (rc == BP_CRYPTO_E_ARG) return BP_ERR_INVALID_ARG;
+    return BP_ERR_CORRUPT;
+}
+
+/* ---- the reader state ---------------------------------------------------- */
+
+typedef struct {
+    bp_entry_t e;            /* name malloc'd; block_size is only known from the entry header */
+    bp_uint32  frame_size;   /* the entry header frame's stored size (header_size of the record) */
+    bp_uint8   commit[16];
+} enc_rec;
+
+typedef struct {
+    bp_volume_source_t src;
+    const bp_enc_params_t *par;
+    const bp_kdf_limits *limits;
+    bp_io_t   *io;           /* current volume */
+    int        cur;          /* current volume number, -1 = none */
+    bp_uint64  size;
+    bp_uint64  body_end;     /* size - trailer */
+    bp_uint64  pos;
+    int        have_set;
+    bp_uint64  set_id;
+    bp_uint16  count;        /* volume count, 0 until the end record is read */
+    bp_uint16  last;
+    bp_uint8   creator[4];
+    bp_uint64  last_size;
+    int        have_keys;
+    bp_uint8   keyhdr[ENC_KH];
+    bp_keyparams kp;
+    bp_keys    keys;
+    int        aead;
+    bp_uint32  nl;
+    bp_uint64  es_off;       /* the end structure's offset in the last volume */
+    bp_uint16  table_volume;
+    bp_uint32  table_crc;
+    bp_uint64  table_offset, table_size;
+    bp_uint32  entry_count, revision, chunks;
+    bp_uint8   table_hash[16];
+    bp_uint64  total_orig, total_comp;
+    enc_rec   *recs;
+    bp_uint8  *wire;         /* nonce | ciphertext | tag | fcrc of the frame being read */
+    bp_uint32  wire_cap;
+    bp_uint8  *plain;
+    bp_uint32  plain_cap;
+} encr_t;
+
+typedef struct {
+    bp_uint8   env[8];
+    bp_uint8   kind, fflags;
+    bp_uint32  ln;           /* envelope length: nonce + plaintext + tag */
+    bp_uint32  pt_len;
+    bp_uint32  size;         /* stored size: 8 + ln + 4 */
+    bp_uint8  *nonce, *ct, *tag;
+    bp_uint16  vol;
+    bp_uint64  start;
+    int        first_in_vol, last_in_vol;
+} enc_frame;
+
+static void enc_close_io(encr_t *r)
+{
+    if (r->io != NULL && r->src.close != NULL) r->src.close(r->src.user, r->io);
+    r->io = NULL;
+    r->cur = -1;
+}
+
+static void enc_free(encr_t *r)
+{
+    bp_uint32 i;
+    enc_close_io(r);
+    if (r->recs != NULL) {
+        for (i = 0; i < r->entry_count; i++) free(r->recs[i].e.name);
+        free(r->recs);
+        r->recs = NULL;
+    }
+    free(r->wire);
+    free(r->plain);
+    r->wire = r->plain = NULL;
+    bp_wipe(&r->keys, (bp_uint32)sizeof r->keys);
+}
+
+static void enc_init(encr_t *r, const bp_volume_source_t *src, const bp_enc_params_t *par)
+{
+    memset(r, 0, sizeof(*r));
+    r->src = *src;
+    r->par = par;
+    r->limits = par != NULL ? par->limits : NULL;
+    r->cur = -1;
+}
+
+static int enc_reserve(bp_uint8 **buf, bp_uint32 *cap, bp_uint32 need)
+{
+    bp_uint8 *p;
+    if (need <= *cap && *buf != NULL) return BP_OK;
+    if ((bp_uint32)(size_t)need != need) return BP_ERR_NOMEM;
+    p = (bp_uint8 *)malloc((size_t)need);
+    if (p == NULL) return BP_ERR_NOMEM;
+    free(*buf);
+    *buf = p;
+    *cap = need;
+    return BP_OK;
+}
+
+/* ---- volumes ------------------------------------------------------------- */
+
+typedef struct {
+    bp_uint16 number;
+    int       last;
+    bp_uint64 size;
+    bp_uint64 set_id;
+    bp_uint8  hdr[ENC_VH];
+    bp_uint8  keyhdr[ENC_KH];
+} encvol_t;
+
+/* Validate the header, trailer and key header of one volume stream. */
+static int enc_check_volume(encr_t *r, bp_io_t *io, encvol_t *vi)
+{
+    bp_uint8 t[ENC_VT];
+    bp_uint8 *h = vi->hdr, *k = vi->keyhdr;
+    bp_off_t end;
+    bp_uint16 tflags;
+    bp_keyparams kp;
+    int i, rc;
+
+    if (io->seek(io->handle, 0, 0) != 0) return BP_ERR_IO;
+    if (enc_io_read(io, h, ENC_VH) != BP_OK) return BP_ERR_MAGIC;
+    if (h[0] != BP_MAGIC_0 || h[1] != BP_MAGIC_1 || h[2] != BP_MAGIC_2 || h[3] != BP_MAGIC_3)
+        return BP_ERR_MAGIC;
+    if (bp_read_le16(h + 4) == BP_FORMAT7_VERSION) return BP_ERR_NOT_ENCRYPTED;
+    if (bp_read_le16(h + 4) != 8) return BP_ERR_VERSION;
+    if (bp_read_le32(h + 28) != enc_crc32(0, h, 28)) return BP_ERR_CORRUPT;
+    if (bp_read_le16(h + 6) != 0) return BP_ERR_CORRUPT;
+    for (i = 22; i < 28; i++) if (h[i] != 0) return BP_ERR_CORRUPT;
+    vi->set_id = bp_read_le64(h + 8);
+    vi->number = bp_read_le16(h + 16);
+    if (bp_u64_is_zero(vi->set_id) || vi->number > ENC_MAX_VOLNUM) return BP_ERR_CORRUPT;
+    if (r->have_set && !enc_eq64(vi->set_id, r->set_id)) return BP_ERR_VOLUME;   /* another set: before its key header is compared */
+
+    if (io->seek(io->handle, 0, 2) != 0) return BP_ERR_IO;
+    end = io->tell(io->handle);
+    if (end < 0) return BP_ERR_IO;
+    vi->size = bp_off_to_u64(end);
+    if (bp_u64_cmp(vi->size, bp_u64_from_u32(ENC_BODY0 + ENC_VT + 1)) < 0) return BP_ERR_TRUNCATED;
+    if (enc_io_seek(io, bp_u64_sub(vi->size, bp_u64_from_u32(ENC_VT))) != BP_OK) return BP_ERR_IO;
+    if (enc_io_read(io, t, ENC_VT) != BP_OK) return BP_ERR_TRUNCATED;
+    if (t[28] != 0x42 || t[29] != 0x56 || t[30] != 0x4F || t[31] != 0x4C ||
+        bp_read_le32(t + 24) != enc_crc32(0, t, 24))
+        return BP_ERR_TRUNCATED;   /* no trailer at the end: a cut-off or extended volume */
+    tflags = bp_read_le16(t + 10);
+    if ((tflags & ~ENC_FLAG_LAST) != 0 || bp_read_le32(t + 12) != 0) return BP_ERR_CORRUPT;
+    if (!enc_eq64(bp_read_le64(t), vi->set_id) || bp_read_le16(t + 8) != vi->number) return BP_ERR_CORRUPT;
+    if (!enc_eq64(bp_read_le64(t + 16), vi->size)) return BP_ERR_TRUNCATED;
+    vi->last = (tflags & ENC_FLAG_LAST) != 0;
+
+    /* the key header: the same bytes in every volume of a set */
+    if (enc_io_seek(io, bp_u64_from_u32(ENC_VH)) != BP_OK) return BP_ERR_IO;
+    if (enc_io_read(io, k, ENC_KH) != BP_OK) return BP_ERR_TRUNCATED;
+    if (k[0] != 0x42 || k[1] != 0x4B || k[2] != 0x45 || k[3] != 0x59 ||
+        bp_read_le32(k + 48) != enc_crc32(0, k, 48))
+        return BP_ERR_CORRUPT;
+    if (k[4] != 1) return BP_ERR_VERSION;
+    if (k[7] != 1) return BP_ERR_CORRUPT;
+    memset(&kp, 0, sizeof kp);
+    kp.kdf = k[5];
+    kp.aead = k[6];
+    kp.m_cost_kib = bp_read_le32(k + 8);
+    kp.t_cost = bp_read_le16(k + 12);
+    kp.lanes = k[14];
+    kp.norm_version = k[15];
+    memcpy(kp.salt, k + 16, 16);
+    rc = bp_keyparams_check(&kp, r->limits);
+    if (rc == BP_CRYPTO_E_UNSUPPORTED || rc == BP_CRYPTO_E_LIMIT) return BP_ERR_UNSUPPORTED_CIPHER;
+    if (rc != BP_CRYPTO_OK) return BP_ERR_CORRUPT;
+    if (r->have_keys && memcmp(r->keyhdr, k, ENC_KH) != 0) return BP_ERR_CORRUPT;
+    return BP_OK;
+}
+
+/* Make volume `req` (or the last volume) current; retries through the source. */
+static int enc_load(encr_t *r, bp_uint16 req)
+{
+    int reason = BP_OK;
+    encvol_t vi;
+
+    if (r->io != NULL) {
+        if (req == BP_VOLUME_LAST_REQUEST && r->count != 0 && r->cur == (int)r->last) return BP_OK;
+        if (req != BP_VOLUME_LAST_REQUEST && r->cur == (int)req) return BP_OK;
+    }
+    enc_close_io(r);
+    if (req == BP_VOLUME_LAST_REQUEST && r->count != 0) req = r->last;
+    for (;;) {
+        bp_uint16 ask = (r->count != 0 && req == r->last) ? (bp_uint16)BP_VOLUME_LAST_REQUEST : req;
+        bp_io_t *io = r->src.open(r->src.user, ask, reason);
+        int rc;
+        if (io == NULL) return reason != BP_OK ? reason : BP_ERR_VOLUME;
+        rc = enc_check_volume(r, io, &vi);
+        if (rc == BP_OK && r->have_set && !enc_eq64(vi.set_id, r->set_id)) rc = BP_ERR_VOLUME;
+        if (rc == BP_OK && req == BP_VOLUME_LAST_REQUEST && !vi.last) rc = BP_ERR_VOLUME;
+        if (rc == BP_OK && req != BP_VOLUME_LAST_REQUEST && vi.number != req) rc = BP_ERR_VOLUME;
+        if (rc == BP_OK && r->count != 0 && (vi.last != 0) != (vi.number == r->last)) rc = BP_ERR_CORRUPT;
+        if (rc == BP_OK) {
+            r->io = io;
+            r->cur = (int)vi.number;
+            r->size = vi.size;
+            r->body_end = bp_u64_sub(vi.size, bp_u64_from_u32(ENC_VT));
+            r->pos = vi.size;   /* unknown until positioned */
+            if (!r->have_set) {
+                r->have_set = 1;
+                r->set_id = vi.set_id;
+            }
+            if (!r->have_keys) {
+                r->have_keys = 1;
+                memcpy(r->keyhdr, vi.keyhdr, ENC_KH);
+            }
+            if (vi.last) memcpy(r->creator, vi.hdr + 18, 4);
+            return BP_OK;
+        }
+        if (r->src.close != NULL) r->src.close(r->src.user, io);
+        reason = rc;
+    }
+}
+
+static int enc_seek(encr_t *r, bp_uint16 vol, bp_uint64 off)
+{
+    int rc = enc_load(r, vol);
+    if (rc != BP_OK) return rc;
+    if (bp_u64_cmp(off, bp_u64_from_u32(ENC_BODY0)) < 0 || bp_u64_cmp(off, r->body_end) > 0)
+        return BP_ERR_CORRUPT;
+    rc = enc_io_seek(r->io, off);
+    if (rc != BP_OK) return rc;
+    r->pos = off;
+    return BP_OK;
+}
+
+/* Position at the start of the next structure, moving to the next volume when the body is used up. */
+static int enc_begin(encr_t *r)
+{
+    if (bp_u64_cmp(r->pos, r->body_end) < 0) return BP_OK;
+    if (r->cur < 0 || r->count == 0 || r->cur >= (int)r->last) return BP_ERR_CORRUPT;
+    return enc_seek(r, (bp_uint16)(r->cur + 1), bp_u64_from_u32(ENC_BODY0));
+}
+
+static int enc_avail(const encr_t *r, bp_uint32 len)
+{
+    return bp_u64_cmp(bp_u64_sub(r->body_end, r->pos), bp_u64_from_u32(len)) >= 0;
+}
+
+static int enc_read(encr_t *r, void *buf, bp_uint32 len)
+{
+    int rc;
+    if (!enc_avail(r, len)) return BP_ERR_CORRUPT;
+    rc = enc_io_read(r->io, buf, len);
+    if (rc != BP_OK) return rc;
+    r->pos = enc_add32(r->pos, len);
+    return BP_OK;
+}
+
+/* Where does the structure after the one that just ended begin? */
+static void enc_next_location(const encr_t *r, bp_uint16 *vol, bp_uint64 *off)
+{
+    if (bp_u64_cmp(r->pos, r->body_end) >= 0 && r->cur < (int)r->last) {
+        *vol = (bp_uint16)(r->cur + 1);
+        *off = bp_u64_from_u32(ENC_BODY0);
+    } else {
+        *vol = (bp_uint16)r->cur;
+        *off = r->pos;
+    }
+}
+
+/* ---- frames -------------------------------------------------------------- */
+
+#define ENC_KINDS_ENTRY  ((1 << BP_KIND_BLOCK) | (1 << BP_KIND_ENTRY_TRAILER))
+
+/* Read one frame at the current position: the envelope, the per-kind length limits (and max_pt where the
+ * caller knows more), the stored bytes and fcrc.  Nothing is opened. */
+static int enc_read_frame(encr_t *r, int kinds, bp_uint32 max_pt, enc_frame *f)
+{
+    bp_uint32 lo, hi, remain_ok;
+    int rc;
+
+    rc = enc_begin(r);
+    if (rc != BP_OK) return rc;
+    f->vol = (bp_uint16)r->cur;
+    f->start = r->pos;
+    f->first_in_vol = r->pos.hi == 0 && r->pos.lo == ENC_BODY0;
+    rc = enc_read(r, f->env, 8);
+    if (rc != BP_OK) return rc;
+    f->kind = f->env[0];
+    f->fflags = f->env[1];
+    if (f->kind > 5 || (kinds & (1 << f->kind)) == 0 || f->env[2] != 0 || f->env[3] != 0 ||
+        (f->fflags & 0xFE) != 0 || (f->fflags != 0 && f->kind != BP_KIND_BLOCK))
+        return BP_ERR_CORRUPT;
+    f->ln = bp_read_le32(f->env + 4);
+    if (bp_frame_body_limits(r->aead, f->kind, &lo, &hi) != BP_CRYPTO_OK) return BP_ERR_CORRUPT;
+    if (f->kind == BP_KIND_BLOCK && max_pt != 0 && max_pt < hi) hi = max_pt;
+    if (f->ln < r->nl + 16U) return BP_ERR_CORRUPT;
+    f->pt_len = f->ln - r->nl - 16U;
+    if (f->pt_len < lo || f->pt_len > hi) return BP_ERR_CORRUPT;
+    f->size = 8U + f->ln + 4U;
+    remain_ok = f->ln + 4U;
+    if (!enc_avail(r, remain_ok)) return BP_ERR_CORRUPT;
+    rc = enc_reserve(&r->wire, &r->wire_cap, remain_ok);
+    if (rc != BP_OK) return rc;
+    rc = enc_read(r, r->wire, remain_ok);
+    if (rc != BP_OK) return rc;
+    if (bp_read_le32(r->wire + f->ln) != enc_crc32(enc_crc32(0, f->env, 8), r->wire, f->ln))
+        return BP_ERR_CORRUPT;
+    f->nonce = r->wire;
+    f->ct = r->wire + r->nl;
+    f->tag = r->wire + f->ln - 16U;
+    f->last_in_vol = bp_u64_cmp(r->pos, r->body_end) >= 0;
+    return BP_OK;
+}
+
+/* Open the frame just read into r->plain. */
+static int enc_open(encr_t *r, const enc_frame *f, const bp_uint8 *extra, bp_uint32 extra_len)
+{
+    int rc = enc_reserve(&r->plain, &r->plain_cap, f->pt_len != 0 ? f->pt_len : 1U);
+    if (rc != BP_OK) return rc;
+    rc = bp_frame_open(&r->keys, f->env, extra, extra_len, f->nonce, f->ct, f->pt_len, f->tag, r->plain);
+    return enc_map_crypto(rc);
+}
+
+/* ---- opening a set ------------------------------------------------------- */
+
+static int enc_open_set(encr_t *r)
+{
+    bp_uint8 e[16 + 16 + 16 + ENC_ENDREC + 8];
+    bp_uint8 *nonce, *tag, *thash, *rec;
+    bp_uint8 env5[8], extra[64], verifier[16];
+    bp_uint32 es_size;
+    bp_uint64 off;
+    bp_uint8 *k;
+    int rc;
+
+    if (r->par == NULL || r->par->secret == NULL) {
+        /* still validate the set first so that "not an archive" wins over "no password" */
+        rc = enc_load(r, BP_VOLUME_LAST_REQUEST);
+        if (rc != BP_OK) return rc;
+        return BP_ERR_PASSWORD;
+    }
+    rc = enc_load(r, BP_VOLUME_LAST_REQUEST);
+    if (rc != BP_OK) return rc;
+    r->last = (bp_uint16)r->cur;
+    r->last_size = r->size;
+    k = r->keyhdr;
+    memset(&r->kp, 0, sizeof r->kp);
+    r->kp.kdf = k[5];
+    r->kp.aead = k[6];
+    r->kp.m_cost_kib = bp_read_le32(k + 8);
+    r->kp.t_cost = bp_read_le16(k + 12);
+    r->kp.lanes = k[14];
+    r->kp.norm_version = k[15];
+    memcpy(r->kp.salt, k + 16, 16);
+    r->aead = r->kp.aead;
+    r->nl = bp_suite_nonce_len(r->aead);
+    {
+        bp_uint8 set8[8];
+        bp_write_le64(set8, r->set_id);
+        rc = bp_keys_derive(&r->keys, verifier, &r->kp, set8, r->par->secret, r->par->secret_len, r->limits);
+        if (rc != BP_CRYPTO_OK) return enc_map_crypto(rc);
+        if (!bp_ct_equal(verifier, k + 32, 16)) return BP_ERR_PASSWORD;
+    }
+
+    /* the end structure: crc, magic and tag before any locator field is used */
+    es_size = r->nl + 16U + 16U + ENC_ENDREC;
+    if (bp_u64_cmp(r->body_end, bp_u64_from_u32(ENC_BODY0 + es_size)) < 0) return BP_ERR_CORRUPT;
+    off = bp_u64_sub(r->body_end, bp_u64_from_u32(es_size));
+    rc = enc_io_seek(r->io, off);
+    if (rc != BP_OK) return rc;
+    rc = enc_io_read(r->io, e, es_size);
+    if (rc != BP_OK) return rc;
+    r->pos = r->body_end;
+    nonce = e;
+    tag = e + r->nl;
+    thash = tag + 16;
+    rec = thash + 16;
+    if (rec[44] != 0x54 || rec[45] != 0x4C || rec[46] != 0x4F || rec[47] != 0x42 ||
+        bp_read_le32(rec + 40) != enc_crc32(0, rec, 40))
+        return BP_ERR_CORRUPT;
+    env5[0] = BP_KIND_END; env5[1] = 0; env5[2] = 0; env5[3] = 0;
+    bp_write_le32(env5 + 4, r->nl + 16U);
+    memcpy(extra, rec, ENC_ENDREC);
+    memcpy(extra + ENC_ENDREC, thash, 16);
+    rc = bp_frame_open(&r->keys, env5, extra, ENC_ENDREC + 16U, nonce, NULL, 0, tag, NULL);
+    if (rc != BP_CRYPTO_OK) return BP_ERR_CORRUPT;
+    if (!enc_eq64(bp_read_le64(rec), r->set_id)) return BP_ERR_CORRUPT;
+    r->count = bp_read_le16(rec + 8);
+    if (r->count == 0 || r->count > BP_VOLUME_MAX_COUNT || r->count != (bp_uint16)(r->last + 1))
+        return BP_ERR_CORRUPT;
+    r->table_volume = bp_read_le16(rec + 10);
+    r->table_crc = bp_read_le32(rec + 12);
+    r->table_offset = bp_read_le64(rec + 16);
+    r->table_size = bp_read_le64(rec + 24);
+    r->entry_count = bp_read_le32(rec + 32);
+    r->revision = bp_read_le32(rec + 36);
+    memcpy(r->table_hash, thash, 16);
+    r->es_off = off;
+    if (r->table_volume >= r->count || bp_u64_cmp(r->table_offset, bp_u64_from_u32(ENC_BODY0)) < 0 ||
+        bp_u64_cmp(r->table_size, bp_u64_from_u32(8U + r->nl + ENC_TABLE_HDR + 16U + 4U)) < 0)
+        return BP_ERR_CORRUPT;
+    if (r->table_volume == r->last && bp_u64_cmp(r->table_offset, off) >= 0) return BP_ERR_CORRUPT;
+    /* every record is at least 66 bytes: the count is bounded by the (authenticated) table size */
+    if (r->table_size.hi == 0 && r->entry_count > r->table_size.lo / (3U + ENC_REC_TAIL)) return BP_ERR_CORRUPT;
+    return BP_OK;
+}
+
+/* The table: pass 1 walks the chunk frames (fcrc, lengths) and verifies table_hash, table_size and
+ * table_crc over their stored bytes before any chunk is opened; pass 2 opens and parses them. */
+static int enc_read_table(encr_t *r)
+{
+    bp_uint8 (*tags)[16] = NULL;
+    bp_uint32 ntags = 0, cap = 0, i, ci;
+    bp_uint32 crc = 0;
+    bp_uint64 stored = BP_UINT64_ZERO;
+    bp_hash_ctx hc;
+    bp_uint8 hash[16];
+    bp_uint32 rec_i = 0;
+    bp_uint64 prev_off = BP_UINT64_ZERO;
+    bp_uint16 prev_vol = 0;
+    int rc;
+    enc_frame f;
+
+    rc = enc_seek(r, r->table_volume, r->table_offset);
+    if (rc != BP_OK) return rc;
+    for (;;) {
+        bp_uint16 nv;
+        bp_uint64 no;
+        rc = enc_read_frame(r, 1 << BP_KIND_TABLE_CHUNK, 0, &f);
+        if (rc != BP_OK) goto done;
+        stored = enc_add32(stored, f.size);
+        if (bp_u64_cmp(stored, r->table_size) > 0) { rc = BP_ERR_CORRUPT; goto done; }
+        crc = enc_crc32(crc, f.env, 8);
+        crc = enc_crc32(crc, r->wire, f.ln + 4U);
+        if (ntags == cap) {
+            bp_uint8 (*n)[16];
+            bp_uint32 nc = cap == 0 ? 8U : cap * 2U;
+            if (nc > 0x0FFFFFFFUL / 16U) { rc = BP_ERR_CORRUPT; goto done; }
+            n = (bp_uint8 (*)[16])realloc(tags, (size_t)nc * 16U);
+            if (n == NULL) { rc = BP_ERR_NOMEM; goto done; }
+            tags = n;
+            cap = nc;
+        }
+        memcpy(tags[ntags++], f.tag, 16);
+        enc_next_location(r, &nv, &no);
+        if (nv == r->last && enc_eq64(no, r->es_off)) break;
+        if (nv > r->last || (nv == r->last && bp_u64_cmp(no, r->es_off) > 0)) { rc = BP_ERR_CORRUPT; goto done; }
+    }
+    if (!enc_eq64(stored, r->table_size) || crc != r->table_crc) { rc = BP_ERR_CORRUPT; goto done; }
+    rc = bp_hash_init(&hc, r->aead, NULL, NULL, 0, 16);
+    if (rc != BP_CRYPTO_OK) { rc = enc_map_crypto(rc); goto done; }
+    for (i = 0; i < ntags; i++) bp_hash_update(&hc, tags[i], 16);
+    bp_hash_final(&hc, hash);
+    if (!bp_ct_equal(hash, r->table_hash, 16)) { rc = BP_ERR_CORRUPT; goto done; }
+    r->chunks = ntags;
+
+    /* pass 2 */
+    r->recs = (enc_rec *)calloc(r->entry_count != 0 ? r->entry_count : 1U, sizeof(enc_rec));
+    if (r->recs == NULL) { rc = BP_ERR_NOMEM; goto done; }
+    rc = enc_seek(r, r->table_volume, r->table_offset);
+    if (rc != BP_OK) goto done;
+    for (ci = 0; ci < ntags; ci++) {
+        bp_uint8 extra[12];
+        bp_uint32 pos = 0, end;
+        rc = enc_read_frame(r, 1 << BP_KIND_TABLE_CHUNK, 0, &f);
+        if (rc != BP_OK) goto done;
+        bp_write_le32(extra, ci);
+        bp_write_le32(extra + 4, ntags);
+        bp_write_le32(extra + 8, r->revision);
+        rc = enc_open(r, &f, extra, 12);
+        if (rc != BP_OK) goto done;
+        end = f.pt_len;
+        if (ci == 0) {
+            if (end < ENC_TABLE_HDR || r->plain[0] != 0x54 || r->plain[1] != 0x42 || r->plain[2] != 0x4C || r->plain[3] != 0x54 ||
+                bp_read_le32(r->plain + 4) != r->entry_count) { rc = BP_ERR_CORRUPT; goto done; }
+            r->total_orig = bp_read_le64(r->plain + 8);
+            pos = ENC_TABLE_HDR;
+        }
+        while (pos < end) {
+            enc_rec *rr;
+            bp_uint8 *p;
+            bp_uint32 nlen;
+            if (rec_i >= r->entry_count || end - pos < 2U) { rc = BP_ERR_CORRUPT; goto done; }
+            nlen = bp_read_le16(r->plain + pos);
+            if (nlen == 0 || nlen > 65501U || end - pos < 2U + nlen + ENC_REC_TAIL) { rc = BP_ERR_CORRUPT; goto done; }
+            rr = &r->recs[rec_i];
+            rr->e.name = (char *)malloc((size_t)nlen + 1U);
+            if (rr->e.name == NULL) { rc = BP_ERR_NOMEM; goto done; }
+            memcpy(rr->e.name, r->plain + pos + 2, nlen);
+            rr->e.name[nlen] = '\0';
+            rr->e.name_len = (bp_uint16)nlen;
+            p = r->plain + pos + 2 + nlen;
+            rr->e.original_size = bp_read_le64(p);
+            rr->e.compressed_size = bp_read_le64(p + 8);
+            rr->e.entry_type = p[16];
+            rr->e.platform = p[17];
+            rr->e.mtime = bp_read_le64(p + 18);
+            rr->e.volume = bp_read_le16(p + 26);
+            rr->e.offset = bp_read_le64(p + 28);
+            rr->e.method = p[36];
+            rr->frame_size = bp_read_le32(p + 37);
+            rr->e.header_size = rr->frame_size > 0xFFFFUL ? (bp_uint16)0xFFFF : (bp_uint16)rr->frame_size;
+            rr->e.checksum = bp_read_le32(p + 41);
+            rr->e.flags = bp_read_le16(p + 45);
+            rr->e.checksum_type = 1;
+            memcpy(rr->commit, p + 47, 16);
+            rec_i++;
+            pos += 2U + nlen + ENC_REC_TAIL;
+            r->total_comp = bp_u64_add(r->total_comp, rr->e.compressed_size);
+            if (rec_i == 1) {
+                if (rr->e.volume != 0 || !(rr->e.offset.hi == 0 && rr->e.offset.lo == ENC_BODY0)) { rc = BP_ERR_CORRUPT; goto done; }
+            } else if (rr->e.volume < prev_vol ||
+                       (rr->e.volume == prev_vol && bp_u64_cmp(rr->e.offset, prev_off) <= 0)) {
+                rc = BP_ERR_CORRUPT; goto done;
+            }
+            prev_vol = rr->e.volume;
+            prev_off = rr->e.offset;
+        }
+    }
+    if (rec_i != r->entry_count) rc = BP_ERR_CORRUPT;
+    else {
+        bp_uint64 sum = BP_UINT64_ZERO;
+        for (i = 0; i < r->entry_count; i++) sum = bp_u64_add(sum, r->recs[i].e.original_size);
+        if (!enc_eq64(sum, r->total_orig)) rc = BP_ERR_CORRUPT;
+    }
+done:
+    free(tags);
+    return rc;
+}
+
+static int enc_open_table(encr_t *r)
+{
+    int rc = enc_open_set(r);
+    if (rc != BP_OK) return rc;
+    return enc_read_table(r);
+}
+
+/* ---- entries -------------------------------------------------------------- */
+
+typedef struct {
+    bp_progress_fn fn;
+    void          *user;
+    bp_uint32      index;
+    bp_uint32      count;
+    bp_uint64      archive_total;
+    bp_uint64      archive_done;
+} enc_progress_t;
+
+/* Fill a bp_entry_t from a table record plus the entry header's fields. */
+static int enc_entry_from_header(encr_t *r, enc_rec *rec, const enc_frame *f, bp_entry_t *entry,
+                                 bp_uint32 *block_size)
+{
+    bp_uint8 *p = r->plain;
+    bp_uint32 nlen, lo, hi;
+    bp_uint8 *q;
+    if (f->pt_len < 27U) return BP_ERR_CORRUPT;
+    nlen = bp_read_le16(p);
+    if (f->pt_len != 27U + nlen || nlen != rec->e.name_len || memcmp(p + 2, rec->e.name, nlen) != 0)
+        return BP_ERR_CORRUPT;
+    q = p + 2 + nlen;
+    if (!enc_eq64(bp_read_le64(q), rec->e.original_size) || q[8] != rec->e.method ||
+        q[13] != rec->e.entry_type || q[14] != rec->e.platform || !enc_eq64(bp_read_le64(q + 15), rec->e.mtime) ||
+        bp_read_le16(q + 23) != rec->e.flags)
+        return BP_ERR_CORRUPT;
+    *block_size = bp_read_le32(q + 9);
+    if (bp_frame_body_limits(r->aead, BP_KIND_BLOCK, &lo, &hi) != BP_CRYPTO_OK) return BP_ERR_CORRUPT;
+    if (!bp_u64_is_zero(rec->e.original_size) && (*block_size == 0 || *block_size > hi - 8U)) return BP_ERR_CORRUPT;
+    *entry = rec->e;
+    entry->name = (char *)malloc((size_t)entry->name_len + 1U);
+    if (entry->name == NULL) return BP_ERR_NOMEM;
+    memcpy(entry->name, rec->e.name, (size_t)entry->name_len + 1U);
+    entry->block_size = *block_size;
+    return BP_OK;
+}
+
+#ifdef BP_ENC_CODECS
+static int enc_decode_block(bp_uint8 method, const bp_uint8 *in, bp_uint32 comp, bp_uint8 *out, bp_uint32 orig,
+                            fluff_ctx_t *dfctx)
+{
+    int rc;
+    bp_uint32 dl = orig;
+    if (comp == orig) {
+        memcpy(out, in, (size_t)orig);
+        if (dfctx != NULL) fluff_ctx_feed_raw(dfctx, out, orig);
+        return BP_OK;
+    }
+    if (method == BP_METHOD_BOLTLITE) return boltlite_decompress(in, comp, out, orig, NULL);
+    if (method == BP_METHOD_BOLTLZ) {
+        rc = bp_decompress_block(in, comp, out, &dl);
+        return (rc == BP_OK && dl != orig) ? BP_ERR_CORRUPT : rc;
+    }
+    if (method == BP_METHOD_FLUFF) {
+        rc = fluff_decompress_block_ctx(in, comp, out, &dl, dfctx);
+        return (rc == BP_OK && dl != orig) ? BP_ERR_CORRUPT : rc;
+    }
+    return BP_ERR_CORRUPT;
+}
+#endif
+
+typedef struct {
+    bp_hash_ctx hc;
+    int         hashing;
+    bp_uint8    entry_id[16];
+    bp_uint32   block_size;
+} enc_entry_t;
+
+static void enc_entry_end(enc_entry_t *st)
+{
+    bp_uint8 junk[16];
+    if (st->hashing) bp_hash_final(&st->hc, junk);   /* wipes the context */
+    st->hashing = 0;
+}
+
+/* Read and verify the entry header frame at the record's location: fills *entry (name malloc'd) with
+ * the record's fields and the header's block size.  On success the commit hash has the header's tag. */
+static int enc_entry_begin(encr_t *r, enc_rec *rec, enc_entry_t *st, bp_entry_t *entry)
+{
+    enc_frame f;
+    int rc;
+
+    memset(st, 0, sizeof *st);
+    rc = enc_seek(r, rec->e.volume, rec->e.offset);
+    if (rc != BP_OK) return rc;
+    if (bp_u64_cmp(r->pos, r->body_end) >= 0) return BP_ERR_CORRUPT;   /* a location at the end of a body is not a structure */
+    rc = enc_read_frame(r, 1 << BP_KIND_ENTRY_HEADER, 0, &f);
+    if (rc != BP_OK) return rc;
+    if (f.size != rec->frame_size) return BP_ERR_CORRUPT;
+    rc = bp_hash_init(&st->hc, r->aead, NULL, NULL, 0, 16);
+    if (rc != BP_CRYPTO_OK) return enc_map_crypto(rc);
+    st->hashing = 1;
+    bp_hash_update(&st->hc, f.tag, 16);
+    memcpy(st->entry_id, f.nonce, 16);
+    rc = enc_open(r, &f, NULL, 0);
+    if (rc != BP_OK) { enc_entry_end(st); return rc; }
+    rc = enc_entry_from_header(r, rec, &f, entry, &st->block_size);
+    if (rc != BP_OK) { enc_entry_end(st); return rc; }
+    if (!bp_archive_name_valid(entry->name, entry->name_len)) {
+        free(entry->name);
+        entry->name = NULL;
+        enc_entry_end(st);
+        return BP_ERR_CORRUPT;
+    }
+    return BP_OK;
+}
+
+/* Read the blocks and the trailer of an entry whose header enc_entry_begin verified.  out may be NULL
+ * (verify only).  At the end the commit and the trailer are compared with the table record before the
+ * payload CRC-32.  *end_vol / *end_off receive where the next structure must begin. */
+static int enc_entry_data(encr_t *r, enc_rec *rec, enc_entry_t *st, const bp_entry_t *entry, bp_io_t *out,
+                          enc_progress_t *wp, bp_uint16 *end_vol, bp_uint64 *end_off)
+{
+    enc_frame f;
+    bp_uint8 extra[20], commit[16];
+    bp_uint32 block_size = st->block_size, nb = 0, crc = 0;
+    bp_uint64 remaining = rec->e.original_size, packed = BP_UINT64_ZERO;
+    int prev_last = 0, rc = BP_OK;
+    bp_uint8 *dec = NULL;
+#ifdef BP_ENC_CODECS
+    fluff_ctx_t *dfctx = NULL;
+#endif
+
+    if (!bp_u64_is_zero(remaining)) {
+#ifdef BP_ENC_CODECS
+        if (!(rec->e.method == BP_METHOD_STORED || rec->e.method == BP_METHOD_BOLTLITE ||
+              rec->e.method == BP_METHOD_BOLTLZ || rec->e.method == BP_METHOD_FLUFF)) { rc = BP_ERR_UNSUPPORTED_METHOD; goto done; }
+        if (rec->e.method == BP_METHOD_FLUFF) {
+            dfctx = fluff_ctx_alloc();
+            if (dfctx == NULL) { rc = BP_ERR_NOMEM; goto done; }
+            fluff_ctx_reset_decode(dfctx);
+        }
+#else
+        if (rec->e.method != BP_METHOD_STORED) { rc = BP_ERR_UNSUPPORTED_METHOD; goto done; }
+#endif
+        dec = (bp_uint8 *)malloc((size_t)block_size);
+        if (dec == NULL) { rc = BP_ERR_NOMEM; goto done; }
+    }
+
+    for (;;) {
+        /* a block after the data is complete is invalid; cap such a frame at the smallest */
+        rc = enc_read_frame(r, ENC_KINDS_ENTRY, bp_u64_is_zero(remaining) ? 8U : block_size + 8U, &f);
+        if (rc != BP_OK) goto done;
+        bp_hash_update(&st->hc, f.tag, 16);
+        if (f.kind == BP_KIND_BLOCK) {
+            bp_uint32 orig, comp;
+            if (prev_last || nb == 0xFFFFFFFFUL) { rc = BP_ERR_CORRUPT; goto done; }
+            memcpy(extra, st->entry_id, 16);
+            bp_write_le32(extra + 16, nb);
+            rc = enc_open(r, &f, extra, 20);
+            if (rc != BP_OK) goto done;
+            if (f.pt_len < 8U) { rc = BP_ERR_CORRUPT; goto done; }
+            orig = bp_read_le32(r->plain);
+            comp = bp_read_le32(r->plain + 4);
+            if (comp == 0 || orig == 0 || comp > orig || orig > block_size || comp != f.pt_len - 8U ||
+                bp_u64_cmp(bp_u64_from_u32(orig), remaining) > 0) { rc = BP_ERR_CORRUPT; goto done; }
+            remaining = bp_u64_sub(remaining, bp_u64_from_u32(orig));
+            if (orig < block_size && !bp_u64_is_zero(remaining) && !f.first_in_vol && !f.last_in_vol) {
+                rc = BP_ERR_CORRUPT; goto done;
+            }
+            packed = enc_add32(packed, f.size);
+            prev_last = (f.fflags & 1) != 0;
+            if (prev_last != bp_u64_is_zero(remaining)) { rc = BP_ERR_CORRUPT; goto done; }
+#ifdef BP_ENC_CODECS
+            rc = enc_decode_block(rec->e.method, r->plain + 8, comp, dec, orig, dfctx);
+#else
+            if (comp != orig) rc = BP_ERR_CORRUPT;
+            else { memcpy(dec, r->plain + 8, (size_t)orig); rc = BP_OK; }
+#endif
+            if (rc != BP_OK) goto done;
+            crc = enc_crc32(crc, dec, orig);
+            if (out != NULL) {
+                rc = enc_io_write(out, dec, orig);
+                if (rc != BP_OK) goto done;
+            }
+            nb++;
+            if (wp != NULL && wp->fn != NULL) {
+                bp_progress_t p;
+                bp_uint64 done_bytes = bp_u64_sub(rec->e.original_size, remaining);
+                memset(&p, 0, sizeof p);
+                p.file_index = wp->index;
+                p.file_count = wp->count;
+                p.file_name = entry->name;
+                p.file_orig_size = rec->e.original_size;
+                p.file_bytes_done = done_bytes;
+                p.archive_orig_total = wp->archive_total;
+                p.archive_orig_done = bp_u64_add(wp->archive_done, done_bytes);
+                if (wp->fn(&p, wp->user) != 0) { rc = BP_ERR_ABORTED; goto done; }
+            }
+            continue;
+        }
+        break;   /* the entry trailer */
+    }
+    memcpy(extra, st->entry_id, 16);
+    bp_write_le32(extra + 16, nb);
+    rc = enc_open(r, &f, extra, 20);
+    if (rc != BP_OK) goto done;
+    if (!bp_u64_is_zero(remaining) || (nb != 0 && !prev_last)) { rc = BP_ERR_CORRUPT; goto done; }
+    bp_hash_final(&st->hc, commit);
+    st->hashing = 0;
+    if (!bp_ct_equal(commit, rec->commit, 16)) { rc = BP_ERR_CORRUPT; goto done; }
+    if (!enc_eq64(bp_read_le64(r->plain), packed) || !enc_eq64(packed, rec->e.compressed_size) ||
+        bp_read_le32(r->plain + 8) != nb || bp_read_le32(r->plain + 12) != rec->e.checksum) {
+        rc = BP_ERR_CORRUPT; goto done;
+    }
+    if (crc != rec->e.checksum) { rc = BP_ERR_CHECKSUM; goto done; }
+    enc_next_location(r, end_vol, end_off);
+done:
+    enc_entry_end(st);
+#ifdef BP_ENC_CODECS
+    if (dfctx != NULL) fluff_ctx_free(dfctx);
+#endif
+    free(dec);
+    return rc;
+}
+
+/* Where must the entry after `rec` (or the table, after the last one) begin? */
+static int enc_check_follow(encr_t *r, bp_uint32 i, bp_uint16 ev, bp_uint64 eo)
+{
+    bp_uint16 v;
+    bp_uint64 o;
+    if (i + 1 < r->entry_count) {
+        v = r->recs[i + 1].e.volume;
+        o = r->recs[i + 1].e.offset;
+    } else {
+        v = r->table_volume;
+        o = r->table_offset;
+    }
+    if (v != ev || !enc_eq64(o, eo)) return BP_ERR_CORRUPT;
+    return BP_OK;
+}
+
+/* ---- the public functions --------------------------------------------------- */
+
+int bp_enc_list_volumes(const bp_volume_source_t *src, const bp_enc_params_t *par, bp_list_fn fn, void *user_data)
+{
+    encr_t r;
+    bp_uint32 i;
+    int rc;
+
+    if (src == NULL || src->open == NULL || fn == NULL) return BP_ERR_INVALID_ARG;
+    enc_init(&r, src, par);
+    rc = enc_open_table(&r);
+    enc_close_io(&r);
+    for (i = 0; rc == BP_OK && i < r.entry_count; i++)
+        if (fn(&r.recs[i].e, user_data) != 0) rc = BP_ERR_ABORTED;
+    enc_free(&r);
+    return rc;
+}
+
+int bp_enc_info_volumes(const bp_volume_source_t *src, const bp_enc_params_t *par, bp_enc_info_t *info)
+{
+    encr_t r;
+    int rc;
+
+    if (src == NULL || src->open == NULL || info == NULL) return BP_ERR_INVALID_ARG;
+    memset(info, 0, sizeof *info);
+    enc_init(&r, src, par);
+    rc = enc_open_table(&r);
+    enc_close_io(&r);
+    if (rc == BP_OK) {
+        info->set_id = r.set_id;
+        info->volume_count = r.count;
+        info->entry_count = r.entry_count;
+        info->revision = r.revision;
+        info->table_chunks = r.chunks;
+        info->kdf = r.kp.kdf;
+        info->aead = r.kp.aead;
+        info->creator_os = r.creator[0];
+        info->creator_cpu = r.creator[1];
+        info->creator_ver_major = r.creator[2];
+        info->creator_ver_minor = r.creator[3];
+        info->total_original = r.total_orig;
+        info->total_compressed = r.total_comp;
+        info->last_volume_size = r.last_size;
+    }
+    enc_free(&r);
+    return rc;
+}
+
+int bp_enc_extract_volumes(const bp_volume_source_t *src, const bp_enc_params_t *par, bp_extract_fn open_fn,
+                           bp_extract_done_status_fn done_fn, bp_progress_fn progress_fn, void *user_data)
+{
+    encr_t r;
+    enc_progress_t wp;
+    bp_uint32 i;
+    int rc, partial = 0;
+
+    if (src == NULL || src->open == NULL || open_fn == NULL || done_fn == NULL) return BP_ERR_INVALID_ARG;
+    enc_init(&r, src, par);
+    rc = enc_open_table(&r);
+    if (rc != BP_OK) { enc_free(&r); return rc; }
+    memset(&wp, 0, sizeof wp);
+    wp.fn = progress_fn;
+    wp.user = user_data;
+    wp.count = r.entry_count;
+    wp.archive_total = r.total_orig;
+
+    for (i = 0; i < r.entry_count; i++) {
+        bp_entry_t entry;
+        enc_entry_t st;
+        bp_io_t *out;
+        bp_uint16 ev = 0;
+        bp_uint64 eo = BP_UINT64_ZERO;
+
+        memset(&entry, 0, sizeof entry);
+        rc = enc_entry_begin(&r, &r.recs[i], &st, &entry);
+        if (rc != BP_OK) break;
+        out = open_fn(&entry, user_data);
+        if (out == NULL && entry.entry_type != BP_TYPE_DIR) partial = 1;
+        wp.index = i;
+        rc = enc_entry_data(&r, &r.recs[i], &st, &entry, out, &wp, &ev, &eo);
+        if (rc == BP_OK) rc = enc_check_follow(&r, i, ev, eo);
+        if (rc != BP_OK) {
+            if (out != NULL && !enc_is_dry_run(out)) (void)done_fn(&entry, out, rc, user_data);
+            free(entry.name);
+            break;
+        }
+        if (out != NULL && !enc_is_dry_run(out)) {
+            int src_rc = done_fn(&entry, out, BP_OK, user_data);
+            if (src_rc == BP_ERR_PARTIAL) partial = 1;
+            else if (src_rc != BP_OK) { free(entry.name); rc = src_rc; break; }
+        }
+        wp.archive_done = bp_u64_add(wp.archive_done, entry.original_size);
+        free(entry.name);
+    }
+    enc_free(&r);
+    if (rc != BP_OK) return rc;
+    return partial ? BP_ERR_PARTIAL : BP_OK;
+}
+
+int bp_enc_test_volumes(const bp_volume_source_t *src, const bp_enc_params_t *par, bp_test_fn fn, void *user_data,
+                        bp_progress_fn progress_fn, void *progress_data)
+{
+    encr_t r;
+    enc_progress_t wp;
+    bp_uint32 i;
+    int rc;
+
+    if (src == NULL || src->open == NULL) return BP_ERR_INVALID_ARG;
+    enc_init(&r, src, par);
+    rc = enc_open_table(&r);
+    if (rc != BP_OK) { enc_free(&r); return rc; }
+    memset(&wp, 0, sizeof wp);
+    wp.fn = progress_fn;
+    wp.user = progress_data;
+    wp.count = r.entry_count;
+    wp.archive_total = r.total_orig;
+    for (i = 0; i < r.entry_count; i++) {
+        bp_entry_t entry;
+        enc_entry_t st;
+        int entry_rc;
+        bp_uint16 ev = 0;
+        bp_uint64 eo = BP_UINT64_ZERO;
+
+        memset(&entry, 0, sizeof entry);
+        wp.index = i;
+        entry_rc = enc_entry_begin(&r, &r.recs[i], &st, &entry);
+        if (entry_rc == BP_OK) {
+            entry_rc = enc_entry_data(&r, &r.recs[i], &st, &entry, NULL, &wp, &ev, &eo);
+            if (entry_rc == BP_OK) entry_rc = enc_check_follow(&r, i, ev, eo);
+        } else {   /* the header did not verify: report the table's view of the entry */
+            entry = r.recs[i].e;
+            entry.name = (char *)malloc((size_t)entry.name_len + 1U);
+            if (entry.name != NULL) memcpy(entry.name, r.recs[i].e.name, (size_t)entry.name_len + 1U);
+        }
+        if (fn != NULL) fn(&entry, entry_rc, user_data);
+        wp.archive_done = bp_u64_add(wp.archive_done, r.recs[i].e.original_size);
+        free(entry.name);
+        if (entry_rc != BP_OK) { rc = entry_rc; break; }
+    }
+    enc_free(&r);
+    return rc;
+}

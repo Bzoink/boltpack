@@ -409,8 +409,10 @@ def _check_volume(raw, secret_given, allow_plain):
         raise BpError("CORRUPT", "volume header")
     t = raw[-VT:]
     tset, tnum, tflags, tres, tsize, tcrc, tmagic = struct.unpack("<QHHIQI4s", t)
-    if tmagic != b"BVOL" or crc(t[:24]) != tcrc or tres or tflags & ~1:
-        raise BpError("CORRUPT", "volume trailer")
+    if tmagic != b"BVOL" or crc(t[:24]) != tcrc:
+        raise BpError("TRUNCATED", "no valid volume trailer at the end of the file (most often a cut-off or extended volume)")
+    if tres or tflags & ~1:
+        raise BpError("CORRUPT", "volume trailer reserved fields")
     if tset != set_id or tnum != number:
         raise BpError("CORRUPT", "volume trailer does not match the header")
     if tsize != len(raw):
@@ -418,16 +420,24 @@ def _check_volume(raw, secret_given, allow_plain):
     return dict(set_id=set_id, number=number, last=bool(tflags & 1))
 
 
-def _check_key_header(kh):
+def _check_key_header(kh, caps=KDF_CAPS):
+    """The order of bp_keyparams_check: the defined pair, then the consistency of the fields, then the reader's limits."""
     magic, kv, kdf, aead, slots, m, t, lanes, norm = struct.unpack_from("<4sBBBBIHBB", kh, 0)
     if magic != b"BKEY" or crc(kh[:48]) != struct.unpack_from("<I", kh, 48)[0]:
         raise BpError("CORRUPT", "key header")
     if kv != 1:
         raise BpError("VERSION", "key_version %d" % kv)
-    if slots != 1 or (kdf == 0 and (m or t or lanes or norm)) or (kdf == 1 and norm != 1):
-        raise BpError("CORRUPT", "key header fields")
+    if slots != 1:
+        raise BpError("CORRUPT", "slot_count %d" % slots)
     if (kdf, aead) not in ((1, S1), (0, S2), (0, S1)):
         raise BpError("UNSUPPORTED_CIPHER", "kdf %d with aead %d is not a defined pair" % (kdf, aead))
+    if kdf == 0 and (m or t or lanes or norm):
+        raise BpError("CORRUPT", "cost or norm_version fields with kdf 0")
+    if kdf == 1:
+        if norm != 1 or lanes < 1 or t < 1 or m < 8 * lanes:
+            raise BpError("CORRUPT", "Argon2id parameters no conforming writer writes")
+        if m > caps[0] or t > caps[1] or lanes > caps[2]:
+            raise BpError("UNSUPPORTED_CIPHER", "Argon2id cost m=%d t=%d lanes=%d above the reader's limits" % (m, t, lanes))
     return dict(kdf=kdf, aead=aead, m=m, t=t, lanes=lanes, norm=norm, salt=bytes(kh[16:32]), verifier=bytes(kh[32:48]))
 
 
@@ -445,14 +455,12 @@ def read_set(vols, secret=None, allow_plain=False, caps=KDF_CAPS, only=None):
         raise BpError("CORRUPT", "last-volume flags do not match the volume count")
     set_id = infos[0]["set_id"]
     khs = [bytes(v[VH:VH + KH]) for v in vols]
-    p = _check_key_header(khs[0])
+    p = _check_key_header(khs[0], caps)
     for k in range(1, n):
-        _check_key_header(khs[k])
+        _check_key_header(khs[k], caps)
         if khs[k] != khs[0]:
             raise BpError("CORRUPT", "key headers of volumes 0 and %d differ" % k)
     aead = p["aead"]
-    if p["kdf"] == 1 and (p["m"] > caps[0] or p["t"] > caps[1] or p["lanes"] > caps[2] or not (p["m"] and p["t"] and p["lanes"])):
-        raise BpError("UNSUPPORTED_CIPHER", "Argon2id cost m=%d t=%d lanes=%d outside the reader's limits" % (p["m"], p["t"], p["lanes"]))
     if secret is None:
         raise BpError("PASSWORD", "a secret is needed")
     if p["kdf"] == 0 and len(secret) != 32:
@@ -661,11 +669,12 @@ AMBIGUITIES = """
 Choices this oracle made where the draft was silent or mixed (each is to become a sentence in the draft):
  1. table_offset in the end record is the file offset, within table_volume's file, of the first table chunk frame (as format 7:
     an offset within the volume), not a stream count; table_size is the sum of the chunk frame sizes, across volumes.
- 2. Statuses for key header validation: magic or header_crc wrong -> CORRUPT; key_version != 1 -> VERSION; slot_count != 1, kdf 0 with
-    a nonzero cost or norm_version, or kdf 1 with norm_version != 1 -> CORRUPT; an undefined (kdf, aead) pair or an Argon2id cost
-    outside the limits (also a zero cost field) -> UNSUPPORTED_CIPHER.
- 3. Bytes appended after the final trailer make the last 32 bytes not a trailer (CORRUPT, trailer magic or crc); a replayed end
-    structure plus trailer makes a valid-looking trailer whose volume_size differs from the file size -> TRUNCATED.
+ 2. Statuses for key header validation, in the order of bp_keyparams_check: magic or header_crc wrong -> CORRUPT; key_version != 1 -> VERSION;
+    slot_count != 1 -> CORRUPT; an undefined (kdf, aead) pair -> UNSUPPORTED_CIPHER; kdf 0 with a nonzero cost or norm_version, or kdf 1 with
+    norm_version != 1, a zero lanes or passes field, or m < 8 * lanes -> CORRUPT (no conforming writer writes them); an Argon2id cost above the
+    reader's limits -> UNSUPPORTED_CIPHER.
+ 3. As the shipped format 7 reader (v7_check_volume), a trailer whose magic or crc is wrong, whatever the reason (junk appended, a cut-off file), is
+    TRUNCATED; reserved or flag bits set in a valid trailer are CORRUPT; a valid trailer whose volume_size differs from the file size is TRUNCATED.
  4. The budget's present counts include the end structure as one frame and the bytes it occupies (it is sealed once per revision).
  5. A writer places an end-of-volume block when at least max(512, overhead + 1) bytes of body remain (eov_min), and the next volume
     continues with a full block from the next payload byte; a smaller remainder ends the volume early.
