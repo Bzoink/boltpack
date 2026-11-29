@@ -135,5 +135,8 @@ if command -v valgrind >/dev/null 2>&1 && [ -f /usr/include/valgrind/memcheck.h 
     else bad "ctgrind build"; head -20 "$OUT/b.log"; fi
 else echo "  SKIPPED (valgrind or valgrind/memcheck.h not installed): the constant-time check did not run"; skips=1; fi
 
+echo "== password rules (draft 5.1a): reference, pinned NFC table and vectors"
+if python3 -I test/check_password.py > "$OUT/password.log" 2>&1; then ok "$(tail -1 "$OUT/password.log") ($(grep -E '^vectors' "$OUT/password.log"))"; else cat "$OUT/password.log"; bad "password rules check"; fi
+
 if [ "$fail" != 0 ]; then echo "crypto-test: FAILED"; elif [ "$skips" != 0 ]; then echo "crypto-test: passed, with SKIPPED checks (see above)"; else echo "crypto-test: all passed"; fi
 exit $fail
