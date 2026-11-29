@@ -214,6 +214,7 @@ static int draw(bp_uint8 *buf, bp_uint32 n, bp_uint32 need, int secret)
     int have_fresh = 0;
 
     if (buf == NULL && n != 0) return BP_CRYPTO_E_ARG;
+    if (g_ctr_lo == 0xFFFFFFFFUL && g_ctr_hi == 0xFFFFFFFFUL) return BP_CRYPTO_E_LIMIT;   /* the draw counter never wraps (draft 9.2) */
     /* Where the build has an OS source it is required: seed from it (retrying on every call until it
      * works) and fail closed if it does not.  Only a build with no OS source runs on imported and
      * gathered credit. */
@@ -279,6 +280,11 @@ void bp_entropy_test_reset(void)
 void bp_entropy_test_set_os(int (*fn)(bp_uint8 *buf, bp_uint32 n))
 {
     g_os_fn = fn;
+}
+
+void bp_entropy_test_set_ctr(bp_uint32 lo, bp_uint32 hi)
+{
+    g_ctr_lo = lo; g_ctr_hi = hi;
 }
 
 void bp_entropy_test_set_os_present(int present)

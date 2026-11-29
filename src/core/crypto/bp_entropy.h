@@ -77,6 +77,8 @@ int bp_entropy_os_present(void);
 void bp_entropy_test_reset(void);
 /* Replace the OS source: NULL restores the real one. */
 void bp_entropy_test_set_os(int (*fn)(bp_uint8 *buf, bp_uint32 n));
+/* Set the draw counter (to test that it never wraps). */
+void bp_entropy_test_set_ctr(bp_uint32 lo, bp_uint32 hi);
 /* Pretend the build has (1) or has no (0) OS source; -1 follows the platform file. */
 void bp_entropy_test_set_os_present(int present);
 /* Total bytes the pool has handed out since the last reset. */

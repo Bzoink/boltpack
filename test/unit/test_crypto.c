@@ -149,6 +149,14 @@ static void test_pool(void)
       for (j = 0; j < 30; j++) { one = 0xEE; bp_entropy_import(&one, 1); }
       CHECK(bp_entropy_credit() == 64); }
 
+    /* the draw counter never wraps: at its maximum a draw is refused and outputs nothing */
+    fresh(os_fail);
+    bp_entropy_import(data, 16);
+    bp_entropy_test_set_ctr(0xFFFFFFFEU, 0xFFFFFFFFU);
+    CHECK(bp_random_bytes(buf, 16) == BP_CRYPTO_OK);                 /* the last allowed draw */
+    memset(buf, 0xAA, sizeof buf);
+    CHECK(bp_random_bytes(buf, 16) == BP_CRYPTO_E_LIMIT && buf[0] == 0xAA);
+
     /* the same imported buffer earns credit once; different buffers each earn theirs */
     fresh(os_fail);
     CHECK(bp_entropy_import(data, 16) == 128);
@@ -264,6 +272,15 @@ static void test_frames(void)
         put_env(env, 1, 0, aead, 10);
         CHECK(bp_frame_seal(&k, env, NULL, 0, pt, 10, nonce, ct, tag) == BP_CRYPTO_OK);
         { bp_uint32 lo, hi; bp_test_ctr_get(&lo, &hi); CHECK(lo == 0 && hi == 1); }
+
+        /* the 64-bit counter never wraps: at its maximum a seal is refused and nothing changes */
+        bp_test_ctr_set(0xFFFFFFFEU, 0xFFFFFFFFU);
+        CHECK(bp_frame_seal(&k, env, NULL, 0, pt, 10, nonce, ct, tag) == BP_CRYPTO_OK);       /* the last allowed seal */
+        { bp_uint32 lo, hi; bp_test_ctr_get(&lo, &hi); CHECK(lo == 0xFFFFFFFFU && hi == 0xFFFFFFFFU); }
+        memset(sentinel, 0xCC, 10); memcpy(ct, sentinel, 10);
+        CHECK(bp_frame_seal(&k, env, NULL, 0, pt, 10, nonce, ct, tag) == BP_CRYPTO_E_LIMIT && memcmp(ct, sentinel, 10) == 0);
+        { bp_uint32 lo, hi; bp_test_ctr_get(&lo, &hi); CHECK(lo == 0xFFFFFFFFU && hi == 0xFFFFFFFFU); }
+        bp_test_ctr_set(0, 0);
 
         /* a wrong key, a changed AAD part, a wrong tag: E_AUTH, and the output is wiped */
         put_env(env, 2, 0, aead, 40);
