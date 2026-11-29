@@ -25,7 +25,7 @@ implementation can be made from it; its section numbers (1 to 10) are the ones c
 - Everything in an entry is sealed with authenticated encryption: names, types, times, sizes, the data itself and
   the table of entries. Any change to an encrypted archive that is not made with the secret is detected when it is
   read (`BP_ERR_CORRUPT`, or `BP_ERR_PASSWORD` for the key header).
-- Compression still works (BoltLite and BoltLZ; Fluff is not available yet), volume sets work, and `add` works.
+- Compression still works (BoltLite, BoltLZ and Fluff), volume sets work, and `add` works.
 - Unencrypted archives are unchanged: they stay format 7, and programs that cannot read format 8 keep working with them.
 
 ## A.2 Building
@@ -77,7 +77,7 @@ boltpack extract --key-fd 3 backup.bolt 3< backup.key
 | `create --encrypt` | Make an encrypted archive. With a password: Argon2id and XChaCha20-Poly1305 (profile E1). With a key: Ascon-AEAD128 (profile E2) |
 | `--cipher ascon\|xchacha` | With a key, choose the suite (default `ascon`; `xchacha` allows blocks up to 16 MiB) |
 | `--kdf-profile fast\|E1\|strong` | Argon2id cost for a password: `fast` 19 MiB, 2 passes; `E1` (default) 64 MiB, 3 passes; `strong` 256 MiB, 4 passes. One lane |
-| `-b`, `--store`, `--boltlite`, `--boltlz` | As for plain archives. Default block 32 KiB with a key and Ascon, 64 KiB otherwise; Ascon blocks are at most 32 KiB; default codec BoltLZ |
+| `-b`, `--store`, `--boltlite`, `--boltlz`, `--fluff` (`-F`) | As for plain archives. Default block 32 KiB with a key and Ascon, 64 KiB otherwise; Ascon blocks are at most 32 KiB; the default codec is BoltLZ even where plain archives default to Fluff (name `--fluff` to use it). Fluff keeps its 256 KiB history across the blocks of an entry, as in plain archives, so it compresses data repeated across blocks much better than BoltLZ, which compresses every block alone |
 | `-v SIZE`, `--volume-size SIZE` | Make a volume set, as for plain archives |
 
 With no secret option given, an encrypted archive asks for the password on the terminal (three tries, no echo). A key
@@ -98,8 +98,8 @@ archive that is not encrypted. 1: any other failure. 0: success.
   otherwise succeed and look as if it had decrypted something.
 - `add` works on encrypted archives of a single volume. It needs the secret, verifies the whole archive first,
   keeps the key header, set ID and salt, and raises the archive's *revision* by one. Whatever fails leaves the
-  original untouched (the program works on a copy). Fluff, `--target-profile` and the interchange profile are
-  refused. A set may be appended to at most 4,096 times; after that, and at the other key-use limits of section 9.1,
+  original untouched (the program works on a copy). Adding a name the archive already has is refused. `--target-profile` and
+  the interchange profile are refused. A set may be appended to at most 4,096 times; after that, and at the other key-use limits of section 9.1,
   the program refuses with a "key budget" message and the files must be archived again into a new archive (new
   salt, new nonces).
 - **`delete` is not supported** for encrypted archives and fails without changing the archive. To remove files,
@@ -192,7 +192,7 @@ From a clean tree, `make crypto-test` runs, among others:
   Part B names. The C reader gives the same statuses and entries.
 - The C reader, writer, appender, dispatcher, password rules and the CLI, natively, under AddressSanitizer and UBSan,
   with `-m32`, with the S2-only build, with 16-bit-word variants of Ascon, in strict C89 and with an Open Watcom compile.
-  `check_enc_cli.py` runs 139 checks on the real program (all secret routes, a typed password on a pseudo-terminal, wrong and
+  `check_enc_cli.py` runs 158 checks on the real program (all secret routes, a typed password on a pseudo-terminal, wrong and
   missing secrets, damaged archives, `add`, volume sets).
 
 These checks show that the code agrees with this document and with an independent implementation of it. They do not show
@@ -667,7 +667,7 @@ verifier, and key headers that differ between volumes), the existing `BP_ERR_VER
   new table (fresh chunk nonces), end structure and trailer.
   An append reads and verifies the whole set first, keeps the key header bytes, set ID and salt, and starts writing the new entry frames where the old table's first chunk frame began (the old table and end structure are overwritten), then writes the table chunks (existing chunks keep their records, new records go into the last chunk or into new chunks, chunk 0's 16-byte header carries the new `entry_count` and `total_orig`), the new end structure with `revision` + 1, and the trailer. Every new frame uses fresh entropy, so the process-wide counter of the appending process starts at 0 again.
 - **End-of-volume blocks (informative).** A writer ends a volume early when less than 512 bytes of body remain, and otherwise fills it exactly with a shorter block (its frame is `overhead + 8 + k` bytes for `k` payload bytes); the payload continues in the first block of the next volume, which may be full or short (the §2.3.2 rules). The oracle fills with at least `max(512, overhead + 1)` bytes remaining.
-- **Blocks larger than a volume body and compressed blocks (informative).** The end-of-volume rule applies to any block, whatever the block size: when the next block does not fit the space left and at least `max(512, overhead + 1)` bytes remain, or the body is empty, a shorter block fills the volume exactly; when less remains the volume ends early, and a block that then does not fit an empty body is cut the same way. A writer of compressed blocks compresses a block first (a block that saves less than 1% is written raw), and if its frame does not fit it writes a **raw** piece of the bytes that fills the volume exactly and begins the next block with the rest, so no codec history is involved.
+- **Blocks larger than a volume body and compressed blocks (informative).** The end-of-volume rule applies to any block, whatever the block size: when the next block does not fit the space left and at least `max(512, overhead + 1)` bytes remain, or the body is empty, a shorter block fills the volume exactly; when less remains the volume ends early, and a block that then does not fit an empty body is cut the same way. A writer of compressed blocks compresses a block first (a block that saves less than 1% is written raw), and if its frame does not fit it writes a **raw** piece of the bytes that fills the volume exactly and begins the next block with the rest, so no codec history is involved. **Fluff is the exception**, because its encoder and decoder keep a history of the bytes of the entry across blocks: a block is compressed once, whole, by the entry's context, and a block stored raw is still taken into the history (the reader feeds raw blocks to its history, as in format 7). A Fluff block that does not fit is therefore not merged with what follows: a raw piece fills the volume, and the rest of *that* block becomes blocks of its own in the next volume, compressed without history (format 7 does the same), so the context sees every byte exactly once.
 - Deleting entries produces a new set (new set ID, new salt, new nonces).
 - Changing the secret rewrites the set.
 

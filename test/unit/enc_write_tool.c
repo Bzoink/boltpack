@@ -7,7 +7,7 @@
  *   enc_write_tool OUT [--aead N] [--kdf N] [--norm N] [--m N] [--t N] [--lanes N] [--secret HEX] [--salt HEX]
  *                      [--set-id DEC] [--efile PATH] [--ctr0 N] [--chunk-limit N] [--block-size N]
  *                      [--creator A,B,C,D] [--volume-size N [--eov-min N]] [--append SRC] [--method N [--level N]]
- *                      [--entry NAME_HEX BS TYPE PLATFORM MTIME FLAGS pattern|text|rand SIZE SEED | hex DATA_HEX]...
+ *                      [--entry NAME_HEX BS TYPE PLATFORM MTIME FLAGS pattern|text|rand|rep|mix SIZE SEED | hex DATA_HEX]...
  *
  * Prints "STATUS name" (the status of the last failing call, or OK).  Test builds only.
  */
@@ -242,6 +242,25 @@ int main(int argc, char **argv)
                 if (is_text) gen[k] = (unsigned char)((k % 997UL) == 0 ? '#' : phrase[(k + seed) % (sizeof phrase - 1)]);
                 else { x ^= (x << 13) & 0xFFFFFFFFUL; x ^= x >> 17; x ^= (x << 5) & 0xFFFFFFFFUL; gen[k] = (unsigned char)(x & 255UL); }
             }
+            data = gen;
+            i += 10;
+        } else if (!strcmp(argv[i + 7], "rep") || !strcmp(argv[i + 7], "mix")) {
+            /* random block R0 of bs bytes; rep: R0 over and over; mix: every third block (1, 4, ...) is fresh random data
+             * and the others repeat R0, so references reach back across blocks, and over a stored block */
+            unsigned long k, x, r0 = bs;
+            int is_mix = !strcmp(argv[i + 7], "mix");
+            unsigned char *r = (unsigned char *)malloc(bs);
+            size = strtoul(argv[i + 8], NULL, 10);
+            seed = strtoul(argv[i + 9], NULL, 10);
+            gen = (unsigned char *)malloc(size ? size : 1);
+            x = (seed * 2654435761UL + 1UL) & 0xFFFFFFFFUL;
+            for (k = 0; k < r0; k++) { x ^= (x << 13) & 0xFFFFFFFFUL; x ^= x >> 17; x ^= (x << 5) & 0xFFFFFFFFUL; r[k] = (unsigned char)(x & 255UL); }
+            for (k = 0; k < size; k++) {
+                unsigned long j = k / bs;
+                if (is_mix && j % 3UL == 1UL) { x ^= (x << 13) & 0xFFFFFFFFUL; x ^= x >> 17; x ^= (x << 5) & 0xFFFFFFFFUL; gen[k] = (unsigned char)(x & 255UL); }
+                else gen[k] = r[k % bs];
+            }
+            free(r);
             data = gen;
             i += 10;
         } else if (!strcmp(argv[i + 7], "pattern")) {

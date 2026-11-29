@@ -32,6 +32,7 @@
 #define ENC_VH        32U   /* volume header */
 #define ENC_KH        52U   /* key header */
 #define ENC_BODY0     84U   /* first structure of every volume body */
+#define ENC_FLUFF_DEFAULT_LEVEL 8   /* the level of the format 7 writer when none is stored */
 #define ENC_VT        32U   /* volume trailer */
 #define ENC_ENDREC    48U
 #define ENC_TABLE_HDR 16U
@@ -1161,7 +1162,8 @@ struct bp_enc_writer {
     bp_uint32     src_cap;
     bp_uint8     *cbuf;          /* its compressed form */
     bp_uint32     cbuf_cap;
-    void         *work;          /* codec work memory */
+    void         *work;          /* BoltLite / BoltLZ work memory (sized for the larger of the two) */
+    void         *fctx, *sfctx;  /* Fluff: the entry's context (history across blocks) and one for history-free pieces */
     bp_uint32     chunk_limit;
     int           limited;       /* a volume size was given */
     bp_uint64     cap;           /* the largest body end offset (volume size - trailer) */
@@ -1444,6 +1446,10 @@ void bp_enc_close(bp_enc_writer_t *w)
     free(w->src);
     free(w->cbuf);
     free(w->work);
+#ifdef BP_ENC_CODECS
+    if (w->fctx != NULL) fluff_ctx_free((fluff_ctx_t *)w->fctx);
+    if (w->sfctx != NULL) fluff_ctx_free((fluff_ctx_t *)w->sfctx);
+#endif
     free(w->wire);
     free(w->pt);
     free(w);
@@ -1464,6 +1470,10 @@ int bp_enc_set_method(bp_enc_writer_t *w, bp_uint8 method, bp_uint8 level)
     if (method == BP_METHOD_STORED) { w->method = method; w->level = 0; return BP_OK; }
 #ifdef BP_ENC_CODECS
     if (method == BP_METHOD_BOLTLITE || method == BP_METHOD_BOLTLZ) { w->method = method; w->level = level; return BP_OK; }
+    if (method == BP_METHOD_FLUFF) {
+        if (level > 9) return BP_ERR_INVALID_ARG;              /* Fluff levels are 1 to 9; 0 means the default */
+        w->method = method; w->level = level; return BP_OK;
+    }
 #endif
     (void)level;
     return BP_ERR_UNSUPPORTED_METHOD;
@@ -1525,7 +1535,10 @@ static int enc_w_compressed_blocks(bp_enc_writer_t *w, bp_io_t *file_io, bp_uint
     rc = enc_reserve(&w->src, &w->src_cap, bs);
     if (rc == BP_OK) rc = enc_reserve(&w->cbuf, &w->cbuf_cap, bound);
     if (rc == BP_OK && w->work == NULL) {
-        w->work = malloc((size_t)(w->method == BP_METHOD_BOLTLZ ? bp_compress_work_size() : BOLTLITE_WORK_SIZE));
+        {   /* sized for the larger codec, so a method change between entries cannot overrun it */
+            bp_uint32 a = (bp_uint32)bp_compress_work_size(), b = (bp_uint32)BOLTLITE_WORK_SIZE;
+            w->work = malloc((size_t)(a > b ? a : b));
+        }
         if (w->work == NULL) rc = BP_ERR_NOMEM;
     }
     if (rc != BP_OK) return rc;
@@ -1577,6 +1590,85 @@ static int enc_w_compressed_blocks(bp_enc_writer_t *w, bp_io_t *file_io, bp_uint
         *comp = enc_add32(*comp, ov + clen);
         (*nb)++;
         if (carry != 0) memmove(w->src, w->src + piece, (size_t)carry);
+    }
+    return BP_OK;
+}
+
+/* One block frame: orig_len original bytes in data (clen bytes, raw when clen == orig_len). */
+static int enc_w_put_block(bp_enc_writer_t *w, const bp_uint8 *data, bp_uint32 orig_len, bp_uint32 clen, int last,
+                           const bp_uint8 *entry_id, bp_hash_ctx *hc, bp_uint32 *nb, bp_uint64 *comp)
+{
+    bp_uint32 ov = 8U + w->nl + 8U + 16U + 4U;
+    bp_uint8 extra[20], tag[16];
+    int rc;
+    bp_write_le32(w->pt, orig_len);
+    bp_write_le32(w->pt + 4, clen);
+    memcpy(w->pt + 8, data, (size_t)clen);
+    memcpy(extra, entry_id, 16);
+    bp_write_le32(extra + 16, *nb);
+    rc = enc_w_frame(w, BP_KIND_BLOCK, last ? 1 : 0, extra, 20, 8U + clen, tag, NULL);
+    if (rc != BP_OK) return rc;
+    bp_hash_update(hc, tag, 16);
+    *comp = enc_add32(*comp, ov + clen);
+    (*nb)++;
+    return BP_OK;
+}
+
+/* Fluff.  The entry's context remembers the bytes of every earlier block (a 256 KB window), so each block is
+ * compressed once, whole, by that context, and a block that is stored raw is still taken into the window
+ * (the reader feeds raw blocks to its window).  A block that does not fit the space left in the volume cannot
+ * be cut the way the other codecs' blocks are, because the context has already taken all of it in and must not
+ * see its remainder again: a raw piece fills the volume, and the rest of that block becomes blocks of its own in
+ * the next volume, compressed without history (as format 7 does), never merged with what follows. */
+static int enc_w_fluff_blocks(bp_enc_writer_t *w, bp_io_t *file_io, bp_uint64 file_size, const bp_uint8 *entry_id,
+                              bp_hash_ctx *hc, bp_uint32 *nb, bp_uint64 *comp, bp_uint32 *crc)
+{
+    bp_uint32 bs = w->block_size, ov = 8U + w->nl + 8U + 16U + 4U, bound = fluff_compress_bound(bs);
+    bp_uint64 unread = file_size;
+    int level = w->level != 0 ? (int)w->level : ENC_FLUFF_DEFAULT_LEVEL, rc;
+
+    if (bound < bs) bound = bs;
+    rc = enc_reserve(&w->src, &w->src_cap, bs);
+    if (rc == BP_OK) rc = enc_reserve(&w->cbuf, &w->cbuf_cap, bound);
+    if (rc != BP_OK) return rc;
+    if (w->fctx == NULL && (w->fctx = fluff_ctx_alloc()) == NULL) return BP_ERR_NOMEM;
+    fluff_ctx_reset_level((fluff_ctx_t *)w->fctx, level);
+    while (!bp_u64_is_zero(unread)) {
+        bp_uint32 n = (unread.hi != 0 || unread.lo > bs) ? bs : unread.lo, dl = 0, clen, off = 0, rest;
+        const bp_uint8 *data;
+        long got = file_io->read(file_io->handle, w->src, n);
+        if (got != (long)n) return BP_ERR_IO;
+        *crc = enc_crc32(*crc, w->src, n);
+        unread = bp_u64_sub(unread, bp_u64_from_u32(n));
+        rc = fluff_compress_block_ctx(w->src, n, w->cbuf, &dl, (fluff_ctx_t *)w->fctx);
+        if (rc != BP_OK) return rc;
+        clen = dl;
+        if (clen >= n - n / 100U) { data = w->src; clen = n; }   /* saves less than 1%: stored raw */
+        else data = w->cbuf;
+        rest = n;
+        for (;;) {
+            bp_uint32 piece = rest;
+            if (w->limited) {
+                bp_uint32 want = clen;
+                rc = enc_w_cut(w, ov, &want);
+                if (rc != BP_OK) return rc;
+                if (want < clen) { piece = want; data = w->src + off; clen = piece; }   /* a raw piece fills the volume */
+            }
+            rc = enc_w_put_block(w, data, piece, clen, bp_u64_is_zero(unread) && piece == rest, entry_id, hc, nb, comp);
+            if (rc != BP_OK) return rc;
+            rest -= piece;
+            off += piece;
+            if (rest == 0) break;
+            /* the rest of the block, on its own and without history */
+            if (w->sfctx == NULL && (w->sfctx = fluff_ctx_alloc()) == NULL) return BP_ERR_NOMEM;
+            fluff_ctx_reset_level((fluff_ctx_t *)w->sfctx, level);
+            dl = 0;
+            rc = fluff_compress_block_ctx(w->src + off, rest, w->cbuf, &dl, (fluff_ctx_t *)w->sfctx);
+            if (rc != BP_OK) return rc;
+            clen = dl;
+            if (clen >= rest - rest / 100U) { data = w->src + off; clen = rest; }
+            else data = w->cbuf;
+        }
     }
     return BP_OK;
 }
@@ -1647,6 +1739,10 @@ int bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, 
     bp_hash_update(&hc, tag, 16);
 
     if (w->method != BP_METHOD_STORED) {
+#ifdef BP_ENC_CODECS
+        if (w->method == BP_METHOD_FLUFF) rc = enc_w_fluff_blocks(w, file_io, file_size, entry_id, &hc, &nb, &comp, &crc);
+        else
+#endif
         rc = enc_w_compressed_blocks(w, file_io, file_size, entry_id, &hc, &nb, &comp, &crc);
         if (rc != BP_OK) { bp_hash_final(&hc, commit); return rc; }
         remaining = bp_u64_from_u32(0);

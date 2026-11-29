@@ -337,7 +337,7 @@ def main():
         res = B.read_set([open(os.path.join(vdir, f), "rb").read() for f in vfiles], C.KEY, compressed_ok=True)
         check("... the oracle verifies the whole volume set (%d volumes)" % res.volume_count, res.volume_count == len(vfiles))
         # refused combinations
-        for label, args in (("a target profile", ["--target-profile=linux-posix"]), ("Fluff", ["--fluff"]), ("the interchange profile", ["--interchange-profile-1"]),
+        for label, args in (("a target profile", ["--target-profile=linux-posix"]), ("the interchange profile", ["--interchange-profile-1"]),
                             ("Ascon with a password", ["--cipher", "ascon"])):
             sec = ["--password-file", pwf]
             rc, out, err = run(["create", "--encrypt"] + args + sec + [os.path.join(d, "mk_bad.bolt"), "tree"], cwd=d)
@@ -351,6 +351,42 @@ def main():
         # a 64-bit default (Fluff) build still creates: BoltLZ is chosen
         rc, out, err = run(["create", "--encrypt", "--key-file", raw_key, os.path.join(d, "mk_default.bolt"), "tree"], cwd=d)
         check("create --encrypt with the default codec works", rc == 0, "%d %s" % (rc, err[:100]))
+
+        # ---- Fluff: the history across blocks, in a key archive, a password archive and a volume set
+        fl_dir = os.path.join(d, "fl_src")
+        os.makedirs(fl_dir)
+        rnd = __import__("random").Random(8).randbytes(30000)
+        flfiles = {"rep.bin": rnd * 8, "text.txt": (b"BoltPack encrypts every block. " * 3000)}
+        for n, data in flfiles.items():
+            open(os.path.join(fl_dir, n), "wb").write(data)
+        sizes = {}
+        for label, extra in (("key", ["--key-file", raw_key]), ("password", ["--password-file", pwf]), ("key, boltlz", ["--key-file", raw_key, "--boltlz"])):
+            arc = os.path.join(d, "fl_%s.bolt" % label.replace(" ", "").replace(",", ""))
+            codec = [] if label.endswith("boltlz") else ["--fluff"]
+            rc, out, err = run(["create", "--encrypt"] + extra + codec + [arc, "fl_src"], cwd=d)
+            check("create --encrypt --fluff (%s)" % label, rc == 0, "%d %s" % (rc, err[:140]))
+            rc, out, err = run(["test"] + extra + [arc])
+            check("... tests clean (%s)" % label, rc == 0 and "OK" in out, "%d %s" % (rc, err[:100]))
+            dest = os.path.join(d, "xfl_" + label.replace(" ", "").replace(",", ""))
+            os.mkdir(dest)
+            rc, out, err = run(["extract", "-o", dest] + extra + [arc])
+            same = rc == 0 and all(open(os.path.join(dest, "fl_src", n), "rb").read() == data for n, data in flfiles.items())
+            check("... and extracts identical (%s)" % label, same, "%d %s" % (rc, err[:100]))
+            sizes[label] = os.path.getsize(arc)
+            res = B.read_set([open(arc, "rb").read()], C.KEY if "key" in label else None, compressed_ok=True) if "key" in label else None
+            if res is not None:
+                check("... the oracle verifies it (%s, method %s)" % (label, sorted(set(r["method"] for r in res.records))), len(res.entries) >= 3)
+        check("Fluff shrinks a repeated random block across blocks: %d bytes against %d with BoltLZ" % (sizes["key"], sizes["key, boltlz"]),
+              sizes["key"] < sizes["key, boltlz"] // 2, str(sizes))
+        fvd = os.path.join(d, "fl_vols")
+        os.mkdir(fvd)
+        rc, out, err = run(["create", "--encrypt", "--key-file", raw_key, "--fluff", "-v", "16K", os.path.join(fvd, "set.bolt"), "fl_src"], cwd=d)
+        fvf = sorted(os.listdir(fvd))
+        check("create --encrypt --fluff -v: several volumes (%d)" % len(fvf), rc == 0 and len(fvf) >= 2, "%d %s" % (rc, err[:140]))
+        dest = os.path.join(d, "xfl_vols")
+        os.mkdir(dest)
+        rc, out, err = run(["extract", "-o", dest, "--key-file", raw_key, os.path.join(fvd, "set.bolt")])
+        check("... the Fluff volume set extracts identical", rc == 0 and all(open(os.path.join(dest, "fl_src", n), "rb").read() == data for n, data in flfiles.items()), "%d %s" % (rc, err[:100]))
 
         # ---- add (append) to an encrypted archive
         extra_dir = os.path.join(d, "more")
@@ -401,8 +437,16 @@ def main():
             check("add (%s) to a damaged archive: refused, archive untouched" % label, rc == 1 and open(badarc, "rb").read() == bytes(bad), "%d %s" % (rc, err[:100]))
             rc, out, err = run(["add"] + rargs + [arc, "new/n1.txt"], cwd=extra_dir)
             check("add (%s) of a name the archive already has is refused, archive untouched" % label, rc == 1 and open(arc, "rb").read() == snap, "%d %s" % (rc, err[:100]))
-            rc, out, err = run(["add"] + rargs + ["--fluff", arc, "new/n1.txt"], cwd=extra_dir)
-            check("add (%s) with --fluff is refused, archive untouched" % label, rc == 1 and "Fluff" in err and open(arc, "rb").read() == snap, "%d %s" % (rc, err[:100]))
+            os.makedirs(os.path.join(extra_dir, "fresh"), exist_ok=True)
+            open(os.path.join(extra_dir, "fresh", "f.bin"), "wb").write(C.pattern(50000, 4))
+            rc, out, err = run(["add"] + rargs + ["--fluff", arc, "fresh/f.bin"], cwd=extra_dir)
+            check("add (%s) with --fluff works" % label, rc == 0 and "1 file added" in out, "%d %s" % (rc, err[:100]))
+            rc, out, err = run(["test"] + rargs + [arc])
+            check("... the archive with a Fluff addition tests clean (%s)" % label, rc == 0 and "OK" in out, "%d %s" % (rc, err[:100]))
+            dest = os.path.join(d, "xfa_" + label)
+            os.mkdir(dest)
+            rc, out, err = run(["extract", "-o", dest] + rargs + [arc])
+            check("... and the Fluff addition extracts identical (%s)" % label, rc == 0 and open(os.path.join(dest, "fresh", "f.bin"), "rb").read() == C.pattern(50000, 4), "%d %s" % (rc, err[:100]))
         # a typed password
         arc = stage("pty", ["--encrypt", "--kdf-profile", "fast", "--password-file", pwf])
         rc, out = prompted(["add", arc, "new/n1.txt"], [PW], cwd=extra_dir)

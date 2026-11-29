@@ -380,8 +380,8 @@ static int cli_test_volumes(const bp_volume_source_t *src, bp_test_fn fn, void *
 static bp_enc_writer_t *g_enc_wr = NULL;     /* the writer, while an encrypted archive is being made */
 
 /* The checks that decide how an encrypted archive is made, before anything is touched.  Compression is limited to what
- * the writer has (stored, BoltLite, BoltLZ); Fluff, the default on 64-bit builds, is replaced by BoltLZ unless a codec
- * was chosen.  Returns 0, or 1 after a message. */
+ * the writer has (stored, BoltLite, BoltLZ, Fluff); Fluff, the default on 64-bit builds, is replaced by BoltLZ unless a
+ * codec was chosen (BoltLZ is faster and Ascon blocks are small).  Returns 0, or 1 after a message. */
 static int enc_cli_prepare_create(char command, int interchange, int target, bp_uint8 *method, bp_uint32 *block_size,
                                   int codec_given)
 {
@@ -401,13 +401,7 @@ static int enc_cli_prepare_create(char command, int interchange, int target, bp_
         fprintf(stderr, "boltpack: --encrypt cannot be combined with a target profile or the interchange profile\n");
         return 1;
     }
-    if (*method == BP_METHOD_FLUFF) {
-        if (codec_given) {
-            fprintf(stderr, "boltpack: Fluff is not available for encrypted archives yet; use --store, --boltlite or --boltlz\n");
-            return 1;
-        }
-        *method = BP_METHOD_BOLTLZ;
-    }
+    if (*method == BP_METHOD_FLUFF && !codec_given) *method = BP_METHOD_BOLTLZ;
     if (g_enc_cipher != NULL && strcmp(g_enc_cipher, "ascon") == 0 && !key) {
         fprintf(stderr, "boltpack: a password needs --cipher xchacha (Argon2id with XChaCha20-Poly1305); Ascon is for key files\n");
         return 1;
@@ -546,13 +540,7 @@ static int enc_add_open(bp_archive_t *ar, bp_io_t *io, bp_uint8 *method, int lev
         fprintf(stderr, "boltpack: a target profile or the interchange profile cannot be used with an encrypted archive\n");
         return BP_ERR_INVALID_ARG;
     }
-    if (*method == BP_METHOD_FLUFF) {
-        if (g_enc_codec_given) {
-            fprintf(stderr, "boltpack: Fluff is not available for encrypted archives yet; use --store, --boltlite or --boltlz\n");
-            return BP_ERR_INVALID_ARG;
-        }
-        *method = BP_METHOD_BOLTLZ;
-    }
+    if (*method == BP_METHOD_FLUFF && !g_enc_codec_given) *method = BP_METHOD_BOLTLZ;
     ex = enc_load_explicit();
     if (ex < 0) { g_enc_exit = 1; return BP_ERR_INVALID_ARG; }
     for (;;) {

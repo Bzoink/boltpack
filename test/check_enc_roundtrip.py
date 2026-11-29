@@ -35,7 +35,28 @@ def check(name, ok, detail=""):
 PHRASE = b"BoltPack seals every block of the archive with an authenticated cipher. "
 
 
-def payload(kind, size, seed):
+def xorshift_bytes(x, n):
+    out = bytearray()
+    for _ in range(n):
+        x ^= (x << 13) & 0xFFFFFFFF
+        x ^= x >> 17
+        x ^= (x << 5) & 0xFFFFFFFF
+        out.append(x & 255)
+    return bytes(out), x
+
+
+def payload(kind, size, seed, bs=0):
+    if kind in ("rep", "mix"):
+        r, x = xorshift_bytes((seed * 2654435761 + 1) & 0xFFFFFFFF, bs)
+        out = bytearray()
+        for k in range(size):
+            j = k // bs
+            if kind == "mix" and j % 3 == 1:
+                b, x = xorshift_bytes(x, 1)
+                out.append(b[0])
+            else:
+                out.append(r[k % bs])
+        return bytes(out)
     if kind == "text":
         return bytes(ord("#") if k % 997 == 0 else PHRASE[(k + seed) % len(PHRASE)] for k in range(size))
     if kind == "rand":
@@ -63,7 +84,9 @@ def status(lines):
 def case(aead, method, volume_size):
     ents = [dict(name="t/text", kind="text", size=21000, bs=4096, seed=1), dict(name="t/random", kind="rand", size=9000, bs=4096, seed=7),
             dict(name="t/small", kind="text", size=100, bs=64, seed=3), dict(name="t/empty", size=0), dict(name="t/dir/", size=0),
-            dict(name="t/tail", kind="rand", size=5000, bs=1500, seed=11), dict(name="t/text2", kind="text", size=7000, bs=2048, seed=5)]
+            dict(name="t/tail", kind="rand", size=5000, bs=1500, seed=11), dict(name="t/text2", kind="text", size=7000, bs=2048, seed=5),
+            dict(name="t/rep", kind="rep", size=6 * 3000 + 700, bs=3000, seed=13),      # one random block, over and over
+            dict(name="t/mix", kind="mix", size=10 * 2000 + 333, bs=2000, seed=17)]    # blocks 1, 4, 7 random, the rest repeat block 0
     label = "s%d method %d %s" % (aead, method, "multi-volume" if volume_size else "single volume")
     with tempfile.TemporaryDirectory(prefix="encrt_") as d:
         out = os.path.join(d, "out.bp8")
@@ -88,7 +111,7 @@ def case(aead, method, volume_size):
         rd = [rtool, "extract", C.KEY.hex()] + files
         lines = run(rd)
         check(label + ": reader status", status(lines) == "OK", status(lines))
-        want = [(e["name"].encode(), payload(e.get("kind", "pattern"), e["size"], e.get("seed", 1))) for e in ents]
+        want = [(e["name"].encode(), payload(e.get("kind", "pattern"), e["size"], e.get("seed", 1), e.get("bs", 0))) for e in ents]
         got = [l.split() for l in lines if l.startswith("DATA")]
         ok = len(got) == len(want)
         for g, (nm, data) in zip(got, want):
@@ -102,6 +125,13 @@ def case(aead, method, volume_size):
         check(label + ": compressible text shrinks (%d -> %d)" % (o, c), c < o // 2, "%d %d" % (o, c))
         o, c = ls[b"t/random"]
         check(label + ": random data is stored raw (%d -> %d)" % (o, c), c > o, "%d %d" % (o, c))
+        # Fluff keeps a history across the blocks of an entry, so a repeated block costs almost nothing there; the other
+        # codecs compress every block alone, so the random block repeated is stored again each time
+        o, c = ls[b"t/rep"]
+        if method == 3:
+            check(label + ": a repeated block refers back across blocks (%d -> %d)" % (o, c), c < o // 3, "%d %d" % (o, c))
+        else:
+            check(label + ": a repeated random block is stored each time (%d -> %d)" % (o, c), c > o, "%d %d" % (o, c))
         # the byte oracle checks the framing, tags, commits and table of what the C writer wrote
         try:
             res = B.read_set(vols, C.KEY, compressed_ok=True)
@@ -123,7 +153,7 @@ def case(aead, method, volume_size):
 
 def main():
     for aead in (1, 2):
-        for method in (1, 2):
+        for method in (1, 2, 3):
             for vs in (0, 2500):
                 case(aead, method, vs)
     print("check_enc_roundtrip: %d checks, %d failed" % (total, fails))
