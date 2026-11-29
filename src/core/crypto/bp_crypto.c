@@ -242,6 +242,7 @@ int bp_budget_ok(int aead, const bp_budget_use *present, bp_uint32 add_frames, b
     bp_uint32 i;
     if (present == NULL) return BP_CRYPTO_E_ARG;
     if (aead != BP_SUITE_S1 && aead != BP_SUITE_S2) return BP_CRYPTO_E_UNSUPPORTED;
+    if (present->revision >= BP_MAX_REVISION) return 0;   /* an append makes revision + 1: at most 4,096 (draft 9.1) */
     /* Every earlier revision sealed its table chunks and one end structure, and an append overwrote them:
      * revision x (chunks + 1) dead frames, an upper bound as long as appends never reduce the number of
      * table chunks (draft 6).  The history is assumed to be linear (one copy, draft 9.1). */

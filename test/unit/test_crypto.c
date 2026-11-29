@@ -452,6 +452,10 @@ static void test_limits_budget_hash(void)
     memset(&u, 0, sizeof u);                                              /* the dead frames also count as bytes */
     u.bytes.hi = 255; u.bytes.lo = 0xFFFFFFFFUL - 16428UL * 3UL * 2UL; u.revision = 3; u.table_chunks = 1;
     CHECK(bp_budget_ok(2, &u, 0, 0) == 1 && bp_budget_ok(2, &u, 0, 17) == 0);
+    memset(&u, 0, sizeof u); u.revision = 4095;                          /* the last allowed append */
+    CHECK(bp_budget_ok(2, &u, 0, 0) == 1);
+    u.revision = 4096; u.table_chunks = 0;                               /* the cap itself: no further append */
+    CHECK(bp_budget_ok(2, &u, 0, 0) == 0 && bp_budget_ok(1, &u, 0, 0) == 0);
     u.frames = 0; u.revision = 4096; u.table_chunks = 5000;             /* 4096 * 5000 > 2^24 */
     CHECK(bp_budget_ok(2, &u, 0, 0) == 0);
     memset(&u, 0, sizeof u);

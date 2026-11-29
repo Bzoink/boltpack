@@ -124,9 +124,9 @@ typedef struct {
 
 /* 1 if sealing add_frames more frames of add_bytes bytes keeps the key set within
  * its budget, 0 if not, E_UNSUPPORTED for an unknown suite.  The frames of earlier
- * revisions that an append overwrote are estimated as revision * table_chunks.
- * The revision limit is separate: an append is allowed while revision <
- * BP_MAX_REVISION. */
+ * revisions that an append overwrote are counted as revision * (table_chunks + 1).
+ * The present revision must also be below BP_MAX_REVISION (an append makes it
+ * revision + 1, which may not exceed BP_MAX_REVISION). */
 int bp_budget_ok(int aead, const bp_budget_use *present, bp_uint32 add_frames, bp_uint32 add_bytes);
 
 /* ---- keys --------------------------------------------------------------- */
