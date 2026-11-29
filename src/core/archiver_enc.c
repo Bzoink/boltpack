@@ -1061,6 +1061,12 @@ struct bp_enc_writer {
     bp_uint8      creator[4];
     bp_uint8      keyhdr[ENC_KH];
     bp_uint32     block_size;
+    bp_uint8      method, level;
+    bp_uint8     *src;           /* the block being compressed (compressed entries) */
+    bp_uint32     src_cap;
+    bp_uint8     *cbuf;          /* its compressed form */
+    bp_uint32     cbuf_cap;
+    void         *work;          /* codec work memory */
     bp_uint32     chunk_limit;
     int           limited;       /* a volume size was given */
     bp_uint64     cap;           /* the largest body end offset (volume size - trailer) */
@@ -1136,6 +1142,43 @@ static int enc_w_volume_end(bp_enc_writer_t *w, int last)
     return rc;
 }
 
+static int enc_w_advance(bp_enc_writer_t *w)
+{
+    int rc;
+    if ((bp_uint32)w->vol + 1U >= BP_VOLUME_MAX_COUNT) return BP_ERR_OVERFLOW;
+    rc = enc_w_volume_end(w, 0);
+    if (rc != BP_OK) return rc;
+    w->vol++;
+    w->io = w->sink.create(w->sink.user, w->vol);
+    if (w->io == NULL) return BP_ERR_IO;
+    return enc_w_volume_start(w);
+}
+
+/* A block of `bytes` data bytes (frame size ov + bytes) is to be written: how much of it goes into the next
+ * block frame?  When it does not fit the space left and at least eov_min bytes remain (or the body is empty),
+ * a shorter block fills the volume exactly (draft 9, format 7 section 2.3.2); when less remains, the volume
+ * ends early and the block is cut to the empty body next door only if it does not fit that either.  *bytes
+ * is the number of data bytes to write now.  Only for a limited writer. */
+static int enc_w_cut(bp_enc_writer_t *w, bp_uint32 ov, bp_uint32 *bytes)
+{
+    bp_uint64 sp = bp_u64_sub(w->cap, w->pos);
+    bp_uint32 thr = w->eov_min > ov + 1U ? w->eov_min : ov + 1U;
+    int fresh = w->pos.hi == 0 && w->pos.lo == ENC_BODY0;
+    int rc;
+
+    if (bp_u64_cmp(bp_u64_from_u32(ov + *bytes), sp) <= 0) return BP_OK;
+    if (bp_u64_cmp(sp, bp_u64_from_u32(thr)) >= 0 || (fresh && bp_u64_cmp(sp, bp_u64_from_u32(ov + 1U)) >= 0)) {
+        *bytes = sp.lo - ov;
+        return BP_OK;
+    }
+    if (fresh || !w->have_sink) return BP_OK;   /* the placement reports a body too small for it */
+    rc = enc_w_advance(w);
+    if (rc != BP_OK) return rc;
+    sp = bp_u64_sub(w->cap, w->pos);
+    if (bp_u64_cmp(bp_u64_from_u32(ov + *bytes), sp) > 0 && bp_u64_cmp(sp, bp_u64_from_u32(ov + 1U)) >= 0) *bytes = sp.lo - ov;
+    return BP_OK;
+}
+
 /* Make room for a structure of `size` bytes: start the next volume when it does not fit the current one
  * (placement rule, format 7 section 2.1); a structure that does not fit an empty body is an error. */
 static int enc_w_place(bp_enc_writer_t *w, bp_uint32 size)
@@ -1143,13 +1186,7 @@ static int enc_w_place(bp_enc_writer_t *w, bp_uint32 size)
     int rc;
     if (!w->limited || bp_u64_cmp(enc_add32(w->pos, size), w->cap) <= 0) return BP_OK;
     if (!w->have_sink || w->pos.hi != 0 || w->pos.lo == ENC_BODY0) return BP_ERR_INVALID_ARG;   /* too small for it */
-    if ((bp_uint32)w->vol + 1U >= BP_VOLUME_MAX_COUNT) return BP_ERR_OVERFLOW;
-    rc = enc_w_volume_end(w, 0);
-    if (rc != BP_OK) return rc;
-    w->vol++;
-    w->io = w->sink.create(w->sink.user, w->vol);
-    if (w->io == NULL) return BP_ERR_IO;
-    rc = enc_w_volume_start(w);
+    rc = enc_w_advance(w);
     if (rc != BP_OK) return rc;
     if (bp_u64_cmp(enc_add32(w->pos, size), w->cap) > 0) return BP_ERR_INVALID_ARG;
     return BP_OK;
@@ -1238,6 +1275,9 @@ void bp_enc_close(bp_enc_writer_t *w)
     free(w->rec);
     free(w->lens);
     free(w->old_counts);
+    free(w->src);
+    free(w->cbuf);
+    free(w->work);
     free(w->wire);
     free(w->pt);
     free(w);
@@ -1250,6 +1290,17 @@ int bp_enc_set_block_size(bp_enc_writer_t *w, bp_uint32 block_size)
     if (bp_frame_body_limits(w->aead, BP_KIND_BLOCK, &lo, &hi) != BP_CRYPTO_OK || block_size > hi - 8U) return BP_ERR_INVALID_ARG;
     w->block_size = block_size;
     return BP_OK;
+}
+
+int bp_enc_set_method(bp_enc_writer_t *w, bp_uint8 method, bp_uint8 level)
+{
+    if (w == NULL) return BP_ERR_INVALID_ARG;
+    if (method == BP_METHOD_STORED) { w->method = method; w->level = 0; return BP_OK; }
+#ifdef BP_ENC_CODECS
+    if (method == BP_METHOD_BOLTLITE || method == BP_METHOD_BOLTLZ) { w->method = method; w->level = level; return BP_OK; }
+#endif
+    (void)level;
+    return BP_ERR_UNSUPPORTED_METHOD;
 }
 
 /* Seal the plaintext in w->pt (pt_len bytes) as one frame, place it, write it; return its tag and nonce.
@@ -1291,6 +1342,87 @@ static int enc_w_frame(bp_enc_writer_t *w, int kind, int fflags, const bp_uint8 
     return BP_OK;
 }
 
+#ifdef BP_ENC_CODECS
+/* Compress, seal and write the blocks of one entry (method != stored).  Blocks are independent, so a block
+ * that does not fit the space left in the volume is cut: a raw piece fills the volume, the rest of the bytes
+ * begins the next block (which may again be a full block). */
+static int enc_w_compressed_blocks(bp_enc_writer_t *w, bp_io_t *file_io, bp_uint64 file_size, const bp_uint8 *entry_id,
+                                   bp_hash_ctx *hc, bp_uint32 *nb, bp_uint64 *comp, bp_uint32 *crc)
+{
+    bp_uint32 bs = w->block_size, ov = 8U + w->nl + 8U + 16U + 4U, carry = 0, bound, i;
+    bp_uint64 unread = file_size;
+    bp_uint8 extra[20], tag[16];
+    int rc;
+
+    bound = w->method == BP_METHOD_BOLTLZ ? boltlz_compress_bound(bs) : bs + bs / 8U + 16U;
+    if (bound < bs) bound = bs;
+    rc = enc_reserve(&w->src, &w->src_cap, bs);
+    if (rc == BP_OK) rc = enc_reserve(&w->cbuf, &w->cbuf_cap, bound);
+    if (rc == BP_OK && w->work == NULL) {
+        w->work = malloc((size_t)(w->method == BP_METHOD_BOLTLZ ? bp_compress_work_size() : BOLTLITE_WORK_SIZE));
+        if (w->work == NULL) rc = BP_ERR_NOMEM;
+    }
+    if (rc != BP_OK) return rc;
+    (void)i;
+    while (!bp_u64_is_zero(unread) || carry != 0) {
+        bp_uint32 take = bs - carry, n, clen, piece;
+        const bp_uint8 *data;
+        long got;
+        if (unread.hi != 0 || unread.lo < take) take = unread.lo;
+        if (take != 0) {
+            got = file_io->read(file_io->handle, w->src + carry, take);
+            if (got != (long)take) return BP_ERR_IO;
+            *crc = enc_crc32(*crc, w->src + carry, take);
+            unread = bp_u64_sub(unread, bp_u64_from_u32(take));
+        }
+        n = carry + take;
+        carry = 0;
+        if (w->method == BP_METHOD_BOLTLITE) {
+            clen = boltlite_compress(w->src, n, w->cbuf, w->work);
+            if (clen == 0) clen = n;
+        } else {
+            clen = w->cbuf_cap;
+            rc = bp_compress_block_work(w->src, n, w->cbuf, &clen, w->work, w->level);
+            if (rc != BP_OK) return rc;
+        }
+        if (clen >= n - n / 100U) { data = w->src; clen = n; }   /* saves less than 1%: stored raw */
+        else data = w->cbuf;
+        piece = n;
+        if (w->limited) {
+            bp_uint32 want = clen;
+            rc = enc_w_cut(w, ov, &want);
+            if (rc != BP_OK) return rc;
+            if (want < clen) {
+                /* cut: a raw piece fills the volume exactly; the rest begins the next block */
+                piece = want;
+                data = w->src;
+                clen = piece;
+                carry = n - piece;
+            }
+        }
+        bp_write_le32(w->pt, piece);
+        bp_write_le32(w->pt + 4, clen);
+        memcpy(w->pt + 8, data, (size_t)clen);
+        memcpy(extra, entry_id, 16);
+        bp_write_le32(extra + 16, *nb);
+        rc = enc_w_frame(w, BP_KIND_BLOCK, (bp_u64_is_zero(unread) && carry == 0) ? 1 : 0, extra, 20, 8U + clen, tag, NULL);
+        if (rc != BP_OK) return rc;
+        bp_hash_update(hc, tag, 16);
+        *comp = enc_add32(*comp, ov + clen);
+        (*nb)++;
+        if (carry != 0) memmove(w->src, w->src + piece, (size_t)carry);
+    }
+    return BP_OK;
+}
+#else
+static int enc_w_compressed_blocks(bp_enc_writer_t *w, bp_io_t *file_io, bp_uint64 file_size, const bp_uint8 *entry_id,
+                                   bp_hash_ctx *hc, bp_uint32 *nb, bp_uint64 *comp, bp_uint32 *crc)
+{
+    (void)w; (void)file_io; (void)file_size; (void)entry_id; (void)hc; (void)nb; (void)comp; (void)crc;
+    return BP_ERR_UNSUPPORTED_METHOD;
+}
+#endif
+
 int bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, bp_uint8 platform,
                      bp_io_t *file_io, bp_uint64 file_size, bp_uint64 mtime, bp_uint16 flags)
 {
@@ -1319,7 +1451,7 @@ int bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, 
     bp_write_le16(w->pt, (bp_uint16)nlen);
     memcpy(w->pt + 2, name, nlen);
     bp_write_le64(w->pt + 2 + nlen, file_size);
-    w->pt[10 + nlen] = BP_METHOD_STORED;
+    w->pt[10 + nlen] = w->method;
     bp_write_le32(w->pt + 11 + nlen, bp_u64_is_zero(file_size) ? 0U : bs);
     w->pt[15 + nlen] = entry_type;
     w->pt[16 + nlen] = platform;
@@ -1335,14 +1467,17 @@ int bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, 
     if (rc != BP_CRYPTO_OK) return enc_map_crypto(rc);
     bp_hash_update(&hc, tag, 16);
 
+    if (w->method != BP_METHOD_STORED) {
+        rc = enc_w_compressed_blocks(w, file_io, file_size, entry_id, &hc, &nb, &comp, &crc);
+        if (rc != BP_OK) { bp_hash_final(&hc, commit); return rc; }
+        remaining = bp_u64_from_u32(0);
+    }
     while (!bp_u64_is_zero(remaining)) {
         bp_uint32 n = (remaining.hi != 0 || remaining.lo > bs) ? bs : remaining.lo;
         long got;
         if (w->limited) {
-            /* a block that does not fit the space left is shortened to fill it when enough remains */
-            bp_uint64 sp = bp_u64_sub(w->cap, w->pos);
-            if (bp_u64_cmp(bp_u64_from_u32(ov + n), sp) > 0 && bp_u64_cmp(sp, bp_u64_from_u32(w->eov_min > ov + 1U ? w->eov_min : ov + 1U)) >= 0)
-                n = sp.lo - ov;
+            rc = enc_w_cut(w, ov, &n);   /* a block that does not fit the space left is cut */
+            if (rc != BP_OK) { bp_hash_final(&hc, commit); return rc; }
         }
         remaining = bp_u64_sub(remaining, bp_u64_from_u32(n));
         got = file_io->read(file_io->handle, w->pt + 8, n);
@@ -1399,7 +1534,7 @@ int bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, 
         bp_write_le64(rec + i + 18, mtime);
         bp_write_le16(rec + i + 26, loc_vol);
         bp_write_le64(rec + i + 28, loc);
-        rec[i + 36] = BP_METHOD_STORED;
+        rec[i + 36] = w->method;
         bp_write_le32(rec + i + 37, hsize);
         bp_write_le32(rec + i + 41, crc);
         bp_write_le16(rec + i + 45, flags);

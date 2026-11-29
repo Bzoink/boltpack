@@ -106,6 +106,13 @@ int  bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type,
 /* The block size (a divisor of the payload split) of the entries added from now on; it starts as
  * bp_enc_create_t.block_size.  The suite's limit applies (draft 8.1). */
 int  bp_enc_set_block_size(bp_enc_writer_t *w, bp_uint32 block_size);
+/* The compression method of the entries added from now on: BP_METHOD_STORED (the default),
+ * BP_METHOD_BOLTLITE or BP_METHOD_BOLTLZ (level as in format 7: 0 = default), in a build with the codecs
+ * (BP_ENC_CODECS); anything else is BP_ERR_UNSUPPORTED_METHOD (Fluff needs the history handling of the
+ * format 7 writer and follows later).  A block that saves less than 1% is stored raw, as in format 7; a block
+ * that does not fit the space left in a volume is cut: the first part is written raw to fill the volume and
+ * the rest begins the next block. */
+int  bp_enc_set_method(bp_enc_writer_t *w, bp_uint8 method, bp_uint8 level);
 int  bp_enc_finalize(bp_enc_writer_t *w);
 
 /* Append to a single-volume archive in place (draft 9, format 7 section 9.5).  io must be readable, writable

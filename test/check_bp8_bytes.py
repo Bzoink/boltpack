@@ -72,6 +72,9 @@ def specs():
         f.append(dict(name=nm + "-volumes", aead=aead, kdf=0, secret=KEY.hex(), salt=SALT.hex(), set_id=0x0A0B0C0D0E0F1011 + aead, seed=(nm + "v").encode().hex(),
                       ctr0=0, volume_size=2200, chunk_limit=330, eov_min=100,
                       entries=[dict(name="one/%d" % i, size=1500 + 311 * i, bs=700 + 13 * i, seed=i) for i in range(5)] + [dict(name="t/%02d" % i, size=3) for i in range(16)]))
+    f.append(dict(name="s2-cut-volumes", aead=2, kdf=0, secret=KEY.hex(), salt=SALT.hex(), set_id=0x0A0B0C0D0E0F2222, seed="cut".encode().hex(),
+                  ctr0=0, volume_size=1800, chunk_limit=300, eov_min=100,
+                  entries=[dict(name="big/a", size=9000, bs=4096, seed=1), dict(name="big/b", size=5000, bs=32768, seed=2), dict(name="big/c", size=10, bs=64, seed=3)]))
     f.append(dict(name="s1-e1-password", aead=1, kdf=1, norm=1, m=256, t=1, lanes=1, password=pw, salt=SALT.hex(), set_id=0x1111222233334444,
                   seed="e1".encode().hex(), ctr0=0, entries=[dict(name="pw.txt", size=300, bs=128, seed=5)]))
     f.append(dict(name="s2-append", aead=2, kdf=0, secret=KEY.hex(), salt=SALT.hex(), set_id=0x5555666677778888, seed="s2a".encode().hex(), ctr0=0, chunk_limit=400,
@@ -378,7 +381,11 @@ def check_fixtures():
         row["files"] = ["%s.vol%d.bp8" % (spec["name"], i) for i in range(len(w.volumes))] if small else []
         manifest["fixtures"].append(row)
     for spec, w, secret, ents, traces in fx:
-        if spec["name"].endswith("-volumes"):
+        if spec["name"] == "s2-cut-volumes":
+            fr = B.walk_set(w.volumes)
+            ends = [f for f in fr if f.kind == 2 and f.off + f.size == len(w.volumes[f.vol]) - B.VT]
+            check("fixture s2-cut-volumes: blocks larger than a volume body are cut to fill volumes (%d)" % len(ends), len(ends) >= 5 and len(w.volumes) >= 8, str(len(w.volumes)))
+        if spec["name"] in ("s1-volumes", "s2-volumes"):
             fr = B.walk_set(w.volumes)
             chunk_vols = set(f.vol for f in fr if f.kind == 4)
             short = [f for f in fr if f.kind == 2 and f.off + f.size == len(w.volumes[f.vol]) - B.VT and f.size != fr[0].size]

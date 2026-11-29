@@ -138,6 +138,12 @@ class Layout(object):
     def space(self):
         return None if self.cap is None else self.cap - self.pos
 
+    def advance(self):
+        """End the current volume early and start the next (nothing to do at the start of an empty body)."""
+        if self.pos != BODY0:
+            self.vol += 1
+            self.pos = BODY0
+
     def place(self, size):
         if self.cap is not None and self.pos + size > self.cap:
             if self.pos == BODY0:
@@ -166,8 +172,14 @@ def _entry_plan(e, aead, lay, eov_min):
     while left:
         n = min(left, bs)
         sp = lay.space()
-        if sp is not None and frame_size(aead, 8 + n) > sp and sp >= max(eov_min, ov + 1):
-            n = sp - ov                                   # an end-of-volume block that fills the volume exactly
+        if sp is not None and frame_size(aead, 8 + n) > sp:
+            if sp >= max(eov_min, ov + 1) or (lay.pos == BODY0 and sp >= ov + 1):
+                n = sp - ov                               # an end-of-volume block that fills the volume exactly
+            elif lay.pos != BODY0:
+                lay.advance()                             # too little left to be worth a block: end the volume early
+                sp = lay.space()
+                if frame_size(aead, 8 + n) > sp and sp >= ov + 1:
+                    n = sp - ov                           # a block larger than an empty body is cut as well
         plan["blocks"].append((lay.place(frame_size(aead, 8 + n)), pos, n))
         pos += n
         left -= n
@@ -441,7 +453,7 @@ def _check_key_header(kh, caps=KDF_CAPS):
     return dict(kdf=kdf, aead=aead, m=m, t=t, lanes=lanes, norm=norm, salt=bytes(kh[16:32]), verifier=bytes(kh[32:48]))
 
 
-def read_set(vols, secret=None, allow_plain=False, caps=KDF_CAPS, only=None):
+def read_set(vols, secret=None, allow_plain=False, caps=KDF_CAPS, only=None, compressed_ok=False):
     """Verify and read a set.  `secret` is the 32-byte key (kdf 0) or the password bytes (kdf 1).  `only`: a set
     of entry names for an indexed read (the others are not opened, the checks of the chosen ones are not reduced)."""
     infos = [_check_volume(v, secret is not None, allow_plain) for v in vols]
@@ -541,7 +553,7 @@ def read_set(vols, secret=None, allow_plain=False, caps=KDF_CAPS, only=None):
     for r in recs:
         if only is not None and r["name"] not in only:
             continue
-        res.entries.append(_read_entry(vols, aead, set8, k_seal, r))
+        res.entries.append(_read_entry(vols, aead, set8, k_seal, r, compressed_ok))
     res.revision, res.volume_count, res.set_id, res.aead, res.kdf = r_rev, n, set_id, aead, p["kdf"]
     res.records, res.boundaries, res.table_first, res.total_orig = recs, boundaries, (r_tv, r_toff), t_total
     res.nchunks = len(frames4)
@@ -552,7 +564,7 @@ def read_set(vols, secret=None, allow_plain=False, caps=KDF_CAPS, only=None):
     return res
 
 
-def _read_entry(vols, aead, set8, k_seal, r):
+def _read_entry(vols, aead, set8, k_seal, r, compressed_ok=False):
     vol, off = r["vol"], r["off"]
     if vol >= len(vols) or off < BODY0 or off >= _body_end(vols[vol]):
         raise BpError("CORRUPT", "entry location")
@@ -589,7 +601,7 @@ def _read_entry(vols, aead, set8, k_seal, r):
         raise BpError("CORRUPT", "entry header does not match its table record")
     if not name_valid(name):
         raise BpError("CORRUPT", "unsafe entry name %r" % name)
-    if method != 0:
+    if method != 0 and not compressed_ok:
         raise BpError("UNSUPPORTED", "this oracle reads stored entries only")
     if (orig == 0) != (nb == 0):
         raise BpError("CORRUPT", "blocks and original_size disagree")
@@ -599,13 +611,13 @@ def _read_entry(vols, aead, set8, k_seal, r):
         if bpt is None:
             raise BpError("CORRUPT", "block %d failed authentication" % i)
         bo, bc = struct.unpack_from("<II", bpt, 0)
-        if bo == 0 or bc != bo or len(bpt) != 8 + bc or bo > bsize:
+        if bo == 0 or bc == 0 or bc > bo or (bc != bo and method == 0) or len(bpt) != 8 + bc or bo > bsize:
             raise BpError("CORRUPT", "block sizes")
         first_in_vol = b.off == BODY0
         last_in_vol = b.off + b.size == _body_end(vols[b.vol])
         if bo < bsize and i != nb - 1 and not (first_in_vol or last_in_vol):
             raise BpError("CORRUPT", "a short block that is neither the last, nor first or last in its volume")
-        payload += bpt[8:]
+        payload += bpt[8:] if method == 0 else bytes(bo)   # compressed blocks are not decoded here: a placeholder of the decoded size
     if len(payload) != orig:
         raise BpError("CORRUPT", "the blocks do not add up to original_size")
     tpt = M.open_frame(aead, set8, k_seal, trl.raw[:8], entry_id + struct.pack("<I", nb), trl.nonce, trl.ct, trl.tag)
@@ -614,7 +626,7 @@ def _read_entry(vols, aead, set8, k_seal, r):
     tcomp, tcount, tcrc = struct.unpack("<QII", tpt)
     if tcomp != sum(b.size for b in blocks) or tcomp != r["comp"] or tcount != nb or tcrc != r["checksum"]:
         raise BpError("CORRUPT", "entry trailer does not match the walk and the table record")
-    if crc(payload) != tcrc:
+    if method == 0 and crc(payload) != tcrc:
         raise BpError("CHECKSUM", "payload CRC-32 mismatch")
     return dict(name=name, payload=bytes(payload), entry_type=etype, platform=plat, mtime=mtime, flags=flags, block_size=bsize,
                 blocks=nb, vol=r["vol"], off=r["off"])

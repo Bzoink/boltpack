@@ -6,8 +6,8 @@
  *
  *   enc_write_tool OUT [--aead N] [--kdf N] [--norm N] [--m N] [--t N] [--lanes N] [--secret HEX] [--salt HEX]
  *                      [--set-id DEC] [--efile PATH] [--ctr0 N] [--chunk-limit N] [--block-size N]
- *                      [--creator A,B,C,D] [--volume-size N [--eov-min N]] [--append SRC]
- *                      [--entry NAME_HEX BS TYPE PLATFORM MTIME FLAGS pattern SIZE SEED | hex DATA_HEX]...
+ *                      [--creator A,B,C,D] [--volume-size N [--eov-min N]] [--append SRC] [--method N [--level N]]
+ *                      [--entry NAME_HEX BS TYPE PLATFORM MTIME FLAGS pattern|text|rand SIZE SEED | hex DATA_HEX]...
  *
  * Prints "STATUS name" (the status of the last failing call, or OK).  Test builds only.
  */
@@ -123,6 +123,7 @@ int main(int argc, char **argv)
     const char *efile = NULL;
     int rc = BP_OK, i, first_err = BP_OK, use_hook = 1, use_sink = 0;
     const char *append_src = NULL;
+    int method = 0, level = 0;
     bp_volume_sink_t sink;
     FILE *f;
 
@@ -148,6 +149,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--volume-size")) { unsigned long long v = strtoull(argv[++i], NULL, 10); cp.volume_size.lo = (bp_uint32)(v & 0xFFFFFFFFUL); cp.volume_size.hi = (bp_uint32)(v >> 32); use_sink = 1; }
         else if (!strcmp(argv[i], "--eov-min")) cp.eov_min = (bp_uint32)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--append")) append_src = argv[++i];
+        else if (!strcmp(argv[i], "--method")) method = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--level")) level = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--entry")) break;
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
@@ -212,6 +215,7 @@ int main(int argc, char **argv)
         rc = bp_enc_create(&w, &out, &cp);
     }
     if (rc != BP_OK) first_err = rc;
+    if (rc == BP_OK && method != 0) { rc = bp_enc_set_method(w, (bp_uint8)method, (bp_uint8)level); if (rc != BP_OK) first_err = rc; }
     for (; rc == BP_OK && i < argc; ) {
         unsigned char *name;
         unsigned long nl, bs, mtime, size = 0, seed = 0, dl = 0;
@@ -226,7 +230,21 @@ int main(int argc, char **argv)
         platform = (unsigned)atoi(argv[i + 4]);
         mtime = strtoul(argv[i + 5], NULL, 10);
         flags = (unsigned)atoi(argv[i + 6]);
-        if (!strcmp(argv[i + 7], "pattern")) {
+        if (!strcmp(argv[i + 7], "text") || !strcmp(argv[i + 7], "rand")) {
+            unsigned long k, x;
+            int is_text = !strcmp(argv[i + 7], "text");
+            static const char phrase[] = "BoltPack seals every block of the archive with an authenticated cipher. ";
+            size = strtoul(argv[i + 8], NULL, 10);
+            seed = strtoul(argv[i + 9], NULL, 10);
+            gen = (unsigned char *)malloc(size ? size : 1);
+            x = (seed * 2654435761UL + 1UL) & 0xFFFFFFFFUL;
+            for (k = 0; k < size; k++) {
+                if (is_text) gen[k] = (unsigned char)((k % 997UL) == 0 ? '#' : phrase[(k + seed) % (sizeof phrase - 1)]);
+                else { x ^= (x << 13) & 0xFFFFFFFFUL; x ^= x >> 17; x ^= (x << 5) & 0xFFFFFFFFUL; gen[k] = (unsigned char)(x & 255UL); }
+            }
+            data = gen;
+            i += 10;
+        } else if (!strcmp(argv[i + 7], "pattern")) {
             unsigned long k;
             size = strtoul(argv[i + 8], NULL, 10);
             seed = strtoul(argv[i + 9], NULL, 10);

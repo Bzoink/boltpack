@@ -41,7 +41,7 @@ def entry_args(spec, entries):
         if "text" in e:
             out += ["hex", e["text"].encode().hex()]
         else:
-            out += ["pattern", str(e["size"]), str(e.get("seed", 1))]
+            out += [e.get("kind", "pattern"), str(e["size"]), str(e.get("seed", 1))]
     return out
 
 

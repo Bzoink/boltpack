@@ -452,6 +452,98 @@
    ]
   },
   {
+   "name": "s2-cut-volumes",
+   "spec": {
+    "name": "s2-cut-volumes",
+    "aead": 2,
+    "kdf": 0,
+    "secret": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+    "salt": "303132333435363738393a3b3c3d3e3f",
+    "set_id": 723685415333077538,
+    "seed": "637574",
+    "ctr0": 0,
+    "volume_size": 1800,
+    "chunk_limit": 300,
+    "eov_min": 100,
+    "entries": [
+     {
+      "name": "big/a",
+      "size": 9000,
+      "bs": 4096,
+      "seed": 1
+     },
+     {
+      "name": "big/b",
+      "size": 5000,
+      "bs": 32768,
+      "seed": 2
+     },
+     {
+      "name": "big/c",
+      "size": 10,
+      "bs": 64,
+      "seed": 3
+     }
+    ]
+   },
+   "volumes": [
+    {
+     "size": 1800,
+     "sha256": "c790cf3bcde4dd7ef248cbebefc1b6a5efb018b236e768913507e38362f7b9e1"
+    },
+    {
+     "size": 1800,
+     "sha256": "e40ba33a00c259b2da577e1aad92462c6e7ae57d7285f41c677b07d12c402c60"
+    },
+    {
+     "size": 1800,
+     "sha256": "150ee6cab13fdf6171cb0860807a85d449a5a9f9bcbdf079ea5fa628faf815bc"
+    },
+    {
+     "size": 1800,
+     "sha256": "e86bf4a645c58f5c5d1a238bd5ad315de602b13577dff8b00a8fb26a4e9fde84"
+    },
+    {
+     "size": 1800,
+     "sha256": "edf43e4d95d5b8dfe0631bde255b12733bf549d4a5dcffff3a38d1dc0b6b1ce3"
+    },
+    {
+     "size": 1800,
+     "sha256": "e09f269803756e7319bec1f9ed07051205fc0021c9ae7491f61ada38fdb2ae3a"
+    },
+    {
+     "size": 1800,
+     "sha256": "045f6fd38ffe2251dc4a32a6ccfe6bd0cb8b89605fe5740cda975647bb3ee27b"
+    },
+    {
+     "size": 1800,
+     "sha256": "cd4063e0ca695ff961974f9844a0b818e62550cc32602805f438c913b806b440"
+    },
+    {
+     "size": 1634,
+     "sha256": "187b6049dbcec23267b1e4bcb9da83e150476252e903a5a5ae0a54c418cb27fa"
+    },
+    {
+     "size": 482,
+     "sha256": "5b3ced7ac518c5b3277bde563fd7dce883032b87f97c0325f3fb621aa60a8c4d"
+    }
+   ],
+   "revision": 0,
+   "frames": 19,
+   "files": [
+    "s2-cut-volumes.vol0.bp8",
+    "s2-cut-volumes.vol1.bp8",
+    "s2-cut-volumes.vol2.bp8",
+    "s2-cut-volumes.vol3.bp8",
+    "s2-cut-volumes.vol4.bp8",
+    "s2-cut-volumes.vol5.bp8",
+    "s2-cut-volumes.vol6.bp8",
+    "s2-cut-volumes.vol7.bp8",
+    "s2-cut-volumes.vol8.bp8",
+    "s2-cut-volumes.vol9.bp8"
+   ]
+  },
+  {
    "name": "s1-e1-password",
    "spec": {
     "name": "s1-e1-password",

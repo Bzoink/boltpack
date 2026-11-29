@@ -38,7 +38,7 @@ for f in bp_cutil.c bp_crypto.c bp_entropy.c bp_ascon_c89.c; do
     done
 done
 echo "== the format 8 reader compiles as strict C89 (stored-only build and with the codecs' headers absent)"
-for extra in "" "-DBP_CRYPTO_TESTING" "-DBP_CRYPTO_S1"; do
+for extra in "" "-DBP_CRYPTO_TESTING" "-DBP_CRYPTO_S1" "-DBP_ENC_CODECS -DBP_CRYPTO_S1"; do
     if timeout 120 $CC -std=c89 -pedantic -Wall -Wextra -Werror -Wno-unused-function $extra -I"$ROOT/src/core" -I"$C" \
           -c "$ROOT/src/core/archiver_enc.c" -o "$OUT/c89_enc.o" 2>"$OUT/c89.log"; then ok "archiver_enc.c $extra"
     else bad "archiver_enc.c $extra"; cat "$OUT/c89.log"; fi
@@ -168,6 +168,20 @@ if [ "$oracle_ok" = 1 ]; then
     r=$(tail -2 "$OUT/bp8_bytes.log" | tr '\n' ' ')
     case "$r" in *" 0 failed"*passed*) [ "$rc" = 0 ] && ok "$r" || bad "bp8 byte oracle: summary says ok but status $rc";; *) bad "bp8 byte oracle (status $rc): $r"; tail -8 "$OUT/bp8_bytes.log";; esac
 else echo "  SKIPPED (python 'cryptography' or openssl ARGON2ID missing)"; skips=1; fi
+
+echo "== compressed entries: the C writer and reader built with the codecs (BoltLite, BoltLZ), round trip"
+CODECSRC="$ROOT/src/core/archiver.c $ROOT/src/core/compress.c $ROOT/src/core/boltlite.c $ROOT/src/core/fluff.c $ROOT/src/core/bp_codepage.c $ROOT/src/core/boltlz.c"
+if [ "$oracle_ok" = 1 ]; then
+    for v in native san; do
+        if [ "$v" = native ]; then vflags="-O2 -DBP_CRYPTO_S1"; else vflags="$SANFLAGS"; fi
+        if timeout 600 $CC -std=c99 -w $vflags -DBP_CRYPTO_TESTING -DBP_ENC_CODECS -I"$ROOT/src/core" -I"$C" -I"$C/vendor/ascon-c/ref" "$ROOT/test/unit/enc_write_tool.c" "$ROOT/src/core/archiver_enc.c" $CODECSRC $BASE $S1SRC -o "$OUT/encw_codecs_$v" 2>"$OUT/b.log" &&
+           timeout 600 $CC -std=c99 -w $vflags -DBP_CRYPTO_TESTING -DBP_ENC_CODECS -I"$ROOT/src/core" -I"$C" -I"$C/vendor/ascon-c/ref" "$ROOT/test/unit/enc_tool.c" "$ROOT/src/core/archiver_enc.c" $CODECSRC $BASE $S1SRC -o "$OUT/enc_codecs_$v" 2>>"$OUT/b.log"; then
+            timeout 900 python3 -I "$ROOT/test/check_enc_roundtrip.py" "$OUT/encw_codecs_$v" "$OUT/enc_codecs_$v" >"$OUT/roundtrip_$v.log" 2>&1; rc=$?
+            r=$(tail -2 "$OUT/roundtrip_$v.log" | tr '\n' ' ')
+            case "$r" in *" 0 failed"*passed*) [ "$rc" = 0 ] && ok "$v: $r" || bad "round trip ($v): summary says ok but status $rc";; *) bad "round trip ($v) (status $rc): $r"; tail -6 "$OUT/roundtrip_$v.log";; esac
+        else bad "build of the codec-enabled tools ($v)"; head -20 "$OUT/b.log"; fi
+    done
+else echo "  SKIPPED (prerequisites missing)"; skips=1; fi
 
 echo "== password rules (draft 5.1a): reference, pinned NFC table and vectors"
 if python3 -I test/check_password.py > "$OUT/password.log" 2>&1; then ok "$(tail -1 "$OUT/password.log") ($(grep -E '^vectors' "$OUT/password.log"))"; else cat "$OUT/password.log"; bad "password rules check"; fi
