@@ -247,7 +247,7 @@ int bp_budget_ok(int aead, const bp_budget_use *present, bp_uint32 add_frames, b
      * table chunks (draft 6).  The history is assumed to be linear (one copy, draft 9.1). */
     dead = bp_u64_from_u32(0);
     for (i = 0; i < present->revision && i < BP_MAX_REVISION; i++)
-        dead = bp_u64_add(dead, bp_u64_from_u32(present->table_chunks + 1));
+        dead = bp_u64_add(dead, bp_u64_add(bp_u64_from_u32(present->table_chunks), bp_u64_from_u32(1)));   /* the +1 in 64 bits */
     frames = bp_u64_add(bp_u64_add(bp_u64_from_u32(present->frames), dead), bp_u64_from_u32(add_frames));
     limit.hi = 0; limit.lo = 0;
     if (aead == BP_SUITE_S2) limit.lo = 16777216UL;      /* 2^24 */

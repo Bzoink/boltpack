@@ -55,7 +55,7 @@ static void phex(const bp_uint8 *b, bp_uint32 n)
     for (i = 0; i < n; i++) printf("%02x", b[i]);
 }
 
-static char *tok(char **p)
+static char *tok_opt(char **p)
 {
     char *s = *p, *e;
     while (*s == ' ' || *s == '\t') s++;
@@ -67,6 +67,13 @@ static char *tok(char **p)
     return s;
 }
 
+/* A required field: a line that is too short yields an empty string (parsed as 0 or empty data), never NULL. */
+static char *tok(char **p)
+{
+    char *t = tok_opt(p);
+    return t != NULL ? t : (char *)"";
+}
+
 #define MAXB (1u << 20)
 static bp_uint8 b1[MAXB], b2[MAXB], b3[MAXB], b4[MAXB];
 
@@ -75,7 +82,7 @@ int main(void)
     static char line[(1u << 21) + 64];
     bp_test_E_hook = E_hook;
     while (fgets(line, sizeof line, stdin)) {
-        char *p = line, *cmd = tok(&p);
+        char *p = line, *cmd = tok_opt(&p);
         if (cmd == NULL) continue;
         if (!strcmp(cmd, "HU") || !strcmp(cmd, "HK")) {
             int aead = atoi(tok(&p));
@@ -108,7 +115,7 @@ int main(void)
                 bp_keys k; bp_uint8 ver[16]; bp_uint32 sl; char *t;
                 unhex(tok(&p), set8, 8);
                 sl = unhex(tok(&p), b1, MAXB);
-                if ((t = tok(&p)) != NULL) {
+                if ((t = tok_opt(&p)) != NULL) {
                     lim.max_m_cost_kib = (bp_uint32)strtoul(t, NULL, 10);
                     lim.max_t_cost = (bp_uint32)atoi(tok(&p)); lim.max_lanes = (bp_uint32)atoi(tok(&p));
                     has_lim = 1;
@@ -192,7 +199,7 @@ int main(void)
             bp_entropy_import(b1, il);
             {
                 int err = 0;
-                while ((t = tok(&p)) != NULL) {
+                while ((t = tok_opt(&p)) != NULL) {
                     bp_uint32 n = (bp_uint32)atoi(t);
                     if (bp_random_bytes(b2 + tot, n) != 0) { err = 1; break; }
                     tot += n;

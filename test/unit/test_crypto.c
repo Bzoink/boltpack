@@ -446,6 +446,9 @@ static void test_limits_budget_hash(void)
     CHECK(bp_budget_ok(1, &u, 1, 0) == 1 && bp_budget_ok(1, &u, 2, 0) == 0);
     u.frames = 16777216UL - 100; u.revision = 3; u.table_chunks = 30;   /* 3 * (30 + 1) dead frames */
     CHECK(bp_budget_ok(2, &u, 7, 0) == 1 && bp_budget_ok(2, &u, 8, 0) == 0);
+    memset(&u, 0, sizeof u);                                              /* table_chunks + 1 must not wrap at 2^32 - 1 */
+    u.revision = 1; u.table_chunks = 0xFFFFFFFFUL;
+    CHECK(bp_budget_ok(2, &u, 0, 0) == 0 && bp_budget_ok(1, &u, 1, 0) == 0);
     memset(&u, 0, sizeof u);                                              /* the dead frames also count as bytes */
     u.bytes.hi = 255; u.bytes.lo = 0xFFFFFFFFUL - 16428UL * 3UL * 2UL; u.revision = 3; u.table_chunks = 1;
     CHECK(bp_budget_ok(2, &u, 0, 0) == 1 && bp_budget_ok(2, &u, 0, 17) == 0);
