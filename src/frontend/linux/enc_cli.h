@@ -516,6 +516,12 @@ static int enc_stream_version(bp_io_t *io)
     return (int)bp_read_le16(h + 4);
 }
 
+/* Is the archive in this stream an encrypted one (format 8)? */
+static int archive_is_encrypted(bp_io_t *io)
+{
+    return enc_stream_version(io) == 8;
+}
+
 /* Look at the staged copy of the archive that add is about to extend.  An encrypted one (format 8) gets its secret (the
  * same routes and exit statuses as reading), is verified in full and opened for appending: *encrypted becomes 1 and the
  * archive context only stands in for the writer.  A plain one is left to the format 7 code, but with a password or key

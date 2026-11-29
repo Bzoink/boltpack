@@ -4157,6 +4157,12 @@ static int cmd_delete(int argc, char **argv)
                 archive_name);
         goto delete_cleanup;
     }
+#ifdef BOLTPACK_ENCRYPTION
+    if (rc == BP_ERR_VERSION && archive_is_encrypted(&src_io)) {
+        fprintf(stderr, "boltpack: entries cannot be deleted from an encrypted archive; create a new archive with the files you want to keep\n");
+        goto delete_cleanup;
+    }
+#endif
     if (rc != BP_OK) {
         fprintf(stderr, "boltpack: delete failed: %s\n", bp_strerror(rc));
         goto delete_cleanup;

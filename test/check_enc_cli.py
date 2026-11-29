@@ -427,7 +427,7 @@ def main():
         check("add to a volume set is refused", rc == 1 and "multi-volume" in err, "%d %s" % (rc, err[:140]))
         dsnap = open(os.path.join(d, "ad_key.bolt"), "rb").read()
         rc, out, err = run(["delete", "--key-file", raw_key, os.path.join(d, "ad_key.bolt"), "tree/a.txt"], cwd=d)
-        check("delete from an encrypted archive is refused for now and changes nothing", rc != 0 and open(os.path.join(d, "ad_key.bolt"), "rb").read() == dsnap, "%d %s" % (rc, err[:140]))
+        check("delete from an encrypted archive is refused with a clear message and changes nothing", rc != 0 and "encrypted archive" in err and open(os.path.join(d, "ad_key.bolt"), "rb").read() == dsnap, "%d %s" % (rc, err[:140]))
 
         # ---- a default build is unchanged
         if bp_plain:
