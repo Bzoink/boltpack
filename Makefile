@@ -486,6 +486,19 @@ WIN_RC     = $(WIN_SRCDIR)/boltpack.rc
 # so it is a near-empty translation unit when the flag is absent.
 WIN_NET_CPPFLAGS = -DBOLTPACK_NET
 WIN_NET_LIBS     = -lws2_32 -liphlpapi
+# Encrypted archives (ENABLE_ENCRYPTION=1, experimental): the crypto layer, the format 8 code and the CNG random source.
+# Suite S1 (Monocypher) is C99 and these files are compiled with the compiler's default C dialect.
+WIN_ENC_CPPFLAGS =
+WIN_ENC_SRCS     =
+WIN_ENC_LIBS     =
+ifeq ($(ENABLE_ENCRYPTION),1)
+WIN_ENC_CPPFLAGS = -DBOLTPACK_ENCRYPTION -DBP_CRYPTO_S1 -DBP_ENC_CODECS -I$(CRYPTODIR)
+WIN_ENC_SRCS     = $(COREDIR)/archive_any.c $(COREDIR)/archiver_enc.c \
+                   $(CRYPTODIR)/bp_cutil.c $(CRYPTODIR)/bp_crypto.c $(CRYPTODIR)/bp_entropy.c \
+                   $(CRYPTODIR)/bp_entropy_os_win.c $(CRYPTODIR)/bp_ascon_c89.c $(CRYPTODIR)/bp_password.c \
+                   $(CRYPTODIR)/bp_s1.c $(CRYPTODIR)/vendor/monocypher/monocypher.c
+WIN_ENC_LIBS     = -lbcrypt
+endif
 WIN_FAST_FLUFF_CPPFLAGS = -DBOLTPACK_FAST_FLUFF
 # GCC appends its implicit OpenMP runtime after the source list; the final
 # linker state on each executable target must therefore also be static.
@@ -700,11 +713,11 @@ win32-exe:
 	    -o $(WIN32_BUILDDIR)/boltpack-res.o
 	i686-w64-mingw32-gcc $(WIN_FAST_FLUFF_CFLAGS) -m32 \
 	    -c $(COREDIR)/fluff_fast.c -o $(WIN32_BUILDDIR)/fluff_fast.o
-	i686-w64-mingw32-gcc $(WIN_FLAGS) $(WIN_FAST_FLUFF_CPPFLAGS) $(WIN_NET_CPPFLAGS) \
+	i686-w64-mingw32-gcc $(WIN_FLAGS) $(WIN_FAST_FLUFF_CPPFLAGS) $(WIN_NET_CPPFLAGS) $(WIN_ENC_CPPFLAGS) \
 	    $(WIN_FAST_FLUFF_LDFLAGS) -m32 \
-	    $(WIN_SRCS) $(WIN32_BUILDDIR)/fluff_fast.o \
+	    $(WIN_SRCS) $(WIN_ENC_SRCS) $(WIN32_BUILDDIR)/fluff_fast.o \
 	    $(WIN32_BUILDDIR)/boltpack-res.o \
-	    $(WIN_NET_LIBS) \
+	    $(WIN_NET_LIBS) $(WIN_ENC_LIBS) \
 	    -lshell32 \
 	    -Wl,-Bstatic \
 	    -o $(WIN32_BUILDDIR)/boltpack.exe
@@ -716,15 +729,25 @@ win64-exe:
 	    -o $(WIN64_BUILDDIR)/boltpack-res.o
 	x86_64-w64-mingw32-gcc $(WIN_FAST_FLUFF_CFLAGS) \
 	    -c $(COREDIR)/fluff_fast.c -o $(WIN64_BUILDDIR)/fluff_fast.o
-	x86_64-w64-mingw32-gcc $(WIN_FLAGS) $(WIN_FAST_FLUFF_CPPFLAGS) $(WIN_NET_CPPFLAGS) \
+	x86_64-w64-mingw32-gcc $(WIN_FLAGS) $(WIN_FAST_FLUFF_CPPFLAGS) $(WIN_NET_CPPFLAGS) $(WIN_ENC_CPPFLAGS) \
 	    $(WIN_FAST_FLUFF_LDFLAGS) \
-	    $(WIN_SRCS) $(WIN64_BUILDDIR)/fluff_fast.o \
+	    $(WIN_SRCS) $(WIN_ENC_SRCS) $(WIN64_BUILDDIR)/fluff_fast.o \
 	    $(WIN64_BUILDDIR)/boltpack-res.o \
-	    $(WIN_NET_LIBS) \
+	    $(WIN_NET_LIBS) $(WIN_ENC_LIBS) \
 	    -lshell32 \
 	    -Wl,-Bstatic \
 	    -o $(WIN64_BUILDDIR)/boltpack.exe
 	@echo "  OK    $(WIN64_BUILDDIR)/boltpack.exe"
+
+# The encrypting Windows CLI under Wine (experimental; never run on real Windows): the CLI checks run through a wrapper script.
+.PHONY: win64-enc-test win32-enc-test
+win64-enc-test: enc-cli-test
+	$(MAKE) ENABLE_ENCRYPTION=1 win64-exe
+	sh test/run_win_enc_test.sh 64 "$(WINE)"
+
+win32-enc-test: enc-cli-test
+	$(MAKE) ENABLE_ENCRYPTION=1 win32-exe
+	sh test/run_win_enc_test.sh 32 "$(WINE32)"
 
 .PHONY: win64-target-profile-test
 win64-target-profile-test: win64-exe modern

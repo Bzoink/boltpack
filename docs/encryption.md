@@ -1,10 +1,11 @@
 # Encrypted archives (archive format 8)
 
 > **Status: experimental and opt-in.** Encryption is built only with `make ENABLE_ENCRYPTION=1` and only the
-> **Linux command-line program** and the POSIX command lines that wrap it (FreeBSD, NetBSD, OpenBSD, Solaris, illumos,
-> Hurd, AIX, z/OS, QNX; see A.2: these are tested on a Linux host only, never run on those systems) read and write
-> encrypted archives. Every other BoltPack program (the GUIs, the Windows, macOS, DOS and retro command lines, the
-> mini builds, `boltpack-recover`) reads only format 7 and refuses a format 8 archive with `BP_ERR_VERSION`
+> **Linux command-line program**, the POSIX command lines that wrap it (FreeBSD, NetBSD, OpenBSD, Solaris, illumos,
+> Hurd, AIX, z/OS, QNX) and the **Windows command line** (32 and 64 bit) read and write encrypted archives. None of the
+> others has been run on its own system: the POSIX ones are tested on a Linux host, the Windows ones under Wine (see
+> A.2). Every other BoltPack program (the GUIs, the macOS, DOS and retro command lines, the mini builds, the Total
+> Commander plugin, `boltpack-recover`) reads only format 7 and refuses a format 8 archive with `BP_ERR_VERSION`
 > ("unsupported archive version").
 >
 > **No qualified cryptographer has reviewed this design.** It uses established primitives (XChaCha20-Poly1305,
@@ -35,6 +36,7 @@ implementation can be made from it; its section numbers (1 to 10) are the ones c
 ```sh
 make ENABLE_ENCRYPTION=1                 # the Linux CLI, build/linux/boltpack
 make FRONTEND=freebsd ENABLE_ENCRYPTION=1   # a POSIX wrapper of it: freebsd netbsd openbsd solaris illumos hurd aix zos qnx
+make ENABLE_ENCRYPTION=1 win64-exe       # the Windows command line (MinGW-w64): build/win64/boltpack.exe; win32-exe for 32 bit
 make crypto-test                         # the crypto layer, the format 8 reader and writer, the CLI (needs Python 3)
 ```
 
@@ -43,7 +45,21 @@ C89. The POSIX command lines that are thin wrappers around the Linux program tak
 are tested **on a Linux host only**: each wrapper is built there (with its own operating-system macros) and the CLI checks of A.8 run
 against it, and the non-Linux random source (`/dev/urandom`) has a small host test. None of them has been built or run on its own
 operating system, and they use `/dev/urandom` instead of `getrandom`/`getentropy`. The wrappers for old compilers (HP-UX, IRIX, NeXTSTEP,
-SCO, Tru64, which cannot build suite S1) and Haiku (its own `main.c`) do not take the switch yet. The vendored code and its licences are listed in A.9. The independent Python checks need the `cryptography` package
+SCO, Tru64, which cannot build suite S1) and Haiku (its own `main.c`) do not take the switch yet.
+
+**Windows.** The Windows command line is built with MinGW-w64 and needs Windows Vista or later (the random source is the system
+random number generator through CNG, `BCryptGenRandom`). `make win64-enc-test` and `make win32-enc-test` run the CLI checks of A.8
+against the executable under **Wine**, through a wrapper script, and also exchange archives with the Linux program in both
+directions (a key file, a password with non-ASCII letters and a Fluff archive, created by each and read by the other). They have
+**never been run on real Windows**, and what they skip is not tested at all: the password prompt on a real console
+(`ReadConsoleW` with echo off, the console mode restored on Ctrl+C: under Wine the input is a pipe, not a console), `--password-fd`
+and `--key-fd` with a descriptor other than standard input (`--key-fd 0` with a redirected file is tested), and the file
+permissions of `keygen`. Details that differ from Linux: a password typed at the console is read as UTF-16 and converted to UTF-8,
+so it is the same password whatever the console's code page; key and password files are read in binary mode and their paths may
+contain any letters; `--password-env` reads the UTF-16 environment; `keygen` does not set a file mode (there is none), so the key
+file has the permissions its folder gives it, which on Windows is often every user of the machine: put it in a folder only you can
+read. The Windows program does not archive Unix symlinks, and it stores its own metadata entries beside each file, as for plain
+archives. The vendored code and its licences are listed in A.9. The independent Python checks need the `cryptography` package
 (ChaCha20-Poly1305) and OpenSSL 3.2 or later (`openssl kdf ARGON2ID`); without them `make crypto-test` says what it skipped.
 
 ## A.3 Quick start
@@ -76,7 +92,7 @@ boltpack extract --key-fd 3 backup.bolt 3< backup.key
 
 | Option | Meaning |
 | --- | --- |
-| `keygen FILE` | Make a new random 256-bit key: 64 hex digits and a line feed, mode 0600. It refuses to replace an existing file unless `--force` is given |
+| `keygen FILE` | Make a new random 256-bit key: 64 hex digits and a line feed, mode 0600 (on Windows there is no mode: the file has its folder's permissions). It refuses to replace an existing file unless `--force` is given |
 | `--password-file FILE` | Read the password from FILE; one trailing line ending (CR LF or LF) is removed, nothing else |
 | `--password-fd N` / `--password-env NAME` | Read the password from descriptor N or from an environment variable (an environment can be read by other processes of the same user; prefer a file or descriptor) |
 | `--key-file FILE` / `--key-fd N` | Use the key in FILE or on descriptor N: 32 raw bytes, or 64 hex digits followed by optional spaces and a line ending |
@@ -155,7 +171,7 @@ whole volumes (availability), and can do the following, which **no offline file 
    at the default profile and 0.68 s at `strong`, measured once on the development machine). Profile E2 has **no** key
    stretching, because a key file is random; do not use a typed word as a key.
 3. **Randomness.** Every salt, set ID and nonce comes from the operating system's random source (`getrandom`
-   on Linux), mixed into a pool. The program refuses to write when the source fails. Where a build has no good random
+   on Linux, `BCryptGenRandom` on Windows), mixed into a pool. The program refuses to write when the source fails. Where a build has no good random
    source, imported random bytes can stand in; an archive made with a repeating source seals equal content to equal
    bytes, which tells an attacker that two copies at the same position are equal and lets them test guesses about
    a chosen content. The Linux CLI uses the system source and does not have this limit; the POSIX wrappers use `/dev/urandom`, which is the system source on those systems too but has not been run there.
@@ -179,8 +195,8 @@ whole volumes (availability), and can do the following, which **no offline file 
 9. **Hostile key headers.** A key header is untrusted input before the password is checked. The program refuses an
    Argon2id cost above 256 MiB, 8 passes or 4 lanes before any allocation; a header just under these limits still
    costs one key derivation (about 0.7 s and 256 MiB) before the program can tell the password is wrong.
-10. **Other programs.** Only the Linux CLI and its POSIX wrappers (A.2) of an `ENABLE_ENCRYPTION=1` build read format 8. A format 8 archive is
-    opened by nothing else yet (not the GUIs, Windows, macOS, DOS, the retro systems, Haiku or `boltpack-recover`). The archive code (reader, writer, CLI) has not been run on big-endian systems or on the 16-bit
+10. **Other programs.** Only the Linux CLI, its POSIX wrappers and the Windows CLI (A.2) of an `ENABLE_ENCRYPTION=1` build read format 8. A format 8 archive is
+    opened by nothing else yet (not the GUIs, the macOS, DOS and retro command lines, Haiku, the Total Commander plugin or `boltpack-recover`). The archive code (reader, writer, CLI) has not been run on big-endian systems or on the 16-bit
     builds. Only the S2 crypto layer has: on an emulated 8086 under DOSBox-X (both limb widths) and on an emulated 68000
     and 68030 (big-endian) under Hatari, where the golden key derivations, sealed frames, commitments and entropy pool,
     all computed with Ascon-Prf, pass. The 1,025 Ascon-Prf vectors themselves were run on 32-bit hosts, including builds
@@ -199,8 +215,10 @@ From a clean tree, `make crypto-test` runs, among others:
   Part B names. The C reader gives the same statuses and entries.
 - The C reader, writer, appender, dispatcher, password rules and the CLI, natively, under AddressSanitizer and UBSan,
   with `-m32`, with the S2-only build, with 16-bit-word variants of Ascon, in strict C89 and with an Open Watcom compile.
-  `check_enc_cli.py` runs 158 checks on the real program (all secret routes, a typed password on a pseudo-terminal, wrong and
-  missing secrets, damaged archives, `add`, volume sets).
+  `check_enc_cli.py` runs 161 checks on the real program (all secret routes, a typed password on a pseudo-terminal, wrong and
+  missing secrets, damaged archives, `add`, volume sets). The same checks (163, minus the six that need a Unix terminal,
+  descriptors or file modes, which the run lists) pass against the 32-bit and 64-bit Windows executables under Wine, with
+  archives created by each program read by the other.
 
 These checks show that the code agrees with this document and with an independent implementation of it. They do not show
 that the design is secure.

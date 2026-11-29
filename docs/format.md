@@ -21,7 +21,7 @@ Every archive is a set of one or more volume files:
 - Volume names: `backup.000`, `backup.001`, ..., last `backup.bolt`. A
   single-volume archive is just `backup.bolt`.
 
-**Archive format 8** is the optional *encrypted* variant of format 7, written and read only by the Linux CLI (and the POSIX command lines that wrap it) built
+**Archive format 8** is the optional *encrypted* variant of format 7, written and read only by the Linux CLI (and the POSIX command lines that wrap it, and the Windows CLI) built
 with `make ENABLE_ENCRYPTION=1`, and **experimental**: its volumes carry a key header and sealed frames instead of
 plain entry headers, blocks and table, and the end record carries an authentication tag and a revision. Programs that
 do not implement it reject it with an unsupported-version error. It is defined in [encryption.md](encryption.md),

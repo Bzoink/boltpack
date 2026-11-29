@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Experimental encrypted archives (archive format 8), Linux CLI and its POSIX wrappers, opt-in.** Built with `make ENABLE_ENCRYPTION=1` (also `make FRONTEND=freebsd|netbsd|openbsd|solaris|illumos|hurd|aix|zos|qnx ENABLE_ENCRYPTION=1`, which have only been built and tested on a Linux host, never on those systems, and read random bytes from `/dev/urandom`);
+- **Experimental encrypted archives (archive format 8), Linux CLI, its POSIX wrappers and the Windows CLI, opt-in.** Built with `make ENABLE_ENCRYPTION=1` (also `make FRONTEND=freebsd|netbsd|openbsd|solaris|illumos|hurd|aix|zos|qnx ENABLE_ENCRYPTION=1`, which have only been built and tested on a Linux host, never on those systems, and read random bytes from `/dev/urandom`; and `make ENABLE_ENCRYPTION=1 win32-exe win64-exe` for the Windows CLI (Vista or later, random bytes from CNG), whose checks ran under Wine in both bitnesses, with archives exchanged with the Linux CLI in both directions, but never on real Windows, and whose password prompt on a real console is untested);
   the default build, and every archive it writes, is unchanged (encrypted archives are a separate version, 8, which
   every other BoltPack program rejects with an unsupported-version error). `boltpack create --encrypt` seals names,
   types, times, sizes, data and the table of entries: with a password it uses Argon2id (64 MiB, 3 passes by default;
@@ -17,14 +17,14 @@
   test vectors and against their reference code; the hedged nonce over a 32 KiB block takes 1,029 permutations. Errors
   -18 to -22 were added to `bp_types.h`. An independent Python implementation of the
   format, written from [docs/encryption.md](docs/encryption.md) alone, and the C code agree byte for byte on
-  twelve golden archives and on 80 tamper cases; the CLI has 158 checks, run natively and under AddressSanitizer and
+  twelve golden archives and on 80 tamper cases; the CLI has 161 checks, run natively and under AddressSanitizer and
   UBSan; the cryptographic layer passes the NIST/LWC, RFC 7693, RFC 9106 and XChaCha20-Poly1305 known-answer vectors, and
   its S2 half (not the archive code) also ran on an emulated 8086 (DOSBox-X) and on emulated 68000 and 68030 machines (Hatari). **Limits, stated plainly:** no cryptographer has reviewed the design
   (the way Ascon-Prf is used has not been checked by one), so the feature is
   experimental and the format may still change incompatibly; the number of entries, name lengths and compressed sizes
   stay visible; the Ascon suite gives 128-bit security even with a 256-bit key file; a whole set cannot be detected rolling back to an older valid version of itself; a set copied and
   then appended to in two places must be archived again; passwords outside a pinned Latin/Greek/Cyrillic subset of
-  Unicode normalisation may not open an archive on another system. Nothing else reads format 8 yet (GUIs, Windows,
+  Unicode normalisation may not open an archive on another system. Nothing else reads format 8 yet (GUIs,
   macOS, retro and mini builds, `boltpack-recover`). Vendored code: Monocypher 4.0.3 (BSD-2-Clause or CC0-1.0) and
   the ascon-c reference (CC0-1.0).
 - BoltLZ on the 68000 and 68008 uses a shift-and-add hash in the encoder.

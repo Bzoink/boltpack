@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """The Linux CLI with encryption (make ENABLE_ENCRYPTION=1): reading encrypted archives.
 
-usage: python3 -I test/check_enc_cli.py PATH_TO_boltpack_with_encryption [PATH_TO_default_boltpack]
+usage: python3 -I test/check_enc_cli.py [--windows [--linux-enc PATH]] PATH_TO_boltpack_with_encryption [PATH_TO_default_boltpack]
+
+--windows: the program under test is a Windows executable run through a wrapper script (Wine).  It skips what is Unix only (the
+pseudo-terminal prompt, descriptors, file modes), says what it skipped, and with --linux-enc also exchanges archives with the
+Linux CLI in both directions.
 
 Archives are written by the Python oracle (test/bp8_bytes.py), so this checks the CLI against the format, not
 against itself.  Covered: key files (raw, hex, with line endings) and descriptors; passwords from a file (with and
@@ -27,9 +31,28 @@ import bp8_bytes as B
 import bp8_password as P
 import check_bp8_bytes as C
 
+WINDOWS = "--windows" in sys.argv       # the program is a Windows executable run through a wrapper (Wine): skip what is Unix only
+LINUX_ENC = None                        # with --windows: the Linux encrypting CLI, for archives exchanged in both directions
+if "--linux-enc" in sys.argv:
+    k = sys.argv.index("--linux-enc")
+    LINUX_ENC = os.path.abspath(sys.argv[k + 1])
+    del sys.argv[k:k + 2]
+sys.argv = [a for a in sys.argv if a != "--windows"]
 bp = os.path.abspath(sys.argv[1])
 bp_plain = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else None
 total = fails = 0
+skipped = []
+
+
+def skip(what):
+    skipped.append(what)
+
+
+def xok(rc):
+    """An extraction's exit status: the Windows program reports 1 ("partial success") when it could not restore some
+    attributes of what it extracted (a plain archive does the same under Wine), the Linux one when it meets Windows
+    attribute entries; what matters then is that the files are identical, which the checks compare."""
+    return rc == 0 or (WINDOWS and rc == 1)
 PW = "correct horse battery staple"
 
 
@@ -121,13 +144,18 @@ def main():
             for nm, arc in (("S2", s2), ("S1", s1)):
                 rc, out, err = run(["list", "--key-file", kf, arc])
                 check("key file (%s), %s: list" % (label, nm), rc == 0 and "hello.txt" in out and "dir/big.bin" in out, "%d %s %s" % (rc, out[:80], err[:80]))
-        rc, out, err = run(["list", "--key-fd", "3", s2], pass_fds=())
-        r, w = os.pipe()
-        os.write(w, C.KEY.hex().encode() + b"\n")
-        os.close(w)
-        rc, out, err = run(["list", "--key-fd", str(r), s2], pass_fds=(r,))
-        os.close(r)
-        check("key from a descriptor", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:80]))
+        if WINDOWS:
+            skip('key from a descriptor')
+        else:
+            rc, out, err = run(["list", "--key-fd", "3", s2], pass_fds=())
+            r, w = os.pipe()
+            os.write(w, C.KEY.hex().encode() + b"\n")
+            os.close(w)
+            rc, out, err = run(["list", "--key-fd", str(r), s2], pass_fds=(r,))
+            os.close(r)
+            check("key from a descriptor", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:80]))
+        rc, out, err = run(["list", "--key-fd", "0", s2], stdin=C.KEY.hex().encode() + b"\n")
+        check("key from standard input (--key-fd 0)", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:80]))
         rc, out, err = run(["list", "--key-file", bad_key, s2])
         check("a malformed key file is refused", rc == 1 and "32 bytes or 64" in err, "%d %s" % (rc, err[:80]))
         rc, out, err = run(["list", "--key-file", os.path.join(d, "missing"), s2])
@@ -143,7 +171,7 @@ def main():
         for root, _, files in os.walk(outdir):
             for f in files:
                 got[os.path.relpath(os.path.join(root, f), outdir).encode()] = open(os.path.join(root, f), "rb").read()
-        check("extract writes the decrypted files", rc == 0 and got == want, "%d %s %s" % (rc, sorted(got), err[:80]))
+        check("extract writes the decrypted files", xok(rc) and got == want, "%d %s %s" % (rc, sorted(got), err[:80]))
         rc, out, err = run(["test", "--key-file", raw_key, s1])
         check("test an encrypted archive", rc == 0 and "OK" in out, "%d %s %s" % (rc, out[-80:], err[:80]))
         rc, out, err = run(["info", "--key-file", raw_key, s2])
@@ -156,14 +184,19 @@ def main():
         for nm, f in (("LF", pwf), ("CR LF", pwc), ("no line ending", pwn)):
             rc, out, err = run(["list", "--password-file", f, e1])
             check("password file (%s)" % nm, rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:100]))
-        r, w = os.pipe()
-        os.write(w, PW.encode() + b"\n")
-        os.close(w)
-        rc, out, err = run(["list", "--password-fd", str(r), e1], pass_fds=(r,))
-        os.close(r)
-        check("password from a descriptor", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:100]))
+        if WINDOWS:
+            skip('password from a descriptor')
+        else:
+            r, w = os.pipe()
+            os.write(w, PW.encode() + b"\n")
+            os.close(w)
+            rc, out, err = run(["list", "--password-fd", str(r), e1], pass_fds=(r,))
+            os.close(r)
+            check("password from a descriptor", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:100]))
         rc, out, err = run(["list", "--password-env", "BOLTPACK_PW", e1], env={"BOLTPACK_PW": PW})
         check("password from the environment", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["list", "--password-fd", "0", e1], stdin=PW.encode() + b"\n")
+        check("password from standard input (--password-fd 0)", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:100]))
         rc, out, err = run(["list", "--password-env", "BOLTPACK_PW", e1])
         check("an unset environment variable is refused", rc == 1 and "not set" in err, "%d %s" % (rc, err[:100]))
         badpw = put("pw.bad", b"not the password\n")
@@ -197,16 +230,19 @@ def main():
             check("%s is not an option" % opt, rc == 1 and "unknown option" in err, "%d %s" % (rc, err[:100]))
 
         # ---- the terminal prompt
-        rc, out = prompted(["list", e1], [PW])
-        check("prompt: the right password", rc == 0 and "hello.txt" in out, "%d %s" % (rc, out[-200:]))
-        rc, out = prompted(["list", e1], ["wrong one", PW])
-        check("prompt: a wrong password, then the right one", rc == 0 and "hello.txt" in out, "%d %s" % (rc, out[-200:]))
-        rc, out = prompted(["list", e1], ["a", "b", "c"])
-        check("prompt: three wrong passwords end with exit 3", rc == 3, "%d %s" % (rc, out[-200:]))
-        rc, out = prompted(["list", e1], [None])
-        check("prompt: end of input ends with exit 3", rc == 3, "%d %s" % (rc, out[-200:]))
-        rc, out = prompted(["list", e1], [PW])
-        check("prompt: the password is not echoed to the terminal", rc == 0 and PW not in out and "Password:" in out, out[-200:])
+        if WINDOWS:
+            skip('terminal prompt')
+        else:
+            rc, out = prompted(["list", e1], [PW])
+            check("prompt: the right password", rc == 0 and "hello.txt" in out, "%d %s" % (rc, out[-200:]))
+            rc, out = prompted(["list", e1], ["wrong one", PW])
+            check("prompt: a wrong password, then the right one", rc == 0 and "hello.txt" in out, "%d %s" % (rc, out[-200:]))
+            rc, out = prompted(["list", e1], ["a", "b", "c"])
+            check("prompt: three wrong passwords end with exit 3", rc == 3, "%d %s" % (rc, out[-200:]))
+            rc, out = prompted(["list", e1], [None])
+            check("prompt: end of input ends with exit 3", rc == 3, "%d %s" % (rc, out[-200:]))
+            rc, out = prompted(["list", e1], [PW])
+            check("prompt: the password is not echoed to the terminal", rc == 0 and PW not in out and "Password:" in out, out[-200:])
 
         # ---- an archive that is not encrypted
         src = os.path.join(d, "plain_src")
@@ -231,7 +267,10 @@ def main():
         rc, out, err = run(["keygen", kg])
         txt = open(kg, "rb").read() if os.path.exists(kg) else b""
         check("keygen writes 64 hex digits and a line ending", rc == 0 and len(txt) == 65 and txt.endswith(b"\n") and all(c in b"0123456789abcdef" for c in txt[:64]), "%d %s" % (rc, err[:100]))
-        check("keygen: mode 0600", os.path.exists(kg) and stat.S_IMODE(os.stat(kg).st_mode) == 0o600)
+        if WINDOWS:
+            skip('keygen mode 0600')
+        else:
+            check("keygen: mode 0600", os.path.exists(kg) and stat.S_IMODE(os.stat(kg).st_mode) == 0o600)
         rc2, out2, err2 = run(["keygen", kg])
         check("keygen does not replace an existing file", rc2 == 1 and "--force" in err2 and open(kg, "rb").read() == txt, "%d %s" % (rc2, err2[:100]))
         rc3, out3, err3 = run(["keygen", "--force", kg])
@@ -258,6 +297,9 @@ def main():
                     fp = os.path.join(r, f)
                     if not os.path.islink(fp):
                         got[os.path.relpath(fp, root)] = open(fp, "rb").read()
+            if WINDOWS:
+                got.pop("link", None)      # the Windows program does not archive the Unix symlink
+                return got == files
             return got == files and os.readlink(os.path.join(root, "link")) == "a.txt"
 
         def make_and_read(label, create_args, read_args, oracle_secret, aead, kdf, extra_check=None):
@@ -269,13 +311,13 @@ def main():
             data = open(arc, "rb").read()
             check("create %s: a format 8 volume, not readable as format 7" % label, data[4:6] == b"\x08\x00")
             rc, out, err = run(["list"] + read_args + [arc])
-            check("create %s: list" % label, rc == 0 and "sub/b.bin" in out and "LINK" in out, "%d %s" % (rc, err[:100]))
+            check("create %s: list" % label, rc == 0 and "sub/b.bin" in out and (WINDOWS or "LINK" in out), "%d %s" % (rc, err[:100]))
             rc, out, err = run(["test"] + read_args + [arc])
             check("create %s: test" % label, rc == 0 and "OK" in out, "%d %s %s" % (rc, out[-100:], err[:100]))
             dest = os.path.join(d, "x_" + label)
             os.mkdir(dest)
             rc, out, err = run(["extract", "-o", dest] + read_args + [arc])
-            check("create %s: extract restores the tree" % label, rc == 0 and tree_matches(os.path.join(dest, "tree")), "%d %s" % (rc, err[:100]))
+            check("create %s: extract restores the tree" % label, xok(rc) and tree_matches(os.path.join(dest, "tree")), "%d %s" % (rc, err[:100]))
             try:
                 res = B.read_set([data], oracle_secret, compressed_ok=True)
                 names = sorted(e["name"] for e in res.entries)
@@ -311,15 +353,18 @@ def main():
         compf = put("pw.comp", comp.encode() + b"\n")
         rc, out, err = run(["list", "--password-file", compf, arc])
         check("... opens with the composed spelling", rc == 0 and "a.txt" in out, "%d %s" % (rc, err[:100]))
-        # a password typed twice on a terminal
-        arc = os.path.join(d, "mk_pty.bolt")
-        rc, out = prompted(["create", "--encrypt", arc, "tree"], [PW, PW], cwd=d)
-        check("create with a password typed twice", rc == 0 and os.path.exists(arc), "%d %s" % (rc, out[-200:]))
-        rc, out, err = run(["list", "--password-file", pwf, arc])
-        check("... the archive opens with that password", rc == 0 and "a.txt" in out, "%d %s" % (rc, err[:100]))
-        arc2 = os.path.join(d, "mk_pty2.bolt")
-        rc, out = prompted(["create", "--encrypt", arc2, "tree"], [PW, "something else"], cwd=d)
-        check("create with two different passwords is refused and leaves nothing", rc == 1 and not os.path.exists(arc2), "%d %s" % (rc, out[-200:]))
+        if WINDOWS:
+            skip('typed password on a terminal (create)')
+        else:
+            # a password typed twice on a terminal
+            arc = os.path.join(d, "mk_pty.bolt")
+            rc, out = prompted(["create", "--encrypt", arc, "tree"], [PW, PW], cwd=d)
+            check("create with a password typed twice", rc == 0 and os.path.exists(arc), "%d %s" % (rc, out[-200:]))
+            rc, out, err = run(["list", "--password-file", pwf, arc])
+            check("... the archive opens with that password", rc == 0 and "a.txt" in out, "%d %s" % (rc, err[:100]))
+            arc2 = os.path.join(d, "mk_pty2.bolt")
+            rc, out = prompted(["create", "--encrypt", arc2, "tree"], [PW, "something else"], cwd=d)
+            check("create with two different passwords is refused and leaves nothing", rc == 1 and not os.path.exists(arc2), "%d %s" % (rc, out[-200:]))
         rc, out, err = run(["create", "--encrypt", os.path.join(d, "mk_none.bolt"), "tree"], cwd=d)
         check("create --encrypt with no secret and no terminal is refused", rc == 1 and "needs a password or key" in err and not os.path.exists(os.path.join(d, "mk_none.bolt")), "%d %s" % (rc, err[:140]))
         # volumes
@@ -333,7 +378,7 @@ def main():
         dest = os.path.join(d, "x_vols")
         os.mkdir(dest)
         rc, out, err = run(["extract", "-o", dest, "--key-file", raw_key, os.path.join(vdir, "set.bolt")])
-        check("... and extracts", rc == 0 and tree_matches(os.path.join(dest, "tree")), "%d %s" % (rc, err[:140]))
+        check("... and extracts", xok(rc) and tree_matches(os.path.join(dest, "tree")), "%d %s" % (rc, err[:140]))
         res = B.read_set([open(os.path.join(vdir, f), "rb").read() for f in vfiles], C.KEY, compressed_ok=True)
         check("... the oracle verifies the whole volume set (%d volumes)" % res.volume_count, res.volume_count == len(vfiles))
         # refused combinations
@@ -370,7 +415,7 @@ def main():
             dest = os.path.join(d, "xfl_" + label.replace(" ", "").replace(",", ""))
             os.mkdir(dest)
             rc, out, err = run(["extract", "-o", dest] + extra + [arc])
-            same = rc == 0 and all(open(os.path.join(dest, "fl_src", n), "rb").read() == data for n, data in flfiles.items())
+            same = xok(rc) and all(open(os.path.join(dest, "fl_src", n), "rb").read() == data for n, data in flfiles.items())
             check("... and extracts identical (%s)" % label, same, "%d %s" % (rc, err[:100]))
             sizes[label] = os.path.getsize(arc)
             res = B.read_set([open(arc, "rb").read()], C.KEY if "key" in label else None, compressed_ok=True) if "key" in label else None
@@ -386,7 +431,7 @@ def main():
         dest = os.path.join(d, "xfl_vols")
         os.mkdir(dest)
         rc, out, err = run(["extract", "-o", dest, "--key-file", raw_key, os.path.join(fvd, "set.bolt")])
-        check("... the Fluff volume set extracts identical", rc == 0 and all(open(os.path.join(dest, "fl_src", n), "rb").read() == data for n, data in flfiles.items()), "%d %s" % (rc, err[:100]))
+        check("... the Fluff volume set extracts identical", xok(rc) and all(open(os.path.join(dest, "fl_src", n), "rb").read() == data for n, data in flfiles.items()), "%d %s" % (rc, err[:100]))
 
         # ---- add (append) to an encrypted archive
         extra_dir = os.path.join(d, "more")
@@ -416,13 +461,13 @@ def main():
             dest = os.path.join(d, "xa_" + label)
             os.mkdir(dest)
             rc, out, err = run(["extract", "-o", dest] + rargs + [arc])
-            ok = rc == 0 and tree_matches(os.path.join(dest, "tree"))
+            ok = xok(rc) and tree_matches(os.path.join(dest, "tree"))
             for n, data in newfiles.items():
                 p = os.path.join(dest, n)
                 ok = ok and os.path.exists(p) and open(p, "rb").read() == data
             check("add (%s): everything extracts (old and added files)" % label, ok, "%d %s" % (rc, err[:100]))
             res = B.read_set([open(arc, "rb").read()], secret, compressed_ok=True)
-            check("add (%s): the oracle verifies it: revision 2, %d entries" % (label, len(res.entries)), res.revision == 2 and len(res.entries) == len(files) + len(newfiles) + 3,
+            check("add (%s): the oracle verifies it: revision 2, %d entries" % (label, len(res.entries)), res.revision == 2 and (WINDOWS or len(res.entries) == len(files) + len(newfiles) + 3),
                   "%d %d" % (res.revision, len(res.entries)))
             # nothing changes when the secret is wrong, missing, or the archive is damaged
             snap = open(arc, "rb").read()
@@ -446,15 +491,18 @@ def main():
             dest = os.path.join(d, "xfa_" + label)
             os.mkdir(dest)
             rc, out, err = run(["extract", "-o", dest] + rargs + [arc])
-            check("... and the Fluff addition extracts identical (%s)" % label, rc == 0 and open(os.path.join(dest, "fresh", "f.bin"), "rb").read() == C.pattern(50000, 4), "%d %s" % (rc, err[:100]))
+            check("... and the Fluff addition extracts identical (%s)" % label, xok(rc) and open(os.path.join(dest, "fresh", "f.bin"), "rb").read() == C.pattern(50000, 4), "%d %s" % (rc, err[:100]))
         # a typed password
-        arc = stage("pty", ["--encrypt", "--kdf-profile", "fast", "--password-file", pwf])
-        rc, out = prompted(["add", arc, "new/n1.txt"], [PW], cwd=extra_dir)
-        check("add with a typed password", rc == 0, "%d %s" % (rc, out[-200:]))
-        rc, out = prompted(["add", arc, "new/n2.bin"], ["nope", PW], cwd=extra_dir)
-        check("add with a wrong then the right typed password", rc == 0, "%d %s" % (rc, out[-200:]))
-        rc, out, err = run(["test", "--password-file", pwf, arc])
-        check("... both additions are there", rc == 0 and "OK" in out, "%d %s" % (rc, err[:100]))
+        if WINDOWS:
+            skip('typed password on a terminal (add)')
+        else:
+            arc = stage("pty", ["--encrypt", "--kdf-profile", "fast", "--password-file", pwf])
+            rc, out = prompted(["add", arc, "new/n1.txt"], [PW], cwd=extra_dir)
+            check("add with a typed password", rc == 0, "%d %s" % (rc, out[-200:]))
+            rc, out = prompted(["add", arc, "new/n2.bin"], ["nope", PW], cwd=extra_dir)
+            check("add with a wrong then the right typed password", rc == 0, "%d %s" % (rc, out[-200:]))
+            rc, out, err = run(["test", "--password-file", pwf, arc])
+            check("... both additions are there", rc == 0 and "OK" in out, "%d %s" % (rc, err[:100]))
         # a plain archive with a secret given
         parc = os.path.join(d, "ad_plain.bolt")
         run(["create", "--store", parc, "plain_src"], cwd=d)
@@ -475,6 +523,43 @@ def main():
         rc, out, err = run(["delete", "--key-file", raw_key, os.path.join(d, "ad_key.bolt"), "tree/a.txt"], cwd=d)
         check("delete from an encrypted archive is refused with a clear message and changes nothing", rc != 0 and "encrypted archive" in err and open(os.path.join(d, "ad_key.bolt"), "rb").read() == dsnap, "%d %s" % (rc, err[:140]))
 
+        # ---- a key file at a path with non-ASCII letters
+        ukey = put("n\u00e4m\u00e9-\u00e5\u4e2d.key", C.KEY)
+        rc, out, err = run(["list", "--key-file", ukey, s2])
+        check("a key file with a non-ASCII path", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:100]))
+
+        # ---- archives exchanged with the Linux CLI (Windows mode only): the same bytes in both directions, including a
+        # password with non-ASCII letters (the Windows program must hand Argon2id the same UTF-8 the Linux one does)
+        if WINDOWS and LINUX_ENC:
+            pwu = put("pw.utf8", ("pr\u00e9cis s\u00e9curit\u00e9 \u4e2d\u6587\n").encode("utf-8"))
+            def lrun(args, cwd=None):
+                r = subprocess.run([LINUX_ENC] + args, capture_output=True, timeout=120, cwd=cwd)
+                return r.returncode, r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
+            for label, cargs, sargs in (("key", ["--key-file", raw_key], ["--key-file", raw_key]),
+                                        ("non-ASCII password", ["--kdf-profile", "fast", "--password-file", pwu], ["--password-file", pwu]),
+                                        ("key, Fluff", ["--key-file", raw_key, "--fluff"], ["--key-file", raw_key])):
+                tag = label.replace(" ", "").replace(",", "").replace("-", "")
+                wa = os.path.join(d, "xw_%s.bolt" % tag)
+                rc, out, err = run(["create", "--encrypt"] + cargs + [wa, "tree"], cwd=d)
+                check("interop: Windows creates (%s)" % label, rc == 0, "%d %s" % (rc, err[:100]))
+                rc, out, err = lrun(["test"] + sargs + [wa])
+                check("interop: Linux tests the Windows archive (%s)" % label, rc == 0 and "OK" in out, "%d %s" % (rc, err[:100]))
+                dest = os.path.join(d, "xwd_" + tag)
+                os.mkdir(dest)
+                rc, out, err = lrun(["extract", "-o", dest] + sargs + [wa])
+                check("interop: Linux extracts the Windows archive identical (%s)" % label, xok(rc) and tree_matches(os.path.join(dest, "tree")), "%d %s" % (rc, err[:100]))
+                la = os.path.join(d, "xl_%s.bolt" % tag)
+                rc, out, err = lrun(["create", "--encrypt"] + cargs + [la, "tree"], cwd=d)
+                check("interop: Linux creates (%s)" % label, rc == 0, "%d %s" % (rc, err[:100]))
+                rc, out, err = run(["test"] + sargs + [la])
+                check("interop: Windows tests the Linux archive (%s)" % label, rc == 0 and "OK" in out, "%d %s" % (rc, err[:100]))
+                dest = os.path.join(d, "xld_" + tag)
+                os.mkdir(dest)
+                rc, out, err = run(["extract", "-o", dest] + sargs + [la])
+                check("interop: Windows extracts the Linux archive identical (%s)" % label, xok(rc) and tree_matches(os.path.join(dest, "tree")), "%d %s" % (rc, err[:100]))
+            rc, out, err = run(["add", "--key-file", raw_key, os.path.join(d, "xl_key.bolt"), "tree/a.txt"], cwd=d)
+            check("interop: Windows refuses to add a name a Linux archive already has", rc == 1, "%d %s" % (rc, err[:100]))
+
         # ---- a default build is unchanged
         if bp_plain:
             r = subprocess.run([bp_plain, "list", s2], capture_output=True, timeout=60)
@@ -485,6 +570,8 @@ def main():
             check("a default build does not know the secret options", r.returncode == 1 and b"unknown option" in r.stderr)
             r = subprocess.run([bp_plain, "list", plain], capture_output=True, timeout=60)
             check("a default build reads a plain archive", r.returncode == 0 and b"p.txt" in r.stdout)
+    for w in skipped:
+        print("SKIPPED (Windows mode):", w)
     print("check_enc_cli: %d checks, %d failed" % (total, fails))
     print("check_enc_cli: %s" % ("passed" if fails == 0 else "FAILED"))
     return 1 if fails else 0
