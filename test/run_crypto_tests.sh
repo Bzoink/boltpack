@@ -43,6 +43,11 @@ for extra in "" "-DBP_CRYPTO_TESTING" "-DBP_CRYPTO_S1" "-DBP_ENC_CODECS -DBP_CRY
           -c "$ROOT/src/core/archiver_enc.c" -o "$OUT/c89_enc.o" 2>"$OUT/c89.log"; then ok "archiver_enc.c $extra"
     else bad "archiver_enc.c $extra"; cat "$OUT/c89.log"; fi
 done
+for extra in "" "-DBP_ENC_CODECS"; do
+    if timeout 120 $CC -std=c89 -pedantic -Wall -Wextra -Werror -Wno-unused-function $extra -I"$ROOT/src/core" -I"$C" \
+          -c "$ROOT/src/core/archive_any.c" -o "$OUT/c89_any.o" 2>"$OUT/c89.log"; then ok "archive_any.c $extra"
+    else bad "archive_any.c $extra"; cat "$OUT/c89.log"; fi
+done
 echo "== the same files compile with BP_CRYPTO_S1 defined (C89 side of the S1 switch)"
 timeout 120 $CC -std=c89 -pedantic -Werror -Wno-unused-function -DBP_CRYPTO_S1 -I"$C" -c "$C/bp_crypto.c" -o "$OUT/c89_s1.o" 2>"$OUT/c89.log" && ok "bp_crypto.c -DBP_CRYPTO_S1" || { bad "bp_crypto.c -DBP_CRYPTO_S1"; cat "$OUT/c89.log"; }
 
@@ -180,6 +185,13 @@ if [ "$oracle_ok" = 1 ]; then
             r=$(tail -2 "$OUT/roundtrip_$v.log" | tr '\n' ' ')
             case "$r" in *" 0 failed"*passed*) [ "$rc" = 0 ] && ok "$v: $r" || bad "round trip ($v): summary says ok but status $rc";; *) bad "round trip ($v) (status $rc): $r"; tail -6 "$OUT/roundtrip_$v.log";; esac
         else bad "build of the codec-enabled tools ($v)"; head -20 "$OUT/b.log"; fi
+        # the dispatcher between format 7 and format 8 (archive_any.c), with the format 7 reader alongside
+        if timeout 600 $CC -std=c99 -w $vflags -DBP_CRYPTO_TESTING -DBP_ENC_CODECS -DENC_TOOL_ANY -I"$ROOT/src/core" -I"$C" -I"$C/vendor/ascon-c/ref" \
+               "$ROOT/test/unit/enc_tool.c" "$ROOT/src/core/archive_any.c" "$ROOT/src/core/archiver_enc.c" $CODECSRC $BASE $S1SRC -o "$OUT/enc_any_$v" 2>"$OUT/b.log"; then
+            timeout 900 python3 -I "$ROOT/test/check_any_dispatch.py" "$OUT/enc_any_$v" "$OUT/encw_codecs_$v" >"$OUT/any_$v.log" 2>&1; rc=$?
+            r=$(tail -2 "$OUT/any_$v.log" | tr '\n' ' ')
+            case "$r" in *" 0 failed"*passed*) [ "$rc" = 0 ] && ok "$v: $r" || bad "dispatcher ($v): summary says ok but status $rc";; *) bad "dispatcher ($v) (status $rc): $r"; tail -6 "$OUT/any_$v.log";; esac
+        else bad "build of the dispatcher tool ($v)"; head -20 "$OUT/b.log"; fi
     done
 else echo "  SKIPPED (prerequisites missing)"; skips=1; fi
 

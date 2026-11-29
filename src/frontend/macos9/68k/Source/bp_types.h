@@ -293,6 +293,12 @@ typedef struct {
 #define BP_ERR_INVALID_ARG        -15
 #define BP_ERR_PARTIAL            -16 /* data or metadata could not be restored */
 #define BP_ERR_VOLUME             -17 /* volume missing, from another set, or out of order */
+/* Encrypted archives (format 8, archiver_enc.h): */
+#define BP_ERR_PASSWORD           -18 /* wrong or missing secret (or a key header altered) */
+#define BP_ERR_UNSUPPORTED_CIPHER -19 /* unknown or unbuilt (kdf, aead) pair, or a cost above the limits */
+#define BP_ERR_NOT_ENCRYPTED      -20 /* a secret was given but the archive is format 7 */
+#define BP_ERR_ENTROPY            -21 /* a writer needs randomness and the entropy pool is not seeded */
+#define BP_ERR_KEY_BUDGET         -22 /* the key-use budget of the set is used up: rewrite it under a new salt */
 
 /* --- I/O callback interface --------------------------------------------- */
 

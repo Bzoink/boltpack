@@ -21,6 +21,7 @@
 
 #include "archiver_enc.h"
 #include "archive_name.h"
+#include "bp_metadata.h"
 #include "crypto/bp_entropy.h"
 #ifdef BP_ENC_CODECS
 #include "compress.h"
@@ -548,6 +549,7 @@ static int enc_read_table(encr_t *r)
     bp_uint32 rec_i = 0;
     bp_uint64 prev_off = BP_UINT64_ZERO;
     bp_uint16 prev_vol = 0;
+    bp_metadata_group_t group = { NULL, 0, 0, NULL, 0 };
     int rc;
     enc_frame f;
 
@@ -637,6 +639,19 @@ static int enc_read_table(encr_t *r)
             memcpy(rr->commit, p + 47, 16);
             rec_i++;
             pos += 2U + nlen + ENC_REC_TAIL;
+            /* the checks of the format 7 table: names, types, timestamps, sizes, and sidecars that follow their subject */
+            if (!bp_archive_name_valid(rr->e.name, rr->e.name_len) ||
+                !bp_archive_name_type_valid(rr->e.name, rr->e.name_len, rr->e.entry_type) ||
+                (!(rr->e.flags & BP_ENTRY_FLAG_MTIME_VALID) && !bp_u64_is_zero(rr->e.mtime)) ||
+                rr->e.entry_type > BP_TYPE_DIR ||
+                (rr->e.entry_type == BP_TYPE_DIR && !bp_u64_is_zero(rr->e.original_size)) ||
+                (bp_u64_is_zero(rr->e.original_size) && !bp_u64_is_zero(rr->e.compressed_size)) ||
+                rr->e.volume >= r->count) { rc = BP_ERR_CORRUPT; goto done; }
+            {
+                char *nm = rr->e.name;
+                rc = bp_metadata_group_record(&group, &nm, rr->e.entry_type, rr->e.platform, 0);
+                if (rc != BP_OK) goto done;
+            }
             r->total_comp = bp_u64_add(r->total_comp, rr->e.compressed_size);
             if (rec_i == 1) {
                 if (rr->e.volume != 0 || !(rr->e.offset.hi == 0 && rr->e.offset.lo == ENC_BODY0)) { rc = BP_ERR_CORRUPT; goto done; }
@@ -656,6 +671,7 @@ static int enc_read_table(encr_t *r)
         if (!enc_eq64(sum, r->total_orig)) rc = BP_ERR_CORRUPT;
     }
 done:
+    bp_metadata_group_close(&group);
     free(tags);
     return rc;
 }
@@ -945,6 +961,15 @@ int bp_enc_info_volumes(const bp_volume_source_t *src, const bp_enc_params_t *pa
         info->total_original = r.total_orig;
         info->total_compressed = r.total_comp;
         info->last_volume_size = r.last_size;
+        {
+            bp_uint32 k;
+            for (k = 0; k < r.entry_count; k++) {
+                const bp_entry_t *e = &r.recs[k].e;
+                if (e->entry_type == BP_TYPE_META || e->entry_type == BP_TYPE_RSRC) info->sidecar_count++;
+                if (e->entry_type == BP_TYPE_DIR) info->dir_count++;
+                else if (e->method < 8) info->method_counts[e->method]++;
+            }
+        }
     }
     enc_free(&r);
     return rc;
@@ -956,7 +981,8 @@ int bp_enc_extract_volumes(const bp_volume_source_t *src, const bp_enc_params_t 
     encr_t r;
     enc_progress_t wp;
     bp_uint32 i;
-    int rc, partial = 0;
+    int rc, partial = 0, subject_extracted = 0;
+    bp_uint8 subject_type = 0xFF;
 
     if (src == NULL || src->open == NULL || open_fn == NULL || done_fn == NULL) return BP_ERR_INVALID_ARG;
     enc_init(&r, src, par);
@@ -968,25 +994,64 @@ int bp_enc_extract_volumes(const bp_volume_source_t *src, const bp_enc_params_t 
     wp.count = r.entry_count;
     wp.archive_total = r.total_orig;
 
+    /* The policy for sidecars and portable metadata is that of the format 7 extraction (archiver.c). */
     for (i = 0; i < r.entry_count; i++) {
         bp_entry_t entry;
         enc_entry_t st;
         bp_io_t *out;
         bp_uint16 ev = 0;
         bp_uint64 eo = BP_UINT64_ZERO;
+        int portable;
+        bp_metadata_sink_t metadata;
+        bp_portable_metadata_t parsed;
 
         memset(&entry, 0, sizeof entry);
         rc = enc_entry_begin(&r, &r.recs[i], &st, &entry);
         if (rc != BP_OK) break;
-        out = open_fn(&entry, user_data);
-        if (out == NULL && entry.entry_type != BP_TYPE_DIR) partial = 1;
+        if (entry.entry_type == BP_TYPE_DATA || entry.entry_type == BP_TYPE_DIR || entry.entry_type == BP_TYPE_SYMLINK) {
+            subject_type = entry.entry_type;
+            subject_extracted = entry.entry_type == BP_TYPE_DIR;
+        }
+        portable = entry.entry_type == BP_TYPE_META && entry.platform == BP_META_PORTABLE;
+        if (portable && (entry.original_size.hi != 0 || entry.original_size.lo > BP_META_MAX_SIZE)) {
+            enc_entry_end(&st);
+            free(entry.name);
+            rc = BP_ERR_CORRUPT;
+            break;
+        }
+        if (portable) bp_metadata_sink_init(&metadata);
+        if (portable) {
+            out = NULL;
+        } else if ((entry.entry_type == BP_TYPE_RSRC || entry.entry_type == BP_TYPE_META) && !subject_extracted) {
+            out = NULL;
+            partial = 1;
+        } else {
+            out = open_fn(&entry, user_data);
+        }
+        if (entry.entry_type == BP_TYPE_DATA || entry.entry_type == BP_TYPE_SYMLINK) subject_extracted = out != NULL;
         wp.index = i;
-        rc = enc_entry_data(&r, &r.recs[i], &st, &entry, out, &wp, &ev, &eo);
+        rc = enc_entry_data(&r, &r.recs[i], &st, &entry, portable ? &metadata.io : out, &wp, &ev, &eo);
         if (rc == BP_OK) rc = enc_check_follow(&r, i, ev, eo);
         if (rc != BP_OK) {
             if (out != NULL && !enc_is_dry_run(out)) (void)done_fn(&entry, out, rc, user_data);
             free(entry.name);
             break;
+        }
+        if (portable) {
+            int prc = bp_metadata_parse(metadata.data, metadata.length, &parsed);
+            if (prc == BP_ERR_CORRUPT || (parsed.supported_version && parsed.subject_type != subject_type)) {
+                free(entry.name); rc = BP_ERR_CORRUPT; break;
+            }
+            if (prc != BP_OK) partial = 1;
+            if (parsed.supported_version && subject_extracted) out = open_fn(&entry, user_data);
+            else if (parsed.supported_version) partial = 1;
+            if (out == NULL) partial = 1;
+            else if (enc_io_write(out, metadata.data, metadata.length) != BP_OK) {
+                if (!enc_is_dry_run(out)) (void)done_fn(&entry, out, BP_ERR_IO, user_data);
+                free(entry.name); rc = BP_ERR_IO; break;
+            }
+        } else if (out == NULL && entry.entry_type != BP_TYPE_DIR) {
+            partial = 1;
         }
         if (out != NULL && !enc_is_dry_run(out)) {
             int src_rc = done_fn(&entry, out, BP_OK, user_data);
@@ -1007,6 +1072,7 @@ int bp_enc_test_volumes(const bp_volume_source_t *src, const bp_enc_params_t *pa
     encr_t r;
     enc_progress_t wp;
     bp_uint32 i;
+    bp_uint8 subject_type = 0xFF;
     int rc;
 
     if (src == NULL || src->open == NULL) return BP_ERR_INVALID_ARG;
@@ -1021,16 +1087,44 @@ int bp_enc_test_volumes(const bp_volume_source_t *src, const bp_enc_params_t *pa
     for (i = 0; i < r.entry_count; i++) {
         bp_entry_t entry;
         enc_entry_t st;
-        int entry_rc;
+        int entry_rc, portable;
         bp_uint16 ev = 0;
         bp_uint64 eo = BP_UINT64_ZERO;
+        bp_metadata_sink_t metadata;
+        bp_portable_metadata_t parsed;
 
         memset(&entry, 0, sizeof entry);
         wp.index = i;
         entry_rc = enc_entry_begin(&r, &r.recs[i], &st, &entry);
         if (entry_rc == BP_OK) {
-            entry_rc = enc_entry_data(&r, &r.recs[i], &st, &entry, NULL, &wp, &ev, &eo);
-            if (entry_rc == BP_OK) entry_rc = enc_check_follow(&r, i, ev, eo);
+            if (entry.entry_type == BP_TYPE_DATA || entry.entry_type == BP_TYPE_DIR || entry.entry_type == BP_TYPE_SYMLINK)
+                subject_type = entry.entry_type;
+            if (progress_fn != NULL) {
+                bp_progress_t p;
+                memset(&p, 0, sizeof p);
+                p.file_index = i;
+                p.file_count = r.entry_count;
+                p.file_name = entry.name;
+                p.file_orig_size = entry.original_size;
+                p.archive_orig_total = r.total_orig;
+                p.archive_orig_done = wp.archive_done;
+                if (progress_fn(&p, progress_data) != 0) { enc_entry_end(&st); free(entry.name); rc = BP_ERR_ABORTED; break; }
+            }
+            portable = entry.entry_type == BP_TYPE_META && entry.platform == BP_META_PORTABLE;
+            if (portable && (entry.original_size.hi != 0 || entry.original_size.lo > BP_META_MAX_SIZE)) {
+                enc_entry_end(&st);
+                entry_rc = BP_ERR_CORRUPT;
+            } else {
+                if (portable) bp_metadata_sink_init(&metadata);
+                entry_rc = enc_entry_data(&r, &r.recs[i], &st, &entry, portable ? &metadata.io : NULL, &wp, &ev, &eo);
+                if (entry_rc == BP_OK) entry_rc = enc_check_follow(&r, i, ev, eo);
+                if (entry_rc == BP_OK && portable) {
+                    int prc = bp_metadata_parse(metadata.data, metadata.length, &parsed);
+                    if (prc == BP_ERR_CORRUPT) entry_rc = prc;
+                    else if (parsed.supported_version && parsed.subject_type != subject_type) entry_rc = BP_ERR_CORRUPT;
+                    else if (prc != BP_OK) entry_rc = BP_ERR_PARTIAL;
+                }
+            }
         } else {   /* the header did not verify: report the table's view of the entry */
             entry = r.recs[i].e;
             entry.name = (char *)malloc((size_t)entry.name_len + 1U);
@@ -1091,6 +1185,7 @@ struct bp_enc_writer {
     bp_uint32     wire_cap;
     bp_uint8     *pt;            /* its plaintext */
     bp_uint32     pt_cap;
+    bp_metadata_group_t group;   /* sidecars follow their subject (format 7 rules) */
     int           failed;
     int           finalized;
 };
@@ -1272,6 +1367,7 @@ void bp_enc_close(bp_enc_writer_t *w)
     if (w->have_sink && w->io != NULL && !w->finalized && w->sink.finish != NULL)
         w->sink.finish(w->sink.user, w->io, w->vol, 0, BP_ERR_ABORTED);   /* the set is abandoned */
     bp_wipe(&w->keys, (bp_uint32)sizeof w->keys);
+    bp_metadata_group_close(&w->group);
     free(w->rec);
     free(w->lens);
     free(w->old_counts);
@@ -1441,6 +1537,19 @@ int bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, 
     if (bp_frame_body_limits(w->aead, BP_KIND_ENTRY_HEADER, &lo, &hi) != BP_CRYPTO_OK || 27U + nlen > hi) return BP_ERR_NAME_TOO_LONG;
     if (!bp_u64_is_zero(file_size) && (file_io == NULL || file_io->read == NULL)) return BP_ERR_INVALID_ARG;
     if (w->entries == 0xFFFFFFFFUL) return BP_ERR_OVERFLOW;
+    /* the rules of the format 7 writer: names and types, timestamps, directories without data, sidecars after their subject */
+    if (entry_type > BP_TYPE_DIR || !bp_archive_name_type_valid(name, nlen, entry_type) ||
+        (!(flags & BP_ENTRY_FLAG_MTIME_VALID) && !bp_u64_is_zero(mtime)) ||
+        (entry_type == BP_TYPE_DIR && !bp_u64_is_zero(file_size)))
+        return BP_ERR_INVALID_ARG;
+    {
+        char *copy = (char *)malloc((size_t)nlen + 1U);
+        if (copy == NULL) return BP_ERR_NOMEM;
+        memcpy(copy, name, (size_t)nlen + 1U);
+        rc = bp_metadata_group_record(&w->group, &copy, entry_type, platform, 1);
+        free(copy);     /* NULL when the group tracker took it */
+        if (rc != BP_OK) { w->failed = 1; return rc == BP_ERR_CORRUPT ? BP_ERR_INVALID_ARG : rc; }
+    }
     w->failed = 1;   /* cleared on success */
     ov = 8U + w->nl + 8U + 16U + 4U;   /* the frame size of a block minus its data */
 

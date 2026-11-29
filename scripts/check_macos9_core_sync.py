@@ -46,6 +46,8 @@ SHARED_CORE_FILES = {
     "fluff.h",
 }
 INTENTIONALLY_NOT_COPIED = {
+    "archive_any.c",      # the dispatcher between format 7 and the encrypted format 8: not built for classic Mac yet
+    "archive_any.h",
     "archiver_enc.c",     # the format 8 (encrypted) reader: not built for classic Mac yet (plan phase 8)
     "archiver_enc.h",
     "boltpack_dll.c",

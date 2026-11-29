@@ -71,6 +71,50 @@ def name_valid(name):
     return all(p not in ("", ".", "..") for p in parts)
 
 
+MTIME_VALID = 0x4000
+
+
+def name_type_valid(name, etype):
+    """src/core/archive_name.h: a directory's name ends in a slash, a file's or symlink's does not; sidecars: any."""
+    if not name:
+        return False
+    if etype == 4:
+        return name.endswith(b"/")
+    if etype in (0, 3):
+        return not name.endswith(b"/")
+    return etype in (1, 2)
+
+
+def check_records(recs):
+    """The table rules of format 7 (archiver.c vr_read_table, bp_metadata.h): recs is a list of
+    (name, entry_type, platform, mtime, flags, original_size, compressed_size).  Raises BpError('CORRUPT')."""
+    seen, gname, gtype, res, port = set(), None, None, False, False
+    for name, t, plat, mtime, flags, orig, comp in recs:
+        if (not name_valid(name) or not name_type_valid(name, t) or (not flags & MTIME_VALID and mtime != 0) or t > 4 or
+                (t == 4 and orig != 0) or (orig == 0 and comp != 0)):
+            raise BpError("CORRUPT", "entry %r breaks the table rules" % name)
+        if t in (0, 3, 4):
+            key = name.rstrip(b"/")
+            if key in seen:
+                raise BpError("CORRUPT", "name %r twice" % name)
+            seen.add(key)
+            gname, gtype, res, port = name, t, False, False
+        else:
+            if gname is None or gname != name or (gtype == 4) != name.endswith(b"/"):
+                raise BpError("CORRUPT", "sidecar %r without its subject" % name)
+            if t == 1:
+                if gtype != 0 or res:
+                    raise BpError("CORRUPT", "resource fork of %r" % name)
+                res = True
+            else:
+                if gtype not in (0, 4):
+                    raise BpError("CORRUPT", "metadata of %r" % name)
+                if plat == 0xFE:
+                    if port:
+                        raise BpError("CORRUPT", "second portable metadata of %r" % name)
+                    port = True
+
+
 # -------------------------------------------------------------------------------------------- the fixed headers
 
 def volume_header(set_id, number, creator=(1, 1, 1, 0)):
@@ -241,6 +285,10 @@ def _write(keys, entries, seed, ctr0, volume_size, chunk_limit, eov_min, creator
     res.keys, res.trace, res.revision = keys, [], revision
     sealer = Sealer(keys, seed, ctr0, res.trace)
     lay = Layout(volume_size, old["first"] if old else (0, BODY0))
+    try:
+        check_records([(e["name"], e["entry_type"], e["platform"], e["mtime"], e["flags"], len(e["payload"]), 0 if not e["payload"] else 1) for e in entries])
+    except BpError as err:
+        raise BpError("ARG", err.msg)
     plans = [_entry_plan(e, aead, lay, eov_min) for e in entries]
     new_recs = [2 + len(p["e"]["name"]) + RECORD_TAIL for p in plans]
     all_lens = (list(old["rec_lens"]) if old else []) + new_recs
@@ -540,6 +588,7 @@ def read_set(vols, secret=None, allow_plain=False, caps=KDF_CAPS, only=None, com
         boundaries.append(cnt)
     if len(recs) != r_count or sum(r["orig"] for r in recs) != t_total:
         raise BpError("CORRUPT", "table record count or total_orig")
+    check_records([(r["name"], r["entry_type"], r["platform"], r["mtime"], r["flags"], r["orig"], r["comp"]) for r in recs])
     prev = (-1, -1)
     for k, r in enumerate(recs):
         loc = (r["vol"], r["off"])

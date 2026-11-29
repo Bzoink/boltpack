@@ -20,15 +20,7 @@
 #include "archiver.h"
 #include "crypto/bp_crypto.h"
 
-/* Status codes of the encryption layer (draft section 8).  They will move to bp_types.h
- * with the frontend message tables in phase 4. */
-#ifndef BP_ERR_PASSWORD
-#define BP_ERR_PASSWORD           -18 /* wrong or missing secret (or a key header altered) */
-#define BP_ERR_UNSUPPORTED_CIPHER -19 /* unknown or unbuilt (kdf, aead) pair, or a cost above the limits */
-#define BP_ERR_NOT_ENCRYPTED      -20 /* a secret was given but the archive is format 7 */
-#define BP_ERR_ENTROPY            -21 /* a writer needs randomness and the pool is not seeded */
-#define BP_ERR_KEY_BUDGET         -22 /* the key-use budget of the set is used up: rewrite it under a new salt */
-#endif
+/* The status codes of the encryption layer (BP_ERR_PASSWORD to BP_ERR_KEY_BUDGET, -18 to -22) are in bp_types.h. */
 
 typedef struct {
     const bp_uint8       *secret;      /* kdf 0: the 32-byte key; kdf 1: the password bytes (D19) */
@@ -48,6 +40,9 @@ typedef struct {
     bp_uint64  total_original;
     bp_uint64  total_compressed;   /* sum of the entries' frame sizes (draft 6) */
     bp_uint64  last_volume_size;
+    bp_uint32  dir_count;      /* entries of type directory */
+    bp_uint32  sidecar_count;  /* entries of type metadata or resource fork */
+    bp_uint32  method_counts[8]; /* by compression method, directories not counted */
 } bp_enc_info_t;
 
 /* The stream to return from an extract callback for a dry run of this module. */

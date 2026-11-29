@@ -4,7 +4,9 @@
  *
  *   enc_tool MODE SECRET FILE...
  *
- * MODE is list, info, test or extract.  SECRET is the key or password bytes in hex, or "-" for none.
+ * MODE is list, info, test or extract (the format 8 reader); with -DENC_TOOL_ANY also any-list, any-info, any-test,
+ * any-extract (the dispatcher of archive_any.h; any-...-plain also allows an unencrypted archive although a secret was
+ * given) and v7-list, v7-info, v7-test, v7-extract (the format 7 reader, for comparison).  SECRET is the key or password bytes in hex, or "-" for none.
  * The FILEs are the volume files of one set, in any order.  A file whose header cannot be read is
  * given the number of its position, so that damaged volumes still reach the reader.
  *
@@ -22,6 +24,9 @@
 #include <string.h>
 
 #include "archiver_enc.h"
+#ifdef ENC_TOOL_ANY
+#include "archive_any.h"
+#endif
 
 #define MAXV 1100
 
@@ -124,6 +129,8 @@ static const char *status_name(int rc)
     case BP_ERR_PASSWORD: return "PASSWORD";
     case BP_ERR_UNSUPPORTED_CIPHER: return "UNSUPPORTED_CIPHER";
     case BP_ERR_NOT_ENCRYPTED: return "NOT_ENCRYPTED";
+    case BP_ERR_ENTROPY: return "ENTROPY";
+    case BP_ERR_KEY_BUDGET: return "KEY_BUDGET";
     default: return "UNKNOWN";
     }
 }
@@ -277,6 +284,29 @@ int main(int argc, char **argv)
     } else if (strcmp(argv[1], "extract") == 0) {
         rc = bp_enc_extract_volumes(&src, &par, open_cb, done_cb, NULL, NULL);
     }
+#ifdef ENC_TOOL_ANY
+    else if (!strncmp(argv[1], "any-", 4) || !strncmp(argv[1], "v7-", 3)) {
+        bp_any_params_t ap;
+        int any = !strncmp(argv[1], "any-", 4);
+        const char *m = argv[1] + (any ? 4 : 3);
+        memset(&ap, 0, sizeof ap);
+        ap.secret = par.secret;
+        ap.secret_len = par.secret_len;
+        ap.allow_plaintext = strstr(argv[1], "-plain") != NULL;
+        if (!strncmp(m, "list", 4)) rc = any ? bp_any_list_volumes(&src, &ap, list_cb, NULL) : bp_archive_list_volumes(&src, list_cb, NULL);
+        else if (!strncmp(m, "test", 4)) rc = any ? bp_any_test_volumes(&src, &ap, test_cb, NULL, NULL, NULL) : bp_archive_test_volumes(&src, test_cb, NULL, NULL, NULL);
+        else if (!strncmp(m, "extract", 7)) rc = any ? bp_any_extract_volumes(&src, &ap, open_cb, done_cb, NULL, NULL) : bp_archive_extract_volumes(&src, open_cb, done_cb, NULL, NULL);
+        else if (!strncmp(m, "info", 4)) {
+            bp_archive_info_t ai;
+            bp_uint32 sc = 0;
+            rc = any ? bp_any_info_volumes(&src, &ap, &ai, &sc) : bp_archive_info_volumes(&src, &ai, &sc);
+            if (rc == BP_OK) {
+                printf("INFO2 %u %u %lu %lu ", ai.version, ai.volume_count, (unsigned long)ai.entry_count, (unsigned long)ai.dir_count);
+                pu64(ai.total_original); printf(" "); pu64(ai.set_id); printf(" %lu\n", (unsigned long)sc);
+            }
+        }
+    }
+#endif
     printf("STATUS %s\n", status_name(rc));
     return 0;
 }
