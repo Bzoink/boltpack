@@ -108,6 +108,13 @@ int  bp_enc_set_block_size(bp_enc_writer_t *w, bp_uint32 block_size);
  * that does not fit the space left in a volume is cut: the first part is written raw to fill the volume and
  * the rest begins the next block. */
 int  bp_enc_set_method(bp_enc_writer_t *w, bp_uint8 method, bp_uint8 level);
+/* The sizes of the entry just added: its original size and the bytes its frames take (the sum of their
+ * stored sizes, what the table calls compressed_size). */
+int  bp_enc_last_entry(const bp_enc_writer_t *w, bp_uint64 *original, bp_uint64 *stored);
+
+/* Fill creator[4] (os, cpu, version major, minor) for this build, as the format 7 writer does; a writer whose
+ * bp_enc_create_t.creator is all zero does this itself. */
+void bp_enc_detect_creator(bp_uint8 creator[4]);
 int  bp_enc_finalize(bp_enc_writer_t *w);
 
 /* Append to a single-volume archive in place (draft 9, format 7 section 9.5).  io must be readable, writable

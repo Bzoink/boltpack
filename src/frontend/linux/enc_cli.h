@@ -23,6 +23,7 @@
 #define cli_info_volumes    bp_archive_info_volumes
 #define cli_extract_volumes bp_archive_extract_volumes
 #define cli_test_volumes    bp_archive_test_volumes
+#define cli_finalize(ar)    bp_archive_finalize(ar)
 
 #else
 
@@ -41,6 +42,9 @@ static const char *g_enc_password_env = NULL;
 static const char *g_enc_key_file = NULL;
 static int         g_enc_key_fd = -1;
 static int         g_enc_allow_plain = 0;
+static int         g_enc_encrypt = 0;          /* --encrypt: create an encrypted archive */
+static const char *g_enc_profile = "E1";       /* --kdf-profile */
+static const char *g_enc_cipher = NULL;        /* --cipher: "ascon", "xchacha" or unset */
 static int         g_enc_exit = 0;             /* 0, or the exit status the wrappers ask for */
 
 static bp_uint8    g_enc_secret[ENC_SECRET_MAX];
@@ -62,6 +66,30 @@ static int enc_cli_take_option(int *i, int argc, char **argv)
 {
     const char *a = argv[*i];
     if (strcmp(a, "--allow-plaintext") == 0) { g_enc_allow_plain = 1; (*i)++; return 1; }
+    if (strcmp(a, "--encrypt") == 0) { g_enc_encrypt = 1; (*i)++; return 1; }
+    if (strcmp(a, "--kdf-profile") == 0 || strcmp(a, "--cipher") == 0) {
+        if (*i + 1 >= argc) {
+            fprintf(stderr, "boltpack: %s needs a value\n", a);
+            return -1;
+        }
+        if (strcmp(a, "--kdf-profile") == 0) {
+            const char *v = argv[*i + 1];
+            if (strcmp(v, "fast") != 0 && strcmp(v, "E1") != 0 && strcmp(v, "strong") != 0) {
+                fprintf(stderr, "boltpack: --kdf-profile is fast, E1 or strong\n");
+                return -1;
+            }
+            g_enc_profile = v;
+        } else {
+            const char *v = argv[*i + 1];
+            if (strcmp(v, "ascon") != 0 && strcmp(v, "xchacha") != 0) {
+                fprintf(stderr, "boltpack: --cipher is ascon or xchacha\n");
+                return -1;
+            }
+            g_enc_cipher = v;
+        }
+        *i += 2;
+        return 1;
+    }
     if (strcmp(a, "--password-file") == 0 || strcmp(a, "--password-fd") == 0 || strcmp(a, "--password-env") == 0 ||
         strcmp(a, "--key-file") == 0 || strcmp(a, "--key-fd") == 0) {
         if (*i + 1 >= argc) {
@@ -345,6 +373,152 @@ static int cli_test_volumes(const bp_volume_source_t *src, bp_test_fn fn, void *
 {
     ENC_RETRY(bp_any_test_volumes(src, enc_params(), fn, user, progress_fn, progress_user))
 }
+
+/* ---- creating encrypted archives ------------------------------------------------------------------------- */
+
+static bp_enc_writer_t *g_enc_wr = NULL;     /* the writer, while an encrypted archive is being made */
+
+/* The checks that decide how an encrypted archive is made, before anything is touched.  Compression is limited to what
+ * the writer has (stored, BoltLite, BoltLZ); Fluff, the default on 64-bit builds, is replaced by BoltLZ unless a codec
+ * was chosen.  Returns 0, or 1 after a message. */
+static int enc_cli_prepare_create(char command, int interchange, int target, bp_uint8 *method, bp_uint32 *block_size,
+                                  int codec_given)
+{
+    int key = g_enc_key_file != NULL || g_enc_key_fd >= 0;
+    if (!g_enc_encrypt) {
+        if (g_enc_cipher != NULL || strcmp(g_enc_profile, "E1") != 0) {
+            fprintf(stderr, "boltpack: --cipher and --kdf-profile apply with --encrypt\n");
+            return 1;
+        }
+        return 0;
+    }
+    if (command != 'c') {
+        fprintf(stderr, "boltpack: --encrypt applies to create (add and the reading commands notice an encrypted archive themselves)\n");
+        return 1;
+    }
+    if (interchange || target) {
+        fprintf(stderr, "boltpack: --encrypt cannot be combined with a target profile or the interchange profile\n");
+        return 1;
+    }
+    if (*method == BP_METHOD_FLUFF) {
+        if (codec_given) {
+            fprintf(stderr, "boltpack: Fluff is not available for encrypted archives yet; use --store, --boltlite or --boltlz\n");
+            return 1;
+        }
+        *method = BP_METHOD_BOLTLZ;
+    }
+    if (g_enc_cipher != NULL && strcmp(g_enc_cipher, "ascon") == 0 && !key) {
+        fprintf(stderr, "boltpack: a password needs --cipher xchacha (Argon2id with XChaCha20-Poly1305); Ascon is for key files\n");
+        return 1;
+    }
+    /* the largest block the suite allows: Ascon 32 KiB, XChaCha20 16 MiB; the default is 32 KiB with a key (Ascon), 64 KiB
+     * with a password */
+    {
+        int ascon = key && !(g_enc_cipher != NULL && strcmp(g_enc_cipher, "xchacha") == 0);
+        if (*block_size == 0) *block_size = ascon ? BP_BLOCK_32K : BP_BLOCK_64K;
+        if (ascon && *block_size > BP_BLOCK_32K) {
+            fprintf(stderr, "boltpack: blocks of an Ascon archive are at most 32 KiB\n");
+            return 1;
+        }
+        if (*block_size > 16777216UL) {
+            fprintf(stderr, "boltpack: blocks of an encrypted archive are at most 16 MiB\n");
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Take the secret and choose the cipher and the cost: a key file means no Argon2id and the Ascon suite (profile E2) unless
+ * --cipher xchacha; a password means Argon2id with XChaCha20-Poly1305 (profile E1), the cost by --kdf-profile.  A password
+ * is asked for twice on a terminal when no source was named. */
+static int enc_open_writer(const bp_volume_sink_t *sink, bp_uint64 volume_size, bp_io_t *io, bp_uint32 block_size,
+                           bp_uint8 method, int level)
+{
+    bp_enc_create_t p;
+    int ex, key, rc;
+
+    ex = enc_load_explicit();
+    if (ex < 0) { g_enc_exit = 1; return BP_ERR_INVALID_ARG; }
+    if (ex == 0) {
+        rc = enc_prompt_secret(1);
+        if (rc != 0) {
+            if (rc == -1)
+                fprintf(stderr, "boltpack: --encrypt needs a password or key: give --password-file, --password-fd, --password-env, "
+                                "--key-file or --key-fd, or run it on a terminal to be asked\n");
+            g_enc_exit = 1;
+            return BP_ERR_INVALID_ARG;
+        }
+    }
+    key = g_enc_key_file != NULL || g_enc_key_fd >= 0;
+    memset(&p, 0, sizeof p);
+    p.secret = g_enc_secret;
+    p.secret_len = g_enc_secret_len;
+    p.block_size = block_size;
+    p.sink = sink;
+    p.volume_size = volume_size;
+    if (key) {
+        p.kdf = BP_KDF_NONE;
+        p.aead = (g_enc_cipher != NULL && strcmp(g_enc_cipher, "xchacha") == 0) ? BP_SUITE_S1 : BP_SUITE_S2;
+    } else {
+        p.kdf = BP_KDF_ARGON2ID;
+        p.aead = BP_SUITE_S1;
+        p.norm_version = BP_NORM_VERSION;
+        p.lanes = 1;
+        if (strcmp(g_enc_profile, "fast") == 0) { p.m_cost_kib = 19456UL; p.t_cost = 2; }
+        else if (strcmp(g_enc_profile, "strong") == 0) { p.m_cost_kib = 262144UL; p.t_cost = 4; }
+        else { p.m_cost_kib = 65536UL; p.t_cost = 3; }
+    }
+    rc = bp_enc_create(&g_enc_wr, io, &p);
+    if (rc == BP_OK) rc = bp_enc_set_method(g_enc_wr, method, (bp_uint8)level);
+    if (rc != BP_OK) { bp_enc_close(g_enc_wr); g_enc_wr = NULL; }
+    return rc;
+}
+
+static void enc_writer_abandon(void)
+{
+    if (g_enc_wr != NULL) { bp_enc_close(g_enc_wr); g_enc_wr = NULL; }
+}
+
+static int cli_finalize(bp_archive_t *ar)
+{
+    int rc;
+    if (g_enc_wr == NULL) return bp_archive_finalize(ar);
+    rc = bp_enc_finalize(g_enc_wr);
+    bp_enc_close(g_enc_wr);
+    g_enc_wr = NULL;
+    return rc;
+}
+
+/* add_job and its helpers call bp_archive_add_entry_ex; while an encrypted archive is being made the entry goes to the
+ * encrypted writer, and the archive context keeps the list the summary and the verbose lines read. */
+static int cli_add_entry_ex(bp_archive_t *ar, const char *name, bp_uint8 type, bp_uint8 platform, bp_io_t *io,
+                            bp_uint64 size, bp_uint64 mtime, bp_uint16 flags)
+{
+    int rc;
+    bp_uint64 orig, stored;
+    bp_entry_t *e;
+
+    if (g_enc_wr == NULL) return bp_archive_add_entry_ex(ar, name, type, platform, io, size, mtime, flags);
+    rc = bp_enc_add_entry(g_enc_wr, name, type, platform, io, size, mtime, flags);
+    if (rc != BP_OK) return rc;
+    if (ar->entries_written >= ar->entry_list_cap) {
+        bp_uint32 cap = ar->entry_list_cap ? ar->entry_list_cap * 2U : 64U;
+        bp_entry_t *n = (bp_entry_t *)realloc(ar->entry_list, (size_t)cap * sizeof(bp_entry_t));
+        if (n == NULL) return BP_ERR_NOMEM;
+        ar->entry_list = n;
+        ar->entry_list_cap = cap;
+    }
+    (void)bp_enc_last_entry(g_enc_wr, &orig, &stored);
+    e = &ar->entry_list[ar->entries_written];
+    memset(e, 0, sizeof *e);
+    e->entry_type = type;
+    e->original_size = orig;
+    e->compressed_size = stored;
+    e->method = ar->method;
+    ar->entries_written++;
+    return BP_OK;
+}
+#define bp_archive_add_entry_ex cli_add_entry_ex
 
 /* boltpack keygen FILE: a new 256-bit key as 64 hexadecimal digits and a line ending, mode 0600, from the operating
  * system's random source; an existing file is replaced only with --force. */

@@ -1178,6 +1178,7 @@ struct bp_enc_writer {
     bp_uint64     bytes;         /* their stored size */
     bp_uint32     entries;
     bp_uint64     total_orig;
+    bp_uint64     last_orig, last_stored;   /* the entry just added */
     bp_uint8     *rec;           /* the table records, back to back */
     bp_uint32     rec_len, rec_cap;
     bp_uint32    *lens;          /* length of each record */
@@ -1288,6 +1289,73 @@ static int enc_w_place(bp_enc_writer_t *w, bp_uint32 size)
     return BP_OK;
 }
 
+/* The informational creator fields, detected as archiver.c does (v7_detect_creator): this build's operating system and
+ * processor, and its version. */
+void bp_enc_detect_creator(bp_uint8 creator[4])
+{
+    creator[0] = BP_OS_UNKNOWN;
+    creator[1] = BP_CPU_UNKNOWN;
+#ifdef BP_CREATOR_OS
+    creator[0] = BP_CREATOR_OS;
+#elif defined(__linux__)
+    creator[0] = BP_OS_LINUX;
+#elif defined(__FreeBSD__)
+    creator[0] = BP_OS_FREEBSD;
+#elif defined(__NetBSD__)
+    creator[0] = BP_OS_NETBSD;
+#elif defined(__OpenBSD__)
+    creator[0] = BP_OS_OPENBSD;
+#elif defined(__APPLE__)
+    creator[0] = BP_OS_MACOS;
+#elif defined(_WIN32) || defined(_WIN64)
+    creator[0] = BP_OS_WINDOWS;
+#elif defined(__DJGPP__) || defined(__DOS__) || defined(MSDOS)
+    creator[0] = BP_OS_DOS;
+#endif
+#if defined(__x86_64__) || defined(_M_X64) || defined(__amd64__)
+    creator[1] = BP_CPU_X86_64;
+#elif defined(__i386__) || defined(_M_IX86)
+    creator[1] = BP_CPU_X86;
+#elif defined(__aarch64__)
+    creator[1] = BP_CPU_ARM64;
+#elif defined(__arm__)
+    creator[1] = BP_CPU_ARM32;
+#elif defined(__powerpc64__)
+    creator[1] = BP_CPU_PPC64;
+#elif defined(__powerpc__)
+    creator[1] = BP_CPU_PPC32;
+#elif defined(__m68k__)
+    creator[1] = BP_CPU_M68K;
+#elif defined(__riscv) && defined(__LP64__)
+    creator[1] = BP_CPU_RISCV64;
+#elif defined(__riscv)
+    creator[1] = BP_CPU_RISCV32;
+#elif defined(__sparc__) && defined(__arch64__)
+    creator[1] = BP_CPU_SPARC64;
+#elif defined(__sparc__)
+    creator[1] = BP_CPU_SPARC;
+#elif defined(__mips__) && defined(__LP64__)
+    creator[1] = BP_CPU_MIPS64;
+#elif defined(__mips__)
+    creator[1] = BP_CPU_MIPS32;
+#endif
+#ifdef BP_VERSION_MAJOR
+    creator[2] = BP_VERSION_MAJOR;
+    creator[3] = BP_VERSION_MINOR;
+#else
+    creator[2] = 0;
+    creator[3] = 0;
+#endif
+}
+
+int bp_enc_last_entry(const bp_enc_writer_t *w, bp_uint64 *original, bp_uint64 *stored)
+{
+    if (w == NULL || original == NULL || stored == NULL) return BP_ERR_INVALID_ARG;
+    *original = w->last_orig;
+    *stored = w->last_stored;
+    return BP_OK;
+}
+
 int bp_enc_create(bp_enc_writer_t **out, bp_io_t *io, const bp_enc_create_t *p)
 {
     bp_enc_writer_t *w;
@@ -1305,6 +1373,7 @@ int bp_enc_create(bp_enc_writer_t **out, bp_io_t *io, const bp_enc_create_t *p)
     w->aead = p->aead;
     w->nl = bp_suite_nonce_len(p->aead);
     memcpy(w->creator, p->creator, 4);
+    if (w->creator[0] == 0 && w->creator[1] == 0 && w->creator[2] == 0 && w->creator[3] == 0) bp_enc_detect_creator(w->creator);
     memset(&w->kp, 0, sizeof w->kp);
     w->kp.kdf = p->kdf;
     w->kp.aead = (bp_uint8)p->aead;
@@ -1654,6 +1723,8 @@ int bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, 
     }
     w->entries++;
     w->total_orig = bp_u64_add(w->total_orig, file_size);
+    w->last_orig = file_size;
+    w->last_stored = enc_add32(comp, hsize + ov + 8U);   /* header frame + blocks + trailer frame (a block's overhead ov plus 8 is a trailer frame) */
     w->failed = 0;
     return BP_OK;
 }

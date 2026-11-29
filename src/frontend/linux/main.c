@@ -3024,9 +3024,16 @@ static void usage_encryption(void)
         "  --password-env NAME    read the password from the environment variable NAME\n"
         "  --key-file FILE        use the key in FILE (32 bytes or 64 hex digits)\n"
         "  --key-fd N             read the key from descriptor N\n"
-        "  --allow-plaintext      with a password or key given, also read an unencrypted archive\n");
+        "  --allow-plaintext      with a password or key given, also read an unencrypted archive\n"
+        "  With none of these, an encrypted archive asks for its password on the terminal.\n");
     fprintf(stderr,
-        "  With none of these, an encrypted archive asks for its password on the terminal.\n"
+        "  create --encrypt       make an encrypted archive: with a password (from a source above, or asked\n"
+        "                         for twice on a terminal) Argon2id + XChaCha20-Poly1305; with a key Ascon-AEAD128\n"
+        "  --cipher ascon|xchacha with a key: the suite (xchacha allows blocks up to 16 MiB)\n"
+        "  --kdf-profile fast|E1|strong   Argon2id cost: 19 MiB x2, 64 MiB x3 (default), 256 MiB x4\n");
+    fprintf(stderr,
+        "  Encrypted archives are stored, BoltLite or BoltLZ (BoltLZ unless chosen); Fluff, target\n"
+        "  profiles and add/delete are not available for them yet.\n"
         "  Exit status 3: the archive needs a password or key (none or a wrong one); 4: a\n"
         "  password or key was given for an archive that is not encrypted.\n");
 }
@@ -3240,6 +3247,14 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
             strcpy(g_tmp_dir, t);
         }
         vol_sink_init(&vf, &vsink);
+#ifdef BOLTPACK_ENCRYPTION
+        if (g_enc_encrypt) {
+            memset(&ar, 0, sizeof(ar));
+            ar.method = method;
+            ar.block_size = block_size;
+            rc = enc_open_writer(&vsink, g_volume_size, NULL, block_size, method, level);
+        } else
+#endif
         rc = bp_archive_create_volumes(&ar, &vsink, g_volume_size,
                                        interchange_profile ? BP_BLOCK_16K : block_size,
                                        interchange_profile ? BP_METHOD_BOLTLITE : method);
@@ -3287,6 +3302,14 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
     }
 
     bp_io_from_file(&aio, fp);
+#ifdef BOLTPACK_ENCRYPTION
+    if (g_enc_encrypt) {
+        memset(&ar, 0, sizeof(ar));
+        ar.method = method;
+        ar.block_size = block_size;
+        rc = enc_open_writer(NULL, bp_u64_from_u32(0), &aio, block_size, method, level);
+    } else
+#endif
     rc = interchange_profile
         ? bp_archive_create_profile(&ar, &aio, BP_PROFILE_INTERCHANGE_1)
         : bp_archive_create(&ar, &aio, block_size, method);
@@ -3412,7 +3435,7 @@ archive_ready:
         goto create_fail;
     }
 
-    rc = bp_archive_finalize(&ar);
+    rc = cli_finalize(&ar);
     if (rc != BP_OK) {
         if (g_volume_mode && (vf.aborted || vf.problem[0]))
             vol_report(&vf, rc, bp_strerror);
@@ -3520,6 +3543,9 @@ archive_ready:
     return 0;
 
 create_fail:
+#ifdef BOLTPACK_ENCRYPTION
+    enc_writer_abandon();
+#endif
     if (ar_open) bp_archive_close(&ar);
     if (fp != NULL) fclose(fp);
     cleanup_tmp_archive();
@@ -5402,6 +5428,12 @@ int main(int argc, char **argv)
         fluff_fast_set_group_blocks(g_fast_group_blocks);
 #endif
 
+#ifdef BOLTPACK_ENCRYPTION
+    if (enc_cli_prepare_create(command, interchange_profile, target_profile != TARGET_PROFILE_NONE,
+                               &method, &block_size, codec_given))
+        return 1;
+    if (g_enc_encrypt) g_fast_thread_policy = FAST_THREAD_SINGLE;   /* the encrypted writer is sequential */
+#endif
     g_target_plan9_profile =
         target_profile == TARGET_PROFILE_PLAN9_UTF8;
     /* Extended attributes and hard-link records are for same-system archives;

@@ -50,10 +50,12 @@ def run(args, stdin=b"", env=None, pass_fds=(), timeout=60, cwd=None):
     return r.returncode, r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
 
 
-def prompted(args, answers, timeout=60):
+def prompted(args, answers, timeout=60, cwd=None):
     """Run the CLI on a pseudo-terminal; send each answer when a prompt shows; return (status, output)."""
     pid, fd = pty.fork()
     if pid == 0:
+        if cwd:
+            os.chdir(cwd)
         os.execv(bp, [bp] + args)
     out = b""
     sent = 0
@@ -240,6 +242,115 @@ def main():
         check("a generated key opens an archive sealed with it", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:100]))
         rc, out, err = run(["keygen"])
         check("keygen needs a file name", rc == 1, "%d" % rc)
+
+        # ---- creating encrypted archives
+        tree = os.path.join(d, "tree")
+        os.makedirs(os.path.join(tree, "sub"))
+        files = {"a.txt": b"hello\n", "sub/b.bin": C.pattern(70000, 5), "sub/t.txt": (b"abc " * 40000), "empty": b"", "sub/r.bin": __import__("random").Random(3).randbytes(120000)}
+        for n, data in files.items():
+            open(os.path.join(tree, n), "wb").write(data)
+        os.symlink("a.txt", os.path.join(tree, "link"))
+
+        def tree_matches(root):
+            got = {}
+            for r, _, fs in os.walk(root):
+                for f in fs:
+                    fp = os.path.join(r, f)
+                    if not os.path.islink(fp):
+                        got[os.path.relpath(fp, root)] = open(fp, "rb").read()
+            return got == files and os.readlink(os.path.join(root, "link")) == "a.txt"
+
+        def make_and_read(label, create_args, read_args, oracle_secret, aead, kdf, extra_check=None):
+            arc = os.path.join(d, "mk_%s.bolt" % label)
+            rc, out, err = run(["create"] + create_args + [arc, "tree"], cwd=d)
+            check("create %s: exit 0" % label, rc == 0 and os.path.exists(arc), "%d %s" % (rc, err[:140]))
+            if rc != 0 or not os.path.exists(arc):
+                return None
+            data = open(arc, "rb").read()
+            check("create %s: a format 8 volume, not readable as format 7" % label, data[4:6] == b"\x08\x00")
+            rc, out, err = run(["list"] + read_args + [arc])
+            check("create %s: list" % label, rc == 0 and "sub/b.bin" in out and "LINK" in out, "%d %s" % (rc, err[:100]))
+            rc, out, err = run(["test"] + read_args + [arc])
+            check("create %s: test" % label, rc == 0 and "OK" in out, "%d %s %s" % (rc, out[-100:], err[:100]))
+            dest = os.path.join(d, "x_" + label)
+            os.mkdir(dest)
+            rc, out, err = run(["extract", "-o", dest] + read_args + [arc])
+            check("create %s: extract restores the tree" % label, rc == 0 and tree_matches(os.path.join(dest, "tree")), "%d %s" % (rc, err[:100]))
+            try:
+                res = B.read_set([data], oracle_secret, compressed_ok=True)
+                names = sorted(e["name"] for e in res.entries)
+                check("create %s: the Python oracle verifies the archive (framing, tags, commits, table)" % label,
+                      res.aead == aead and res.kdf == kdf and b"tree/sub/b.bin" in names, "%d %d %s" % (res.aead, res.kdf, names))
+            except B.BpError as e:
+                check("create %s: the Python oracle verifies the archive" % label, False, str(e))
+            if extra_check:
+                extra_check(data)
+            return arc
+
+        # a key: Ascon (E2) by default, XChaCha20 with --cipher xchacha
+        make_and_read("key-ascon", ["--encrypt", "--key-file", raw_key], ["--key-file", raw_key], C.KEY, 2, 0)
+        make_and_read("key-xchacha", ["--encrypt", "--cipher", "xchacha", "--key-file", hex_key, "--boltlite"], ["--key-file", raw_key], C.KEY, 1, 0)
+        make_and_read("key-store", ["--encrypt", "--key-file", raw_key, "--store"], ["--key-file", raw_key], C.KEY, 2, 0)
+        # a password: Argon2id with XChaCha20, the cost by profile
+        pwb = P.password_bytes(PW.encode())
+
+        def kdf_params(m, t):
+            def f(data):
+                import struct
+                check("create password: key header says Argon2id m=%d t=%d lanes=1 norm_version 1" % (m, t),
+                      data[37] == 1 and struct.unpack_from("<I", data, 40)[0] == m and struct.unpack_from("<H", data, 44)[0] == t and data[46] == 1 and data[47] == 1)
+            return f
+        make_and_read("pw-default", ["--encrypt", "--password-file", pwf], ["--password-file", pwf], pwb, 1, 1, kdf_params(65536, 3))
+        make_and_read("pw-fast", ["--encrypt", "--kdf-profile", "fast", "--password-file", pwf], ["--password-file", pwf], pwb, 1, 1, kdf_params(19456, 2))
+        make_and_read("pw-strong", ["--encrypt", "--kdf-profile", "strong", "--password-file", pwf], ["--password-file", pwf], pwb, 1, 1, kdf_params(262144, 4))
+        # the password from the environment, with a decomposed spelling: the archive opens with the composed one
+        env_pw = unicodedata_nfd(comp)
+        arc = os.path.join(d, "mk_env.bolt")
+        rc, out, err = run(["create", "--encrypt", "--password-env", "BOLTPACK_PW", arc, "tree"], env={"BOLTPACK_PW": env_pw}, cwd=d)
+        check("create with a decomposed password from the environment", rc == 0, "%d %s" % (rc, err[:100]))
+        compf = put("pw.comp", comp.encode() + b"\n")
+        rc, out, err = run(["list", "--password-file", compf, arc])
+        check("... opens with the composed spelling", rc == 0 and "a.txt" in out, "%d %s" % (rc, err[:100]))
+        # a password typed twice on a terminal
+        arc = os.path.join(d, "mk_pty.bolt")
+        rc, out = prompted(["create", "--encrypt", arc, "tree"], [PW, PW], cwd=d)
+        check("create with a password typed twice", rc == 0 and os.path.exists(arc), "%d %s" % (rc, out[-200:]))
+        rc, out, err = run(["list", "--password-file", pwf, arc])
+        check("... the archive opens with that password", rc == 0 and "a.txt" in out, "%d %s" % (rc, err[:100]))
+        arc2 = os.path.join(d, "mk_pty2.bolt")
+        rc, out = prompted(["create", "--encrypt", arc2, "tree"], [PW, "something else"], cwd=d)
+        check("create with two different passwords is refused and leaves nothing", rc == 1 and not os.path.exists(arc2), "%d %s" % (rc, out[-200:]))
+        rc, out, err = run(["create", "--encrypt", os.path.join(d, "mk_none.bolt"), "tree"], cwd=d)
+        check("create --encrypt with no secret and no terminal is refused", rc == 1 and "needs a password or key" in err and not os.path.exists(os.path.join(d, "mk_none.bolt")), "%d %s" % (rc, err[:140]))
+        # volumes
+        vdir = os.path.join(d, "vols")
+        os.mkdir(vdir)
+        rc, out, err = run(["create", "--encrypt", "--key-file", raw_key, "-v", "16K", os.path.join(vdir, "set.bolt"), "tree"], cwd=d)
+        vfiles = sorted(os.listdir(vdir))
+        check("create -v with --encrypt: several volumes (%s)" % ",".join(vfiles), rc == 0 and len(vfiles) >= 4, "%d %s" % (rc, err[:140]))
+        rc, out, err = run(["list", "--key-file", raw_key, os.path.join(vdir, "set.bolt")])
+        check("... the volume set lists", rc == 0 and "sub/b.bin" in out, "%d %s" % (rc, err[:140]))
+        dest = os.path.join(d, "x_vols")
+        os.mkdir(dest)
+        rc, out, err = run(["extract", "-o", dest, "--key-file", raw_key, os.path.join(vdir, "set.bolt")])
+        check("... and extracts", rc == 0 and tree_matches(os.path.join(dest, "tree")), "%d %s" % (rc, err[:140]))
+        res = B.read_set([open(os.path.join(vdir, f), "rb").read() for f in vfiles], C.KEY, compressed_ok=True)
+        check("... the oracle verifies the whole volume set (%d volumes)" % res.volume_count, res.volume_count == len(vfiles))
+        # refused combinations
+        for label, args in (("a target profile", ["--target-profile=linux-posix"]), ("Fluff", ["--fluff"]), ("the interchange profile", ["--interchange-profile-1"]),
+                            ("Ascon with a password", ["--cipher", "ascon"])):
+            sec = ["--password-file", pwf]
+            rc, out, err = run(["create", "--encrypt"] + args + sec + [os.path.join(d, "mk_bad.bolt"), "tree"], cwd=d)
+            check("--encrypt with %s is refused" % label, rc == 1 and not os.path.exists(os.path.join(d, "mk_bad.bolt")), "%d %s" % (rc, err[:120]))
+        rc, out, err = run(["create", "--encrypt", "--kdf-profile", "bogus", "--password-file", pwf, os.path.join(d, "mk_bad.bolt"), "tree"], cwd=d)
+        check("a bad --kdf-profile is refused", rc == 1)
+        rc, out, err = run(["create", "--cipher", "ascon", os.path.join(d, "mk_bad.bolt"), "tree"], cwd=d)
+        check("--cipher without --encrypt is refused", rc == 1 and "--encrypt" in err, "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["add", "--encrypt", "--key-file", raw_key, os.path.join(d, "mk_key-ascon.bolt"), "tree/a.txt"], cwd=d)
+        check("--encrypt with add is refused (add notices encryption itself)", rc == 1, "%d %s" % (rc, err[:100]))
+        # a 64-bit default (Fluff) build still creates: BoltLZ is chosen
+        rc, out, err = run(["create", "--encrypt", "--key-file", raw_key, os.path.join(d, "mk_default.bolt"), "tree"], cwd=d)
+        check("create --encrypt with the default codec works", rc == 0, "%d %s" % (rc, err[:100]))
 
         # ---- a default build is unchanged
         if bp_plain:
