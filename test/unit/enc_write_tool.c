@@ -6,14 +6,16 @@
  *
  *   enc_write_tool OUT [--aead N] [--kdf N] [--norm N] [--m N] [--t N] [--lanes N] [--secret HEX] [--salt HEX]
  *                      [--set-id DEC] [--efile PATH] [--ctr0 N] [--chunk-limit N] [--block-size N]
- *                      [--creator A,B,C,D]
+ *                      [--creator A,B,C,D] [--volume-size N [--eov-min N]] [--append SRC]
  *                      [--entry NAME_HEX BS TYPE PLATFORM MTIME FLAGS pattern SIZE SEED | hex DATA_HEX]...
  *
  * Prints "STATUS name" (the status of the last failing call, or OK).  Test builds only.
  */
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "archiver_enc.h"
 
@@ -28,7 +30,42 @@ static int E_hook(bp_uint8 E[32])
 }
 
 typedef struct { FILE *f; } fio_t;
+static long w_read(void *h, void *buf, bp_uint32 n) { return (long)fread(buf, 1, n, ((fio_t *)h)->f); }
+static int w_seek(void *h, bp_off_t off, int origin) { return fseek(((fio_t *)h)->f, (long)off, origin == 0 ? SEEK_SET : origin == 1 ? SEEK_CUR : SEEK_END); }
+static bp_off_t w_tell(void *h) { return (bp_off_t)ftell(((fio_t *)h)->f); }
+
+/* a volume sink: volume N goes to OUT.volN */
+static const char *g_out_base;
+static fio_t g_vol[1100];
+static bp_io_t g_vio[1100];
+static int g_nvol;
+static long w_write2(void *h, const void *buf, bp_uint32 n);
+
+static bp_io_t *sink_create(void *user, bp_uint16 number)
+{
+    char path[1024];
+    (void)user;
+    if (number >= 1100) return NULL;
+    sprintf(path, "%s.vol%u", g_out_base, (unsigned)number);
+    g_vol[number].f = fopen(path, "wb");
+    if (g_vol[number].f == NULL) return NULL;
+    memset(&g_vio[number], 0, sizeof g_vio[number]);
+    g_vio[number].write = w_write2;
+    g_vio[number].handle = &g_vol[number];
+    if ((int)number + 1 > g_nvol) g_nvol = (int)number + 1;
+    return &g_vio[number];
+}
+
+static int sink_finish(void *user, bp_io_t *io, bp_uint16 number, int is_last, int status)
+{
+    (void)user; (void)is_last; (void)status;
+    if (io != NULL && ((fio_t *)io->handle)->f != NULL) { fclose(((fio_t *)io->handle)->f); ((fio_t *)io->handle)->f = NULL; }
+    (void)number;
+    return 0;
+}
+
 static long w_write(void *h, const void *buf, bp_uint32 n) { return (long)fwrite(buf, 1, n, ((fio_t *)h)->f); }
+static long w_write2(void *h, const void *buf, bp_uint32 n) { return w_write(h, buf, n); }
 
 typedef struct { const unsigned char *p; unsigned long n, pos; } mem_t;
 static long m_read(void *h, void *buf, bp_uint32 n)
@@ -62,6 +99,13 @@ static const char *status_name(int rc)
     case BP_ERR_NAME_TOO_LONG: return "NAME_TOO_LONG";
     case BP_ERR_INVALID_ARG: return "INVALID_ARG";
     case BP_ERR_UNSUPPORTED_CIPHER: return "UNSUPPORTED_CIPHER";
+    case BP_ERR_PASSWORD: return "PASSWORD";
+    case BP_ERR_VOLUME: return "VOLUME";
+    case BP_ERR_TRUNCATED: return "TRUNCATED";
+    case BP_ERR_CHECKSUM: return "CHECKSUM";
+    case BP_ERR_VERSION: return "VERSION";
+    case BP_ERR_MAGIC: return "NOT_ARCHIVE";
+    case BP_ERR_NOT_ENCRYPTED: return "NOT_ENCRYPTED";
     case BP_ERR_ENTROPY: return "ENTROPY";
     case BP_ERR_KEY_BUDGET: return "KEY_BUDGET";
     default: return "UNKNOWN";
@@ -77,7 +121,9 @@ int main(int argc, char **argv)
     unsigned char *secret = NULL, *salt = NULL;
     unsigned long n, ctr0 = 0;
     const char *efile = NULL;
-    int rc = BP_OK, i, first_err = BP_OK, use_hook = 1;
+    int rc = BP_OK, i, first_err = BP_OK, use_hook = 1, use_sink = 0;
+    const char *append_src = NULL;
+    bp_volume_sink_t sink;
     FILE *f;
 
     if (argc < 2) { fprintf(stderr, "usage: enc_write_tool OUT options...\n"); return 2; }
@@ -99,6 +145,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--chunk-limit")) cp.chunk_limit = (bp_uint32)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--block-size")) cp.block_size = (bp_uint32)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--creator")) { unsigned a, b, c, d; sscanf(argv[++i], "%u,%u,%u,%u", &a, &b, &c, &d); cp.creator[0] = (bp_uint8)a; cp.creator[1] = (bp_uint8)b; cp.creator[2] = (bp_uint8)c; cp.creator[3] = (bp_uint8)d; }
+        else if (!strcmp(argv[i], "--volume-size")) { unsigned long long v = strtoull(argv[++i], NULL, 10); cp.volume_size.lo = (bp_uint32)(v & 0xFFFFFFFFUL); cp.volume_size.hi = (bp_uint32)(v >> 32); use_sink = 1; }
+        else if (!strcmp(argv[i], "--eov-min")) cp.eov_min = (bp_uint32)strtoul(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--append")) append_src = argv[++i];
         else if (!strcmp(argv[i], "--entry")) break;
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
@@ -120,13 +169,48 @@ int main(int argc, char **argv)
     if (use_hook) bp_test_E_hook = E_hook;
     bp_test_ctr_set((bp_uint32)ctr0, 0);
 
-    f = fopen(argv[1], "wb");
-    if (f == NULL) return 2;
-    fo.f = f;
     memset(&out, 0, sizeof out);
-    out.write = w_write;
-    out.handle = &fo;
-    rc = bp_enc_create(&w, &out, &cp);
+    if (use_sink) {
+        g_out_base = argv[1];
+        memset(&sink, 0, sizeof sink);
+        sink.create = sink_create;
+        sink.finish = sink_finish;
+        cp.sink = &sink;
+        f = NULL;
+        rc = bp_enc_create(&w, NULL, &cp);
+    } else if (append_src != NULL) {
+        FILE *src = fopen(append_src, "rb");
+        char buf[4096];
+        size_t got;
+        bp_enc_append_t ap;
+        if (src == NULL) return 2;
+        f = fopen(argv[1], "wb");
+        if (f == NULL) return 2;
+        while ((got = fread(buf, 1, sizeof buf, src)) > 0) fwrite(buf, 1, got, f);
+        fclose(src);
+        fclose(f);
+        f = fopen(argv[1], "r+b");
+        if (f == NULL) return 2;
+        fo.f = f;
+        out.read = w_read;
+        out.write = w_write;
+        out.seek = w_seek;
+        out.tell = w_tell;
+        out.handle = &fo;
+        memset(&ap, 0, sizeof ap);
+        ap.secret = cp.secret;
+        ap.secret_len = cp.secret_len;
+        ap.chunk_limit = cp.chunk_limit;
+        ap.block_size = cp.block_size;
+        rc = bp_enc_open_append(&w, &out, &ap);
+    } else {
+        f = fopen(argv[1], "wb");
+        if (f == NULL) return 2;
+        fo.f = f;
+        out.write = w_write;
+        out.handle = &fo;
+        rc = bp_enc_create(&w, &out, &cp);
+    }
     if (rc != BP_OK) first_err = rc;
     for (; rc == BP_OK && i < argc; ) {
         unsigned char *name;
@@ -172,10 +256,15 @@ int main(int argc, char **argv)
     }
     if (rc == BP_OK) rc = bp_enc_finalize(w);
     if (rc != BP_OK && first_err == BP_OK) first_err = rc;
+    if (rc == BP_OK && append_src != NULL && f != NULL) {
+        bp_uint64 sz;
+        if (bp_enc_output_size(w, &sz) == BP_OK) { fflush(f); if (ftruncate(fileno(f), (off_t)sz.lo) != 0) first_err = BP_ERR_IO; }
+    }
     bp_enc_close(w);
-    fclose(f);
+    if (f != NULL) fclose(f);
     free(secret);
     free(salt);
+    if (use_sink) printf("VOLUMES %d\n", g_nvol);
     printf("STATUS %s\n", status_name(first_err));
     return 0;
 }

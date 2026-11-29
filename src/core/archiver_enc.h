@@ -71,9 +71,12 @@ int bp_enc_test_volumes(const bp_volume_source_t *src, const bp_enc_params_t *pa
 
 /* ---- writing (draft sections 3 to 7, 9) ------------------------------------------------------ */
 
-/* A writer for one single-volume archive written to a stream.  Frames are sealed in archive order with
- * bp_frame_seal (the entropy pool, or the test hook), as the entries are added.  After any error the writer
- * is unusable: discard the output.  Multi-volume sets and append follow in the next step. */
+/* A writer for one archive, written to a stream (one volume) or to a volume set through a bp_volume_sink_t.
+ * Frames are sealed in archive order with bp_frame_seal (the entropy pool, or the test hook), as the entries
+ * are added; placement follows the draft (a frame is never split across volumes; a block that does not fit
+ * is shortened to fill the volume when at least eov_min bytes remain).  After any error the writer is
+ * unusable: bp_enc_close abandons the set (the sink's finish() gets a failure status for the open volume).
+ * Append follows in the next step. */
 typedef struct bp_enc_writer bp_enc_writer_t;
 
 typedef struct {
@@ -90,8 +93,12 @@ typedef struct {
     bp_uint64     set_id;         /* zero: drawn from the entropy pool */
     const bp_uint8 *salt;         /* 16 bytes, or NULL: drawn from the entropy pool */
     bp_uint8      creator[4];     /* creator_os, creator_cpu, version major and minor (informational) */
+    const bp_volume_sink_t *sink; /* NULL: write one volume to the stream given to bp_enc_create */
+    bp_uint64     volume_size;    /* with a sink: the largest volume file (header and trailer included); zero = unlimited */
+    bp_uint32     eov_min;        /* shorten a block to end a volume when at least this much body space remains (0 = 512) */
 } bp_enc_create_t;
 
+/* io: the output stream, or NULL when p->sink is set (the writer then creates volume 0 itself). */
 int  bp_enc_create(bp_enc_writer_t **w, bp_io_t *io, const bp_enc_create_t *p);
 /* Store a file (method 0): the payload is read from file_io (file_size bytes); NULL for entries without data. */
 int  bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, bp_uint8 platform,
@@ -100,6 +107,26 @@ int  bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type,
  * bp_enc_create_t.block_size.  The suite's limit applies (draft 8.1). */
 int  bp_enc_set_block_size(bp_enc_writer_t *w, bp_uint32 block_size);
 int  bp_enc_finalize(bp_enc_writer_t *w);
+
+/* Append to a single-volume archive in place (draft 9, format 7 section 9.5).  io must be readable, writable
+ * and seekable.  The set is read and verified in full first (a failed verification, a wrong secret, a set of
+ * more than one volume: the same statuses as the reader, BP_ERR_VOLUME for several volumes); then the writer
+ * is positioned where the old table began, keeps the key header, set ID and salt, and the table chunks keep
+ * their records.  Add entries with bp_enc_add_entry and finish with bp_enc_finalize: the new table and end
+ * structure carry revision + 1.  A set that has reached the key-use budget (draft 9.1) must be rewritten
+ * (BP_ERR_KEY_BUDGET, also for revision 4,096).  Nothing is written if the verification fails. */
+typedef struct {
+    const bp_uint8 *secret;       /* the key (kdf 0) or the password bytes (kdf 1) */
+    bp_uint32       secret_len;
+    bp_uint32       block_size;   /* as bp_enc_create_t */
+    bp_uint32       chunk_limit;  /* as bp_enc_create_t */
+} bp_enc_append_t;
+
+int  bp_enc_open_append(bp_enc_writer_t **w, bp_io_t *io, const bp_enc_append_t *p);
+
+/* After a successful bp_enc_finalize on a stream writer: the archive's size in bytes (the caller truncates
+ * a file that was appended to in place when the new archive is shorter; it never is, unless nothing was added). */
+int  bp_enc_output_size(const bp_enc_writer_t *w, bp_uint64 *size);
 void bp_enc_close(bp_enc_writer_t *w);
 
 #endif /* BP_ARCHIVER_ENC_H */

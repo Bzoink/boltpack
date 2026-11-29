@@ -106,12 +106,15 @@ def build(spec):
                     lanes=spec.get("lanes", 0), salt=bytes.fromhex(spec["salt"]), set_id=spec["set_id"], seed=bytes.fromhex(spec["seed"]),
                     ctr0=spec["ctr0"], volume_size=spec.get("volume_size"), chunk_limit=spec.get("chunk_limit"), eov_min=spec.get("eov_min", 512))
     traces = [w.trace]
+    stages = [w]
     allents = ents(spec["entries"])
     for ap in spec.get("appends", []):
         new = ents(ap["entries"])
         w = B.append_set(w.volumes, new, secret, seed=bytes.fromhex(ap["seed"]), ctr0=ap["ctr0"], chunk_limit=spec.get("chunk_limit"))
         traces.append(w.trace)
+        stages.append(w)
         allents += new
+    w.stages = stages
     return w, secret, allents, traces
 
 
