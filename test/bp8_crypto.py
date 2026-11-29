@@ -58,13 +58,14 @@ def hu(aead, data, n):
     return ascon.xof128(data, n)
 
 def hk(aead, key32, label, data, n):
-    """Keyed, labelled hash (draft 2).  S1: BLAKE2b keyed with key32 over label || 0x00 || data.
-    S2: Ascon-CXOF128 with the label as customisation string over key32 || data || n (u32 LE),
-    n bytes: the idiom of KMAC, with the output length bound into the message."""
+    """Keyed, labelled hash (docs/encryption.md 2).  S1: BLAKE2b keyed with key32 over label || 0x00 || data.
+    S2: the Ascon designers' Ascon-Prf keyed with key32[0:16] over
+    len(label) u8 || label || n (u32 LE) || key32[16:32] || data, n bytes (1 to 64)."""
     assert len(key32) == 32 and 1 <= len(label) <= 64 and b"\0" not in label
     if aead == S1:
         return hashlib.blake2b(label + b"\0" + data, digest_size=n, key=key32).digest()
-    return ascon.cxof128(key32 + data + struct.pack("<I", n), n, label)
+    assert 1 <= n <= 64
+    return ascon.prf(key32[:16], bytes([len(label)]) + label + struct.pack("<I", n) + key32[16:] + data, n)
 
 def raw_seal(aead, key, nonce, ad, pt):
     if aead == S1:
@@ -134,14 +135,14 @@ def open_frame(aead, set8, k_seal, env, extra, nonce, ct, tag):
 # --- the entropy pool (docs/encryption.md 9.2) with no OS source: imported bytes, then draws
 
 def pool_model(imported, draws):
-    """State: 32 bytes.  Add: CXOF128(Z = "bp8/pool/add", M = state | source | len u32 | data | 32 as u32, 32).
-    Draw n: CXOF128(Z = "bp8/pool/out", M = state | ctr u64 | (n + 32) as u32, n + 32): first n returned, last 32 the new state."""
+    """State: 32 bytes, the key of the S2 keyed hash.  Add: state' = Hk(state, "bp8/pool/add", source | len u32 | data, 32).
+    Draw n (at most 32): Hk(state, "bp8/pool/out", ctr u64, n + 32): first n returned, last 32 the new state."""
     IMPORT = 3
-    msg = bytes(32) + bytes([IMPORT]) + struct.pack("<I", len(imported)) + imported + struct.pack("<I", 32)
-    state = ascon.cxof128(msg, 32, b"bp8/pool/add")
+    state = hk(S2, bytes(32), b"bp8/pool/add", bytes([IMPORT]) + struct.pack("<I", len(imported)) + imported, 32)
     ctr, out = 0, b""
     for n in draws:
-        block = ascon.cxof128(state + struct.pack("<Q", ctr) + struct.pack("<I", n + 32), n + 32, b"bp8/pool/out")
+        assert 0 <= n <= 32
+        block = hk(S2, state, b"bp8/pool/out", struct.pack("<Q", ctr), n + 32)
         out += block[:n]
         state = block[n:]
         ctr += 1

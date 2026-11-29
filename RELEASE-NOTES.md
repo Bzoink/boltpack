@@ -12,14 +12,17 @@
   `list`, `info`, `test`, `extract`, `create` (also with `-v` volume sets) and `add` work on encrypted archives;
   `delete` does not, and Fluff and the target profiles are not available for them. Exit status 3 means a secret is
   needed or wrong; status 4 means a secret was given for an archive that is not encrypted (refused unless
-  `--allow-plaintext`). Errors -18 to -22 were added to `bp_types.h`. An independent Python implementation of the
+  `--allow-plaintext`). The Ascon suite's keys, verifier and nonces come from the Ascon designers' own pseudo-random
+  function, Ascon-Prf (`ascon-c`, not part of NIST SP 800-232), which the C code reproduces on all 1,025 of the designers'
+  test vectors and against their reference code; the hedged nonce over a 32 KiB block takes 1,029 permutations. Errors
+  -18 to -22 were added to `bp_types.h`. An independent Python implementation of the
   format, written from [docs/encryption.md](docs/encryption.md) alone, and the C code agree byte for byte on
   twelve golden archives and on 80 tamper cases; the CLI has 139 checks, run natively and under AddressSanitizer and
   UBSan; the cryptographic layer passes the NIST/LWC, RFC 7693, RFC 9106 and XChaCha20-Poly1305 known-answer vectors, and
-  its Ascon half also ran on an emulated 8086 (DOSBox-X). **Limits, stated plainly:** no cryptographer has reviewed the design
-  (one construction, a keyed hash built on Ascon-CXOF128, is not covered by any standard), so the feature is
+  its S2 half (not the archive code) also ran on an emulated 8086 (DOSBox-X) and on emulated 68000 and 68030 machines (Hatari). **Limits, stated plainly:** no cryptographer has reviewed the design
+  (the way Ascon-Prf is used, and its data limits against this format's key-use budget, have not been checked by one), so the feature is
   experimental and the format may still change incompatibly; the number of entries, name lengths and compressed sizes
-  stay visible; a whole set cannot be detected rolling back to an older valid version of itself; a set copied and
+  stay visible; the Ascon suite gives 128-bit security even with a 256-bit key file; a whole set cannot be detected rolling back to an older valid version of itself; a set copied and
   then appended to in two places must be archived again; passwords outside a pinned Latin/Greek/Cyrillic subset of
   Unicode normalisation may not open an archive on another system. Nothing else reads format 8 yet (GUIs, Windows,
   macOS, retro and mini builds, `boltpack-recover`). Vendored code: Monocypher 4.0.3 (BSD-2-Clause or CC0-1.0) and

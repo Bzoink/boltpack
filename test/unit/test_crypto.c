@@ -205,8 +205,11 @@ static void test_pool(void)
     fresh(os_zero);
     CHECK(bp_random_bytes(buf, 0) == BP_CRYPTO_OK);
     CHECK(bp_random_bytes(NULL, 5) == BP_CRYPTO_E_ARG);
-    { bp_uint8 *big = (bp_uint8 *)malloc(100000); bp_uint8 *big2 = (bp_uint8 *)malloc(100000);
-      CHECK(bp_random_bytes(big, 100000) == 0 && bp_random_bytes(big2, 100000) == 0);
+    CHECK(bp_random_bytes(buf, 33) == BP_CRYPTO_E_ARG);              /* a draw is at most 32 bytes: one S2 keyed hash of n + 32 <= 64 */
+    { bp_uint8 *big = (bp_uint8 *)malloc(100000); bp_uint8 *big2 = (bp_uint8 *)malloc(100000); bp_uint32 o; int ok = 1;
+      for (o = 0; o < 100000; o += 32) { bp_uint32 n = 100000 - o < 32 ? 100000 - o : 32; if (bp_random_bytes(big + o, n) != 0) ok = 0; }
+      for (o = 0; o < 100000; o += 32) { bp_uint32 n = 100000 - o < 32 ? 100000 - o : 32; if (bp_random_bytes(big2 + o, n) != 0) ok = 0; }
+      CHECK(ok);
       CHECK(memcmp(big, big2, 100000) != 0);
       free(big); free(big2); }
 }

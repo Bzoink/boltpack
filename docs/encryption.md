@@ -5,9 +5,9 @@
 > Windows, macOS, DOS and retro command lines, the mini builds, `boltpack-recover`) reads only format 7 and refuses
 > a format 8 archive with `BP_ERR_VERSION` ("unsupported archive version").
 >
-> **No qualified cryptographer has reviewed this design.** It uses standard primitives (XChaCha20-Poly1305,
-> Argon2id, BLAKE2b, Ascon-AEAD128), but the way they are combined is new, and one part of it, the keyed hash
-> built on Ascon-CXOF128 (section 2), is not covered by any standard. The design has been examined by several
+> **No qualified cryptographer has reviewed this design.** It uses established primitives (XChaCha20-Poly1305,
+> Argon2id, BLAKE2b, Ascon-AEAD128), but the way they are combined is new, and for the Ascon suite the keyed
+> hash is the Ascon designers' own Ascon-Prf, which is published but **not part of NIST SP 800-232** (section 2). The design has been examined by several
 > independent AI-assisted reviews and by an independent byte-level reimplementation (the test oracle); that is
 > not a substitute for a human review. Until such a review has been done the feature stays labelled
 > experimental, **the format may still change in incompatible ways, and you should not rely on it as the only
@@ -133,14 +133,16 @@ whole volumes (availability), and can do the following, which **no offline file 
 
 ## A.7 Limits and cautions
 
-1. **Not reviewed.** See the status box. The keyed hash that derives S2's keys, verifier and nonces (section 2) is built
-   on Ascon-CXOF128 the way NIST builds KMAC from cSHAKE, but NIST has not defined it, and no cryptographer has checked
-   it. The open question for a specialist is whether the key-prefixed CXOF is a sound PRF and MAC at about 128-bit
-   security, with the five uses and labels of section 2 staying independent. The AI-assisted analyses found
-   no attack below 2^128 work and no flaw in the encoding; that is an argument, not a proof. Profile E1 (password,
-   XChaCha20-Poly1305, BLAKE2b, Argon2id) uses BLAKE2b's standard keyed mode for its subkeys and nonces and does not
-   depend on this point. The entropy pool is built on the CXOF in both profiles, but a flaw there would weaken
-   salts and nonce hedging, not expose keys.
+1. **Not reviewed.** See the status box. For the Ascon suite the keys, verifier and nonces come from the Ascon designers'
+   own pseudo-random function (Ascon-Prf, section 2), which is not part of the NIST standard, and the way it is used
+   here (an input encoding, the master key, the hedged nonce, the pool) has not been checked by a cryptographer. The
+   function itself matches the designers' reference code and all 1,025 of its published test vectors; what has not been
+   done is a human review of the use, and a comparison of the key-use limits of section 9.1 with the limits in the
+   designers' paper. The AI-assisted analyses of the earlier key-prefixed construction found no attack below 2^128
+   work, but they concern a design this format no longer uses. Profile E1 (password, XChaCha20-Poly1305, BLAKE2b,
+   Argon2id) uses BLAKE2b's standard keyed mode for its subkeys and nonces; its entropy pool uses the Ascon-Prf hash
+   described for S2, and a flaw there would weaken salts and nonce hedging, not expose keys. The Ascon suite gives
+   128-bit security even with a 256-bit key file.
 2. **A key file next to the archive protects nothing.** The key is the whole secret. A password gives you protection that depends on
    its strength: a short or common password is guessed offline at the Argon2id cost per try (about 0.12 s per try
    at the default profile and 0.68 s at `strong`, measured once on the development machine). Profile E2 has **no** key
@@ -169,16 +171,18 @@ whole volumes (availability), and can do the following, which **no offline file 
    Argon2id cost above 256 MiB, 8 passes or 4 lanes before any allocation; a header just under these limits still
    costs one key derivation (about 0.7 s and 256 MiB) before the program can tell the password is wrong.
 10. **Other programs.** Only the Linux CLI of an `ENABLE_ENCRYPTION=1` build reads format 8. A format 8 archive is
-    opened by nothing else yet. Nothing was run on big-endian systems or on the 16-bit builds as a whole; the S2 crypto layer
-    (not the archive code) has been run on an emulated 8086 under DOSBox-X and on a 68000 under Hatari, and its speed there
-    is an emulator figure, not a measurement of real hardware.
+    opened by nothing else yet. The archive code (reader, writer, CLI) has not been run on big-endian systems or on the 16-bit
+    builds. Only the S2 crypto layer has: on an emulated 8086 under DOSBox-X (both limb widths) and on an emulated 68000
+    and 68030 (big-endian) under Hatari, where the golden key derivations, sealed frames, commitments and entropy pool,
+    all computed with Ascon-Prf, pass. The 1,025 Ascon-Prf vectors themselves were run on 32-bit hosts, including builds
+    with 16-bit limbs, not in those emulators. Speeds there are emulator figures, not measurements of real hardware.
 
 ## A.8 What has been tested
 
 From a clean tree, `make crypto-test` runs, among others:
 
 - The cryptographic layer against published known-answer files: the NIST/LWC vectors for Ascon-AEAD128 (1,089 records),
-  Ascon-XOF128 (129) and Ascon-CXOF128 (1,089), the XChaCha20-Poly1305 vector of draft-irtf-cfrg-xchacha-03, the RFC 7693 BLAKE2b
+  Ascon-XOF128 (129) and the designers' Ascon-Prf (1,025), the XChaCha20-Poly1305 vector of draft-irtf-cfrg-xchacha-03, the RFC 7693 BLAKE2b
   and RFC 9106 Argon2id vectors, and a differential test of the C89 Ascon port against the upstream reference on random inputs.
 - An independent Python implementation of the whole format (`test/bp8_bytes.py`, `test/bp8_crypto.py`), written from
   Part B alone, that writes and reads twelve golden archive sets (the nine smaller ones are stored in
@@ -197,7 +201,7 @@ that the design is secure.
 | Code | Use | Licence |
 | --- | --- | --- |
 | Monocypher 4.0.3 (`src/core/crypto/vendor/monocypher`) | XChaCha20-Poly1305, BLAKE2b, Argon2id (suite S1) | BSD-2-Clause or CC0-1.0, at your choice |
-| ascon-c (`src/core/crypto/vendor/ascon-c`, commit 446347f) | the reference the C89 Ascon port is tested against; the library itself uses `bp_ascon_c89.c` | CC0-1.0 |
+| ascon-c (`src/core/crypto/vendor/ascon-c`, commit 446347f) | the reference the C89 Ascon port is tested against (AEAD and the designers' Ascon-Prf, `ref_prf/`) and the Ascon-Prf known answers; the library itself uses `bp_ascon_c89.c` | CC0-1.0 |
 
 Details and hashes: `src/core/crypto/VENDORED.md`.
 
@@ -232,7 +236,7 @@ format 7 reader already does.
 | AEAD | XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03; RFC 8439 construction) | Ascon-AEAD128 (NIST SP 800-232) |
 | Key / nonce / tag | 32 / 24 / 16 bytes | 16 / 16 / 16 bytes |
 | Hash `Hu(data, n)` (unkeyed) | BLAKE2b, digest size n | Ascon-XOF128 over `data`, n bytes, for every n (Hash256 is never used, so there is no n = 32 special case) |
-| Keyed hash `Hk(key32, label, data, n)` | BLAKE2b with key `key32`, digest size n, over `label ‖ 00 ‖ data` | Ascon-CXOF128 with customisation string `label`, over `key32 ‖ data ‖ n`, n bytes (`n` as a u32 little-endian) |
+| Keyed hash `Hk(key32, label, data, n)` | BLAKE2b with key `key32`, digest size n, over `label ‖ 00 ‖ data` | Ascon-Prf (the designers' PRF, not in SP 800-232) keyed with `key32[0..16)` over `len(label) u8 ‖ label ‖ n u32 ‖ key32[16..32) ‖ data`, n bytes (1 to 64) |
 
 Defined (`kdf`, `aead`) pairs, and no others:
 
@@ -247,9 +251,20 @@ A reader that does not recognise or does not implement the pair returns
 **Every format 8 reader MUST implement S2 with `kdf` 0.** S1 and Argon2id are
 optional: a build without S1 refuses every S1 archive with `BP_ERR_UNSUPPORTED_CIPHER`, and a 16-bit build has no S1 and no Argon2id.
 
-**The keyed hash of S2.** SP 800-232 has no MAC, PRF or KDF. S2 builds `Hk` from the standardised customised XOF the way NIST builds KMAC from cSHAKE: the label is the customisation string `Z` of Ascon-CXOF128 (1 to 64 bytes, no terminator; domain separation is in the standard's own mechanism, not in bytes of the message), the message is the 32-byte key, then the data, then the output length `n` as a u32 little-endian (so outputs of different lengths are unrelated), and `n` bytes are squeezed. S1 uses BLAKE2b's standardised keyed mode (RFC 7693) over `label ‖ 00 ‖ data`; the digest size is already part of its parameters. `Hu` (unkeyed) is used only for hashes over public values (the `commit` and `table_hash` over frame tags); the entropy pool follows the same pattern as `Hk` with its state as the key (section 9.2). The S1 form hashes `label ‖ 00 ‖ data`, so **a label must never contain a 00 byte** (all labels here are ASCII text without one; future labels must stay that way; the library rejects a label containing 00 for both suites). The key is always exactly 32 bytes (four whole 8-byte blocks of the sponge) and the label is 1 to 64 bytes: a variable-length key or a longer label would need a length prefix and padding as KMAC has, and is out of scope; `n` is a fixed 4-byte value, so no self-delimiting encoding is needed. (SP 800-232 section 5.2 allows a customisation string of up to 256 bytes; the 64-byte cap is this design's own.) The standard's own suggestion for output-length separation is to encode the length into the customisation string; this design instead appends `n` to the message, KMAC style. Both break the prefix property of the XOF (checked: the 16-byte output is not the first half of the 32-byte one), but this is a second deviation from the standard's idiom. The label strings used: `bp8/master`, `bp8/seal`, `bp8/nonce-key` (deriving `k_nonce`), `bp8/hedge` (the hedged nonce), `bp8/verify` (and `bp8/pool/add`, `bp8/pool/out` inside the pool). Every keyed function has a label of its own.
+**The keyed hash of S2.** SP 800-232 has no MAC, PRF or KDF. For `Hk` S2 uses the Ascon designers' own pseudo-random function, **Ascon-Prf** ([ascon-c](https://github.com/ascon/ascon-c), `crypto_auth/asconprfv13`, pinned to commit 446347f): a 16-byte key, input absorbed 32 bytes per permutation, output squeezed 16 bytes per permutation, 12-round permutation throughout. It is published and analysed by its designers (Dobraunig, Eichlseder, Mendel and Schläffer, "Ascon PRF, MAC, and Short-Input MAC", ePrint 2021/1574) but is **not standardised**: the repository itself lists it as not standardized yet, and NIST has said it is considering a MAC and a PRF of its own, which may differ. Then
 
-*Security argument and its status.* The argument is the generic keyed-sponge one (capacity 256 bits, 32-byte key as message prefix), whose bound is about 2^(c/2) = 2^128 in the total number of permutation calls for PRF distinguishing, **plus an analogy** to KMAC. `Hk` is an *outer-keyed* sponge (the key is a message prefix), which is not the construction KMAC uses (a bytepadded, length-prefixed key); the analogy is heuristic, not a reduction. Two different properties are relied on: PRF security of the keys and verifier (about 2^128 work) and, for the nonce, **collision resistance of the 128-bit output** (about 2^64 queries; the nonce collision probability for `q` seals is about `q^2 / 2^129`). Independent AI-assisted analyses reached the same estimate and a tight generic distinguisher at that bound: with the key in the message prefix the capacity is not touched by the key, so about 2^128 chosen-data queries at one label find two inputs whose states have equal 256-bit capacities after a block and then stay synchronised under any common suffix. That is the capacity birthday bound for c = 256, the 128-bit target this design claims, and it recovers no key. **The construction has not been reviewed by a cryptographer; that review is a condition for leaving "experimental" status.** Two rules follow and are part of the format: **the output length and the label are fixed by each use and never taken from untrusted input** (a verifier compares a tag of one fixed length; `n` = 0 is not a valid use and the library refuses it), and a **public output of `Hk` is a pseudorandom-function observation**: the stored verifier and nonces let anyone test a candidate key, so "the master is pseudorandom given its verifier" is not a claim of this format; the claim is that recovering a high-entropy master from them is infeasible (about 2^128 candidates pass a 16-byte verifier, so a hit proves nothing without more known outputs).
+```text
+Hk(key32, label, data, n) = Ascon-Prf( key   = key32[0, 16),
+                                       input = len(label) u8 ‖ label ‖ n u32 ‖ key32[16, 32) ‖ data,
+                                       n bytes )                                         1 <= n <= 64
+```
+
+- **One 32-byte key width for both suites.** The first half of the key keys the PRF and the second half is part of its input, so neither half is ignored. The strength is that of a 128-bit key, which is also the width of the Ascon AEAD key: a 256-bit key file gives S2 no more than 128-bit security. (S1 uses all 256 bits through BLAKE2b.)
+- **The input encoding is unambiguous**: the label length comes first, `n` and the key half have fixed widths, and only `data` is open-ended. `n` is part of the input, so outputs of different lengths are unrelated (the PRF alone would make a short output a prefix of a longer one). The label separates the uses (`bp8/master`, `bp8/seal`, `bp8/nonce-key`, `bp8/hedge`, `bp8/verify`, and `bp8/pool/add`, `bp8/pool/out` for the pool); it is 1 to 64 bytes and, for both suites, contains no 00 byte (S1 hashes `label ‖ 00 ‖ data`, where a 00 inside the label would blur the boundary; the library rejects it for both suites).
+- **Outputs are at most 64 bytes** because the reference implementation and its known answers stop there. Nothing beyond what the designers' test vectors cover is used.
+- **S1** is unchanged: BLAKE2b's standardised keyed mode (RFC 7693) over `label ‖ 00 ‖ data`, digest size n. `Hu` (unkeyed) is used only for hashes over public values (the `commit` and `table_hash` over frame tags).
+
+*What has been checked, and what has not.* The C code and an independent Python implementation each reproduce all 1,025 known answers of the designers' reference implementation (`test/reference/encryption/LWC_PRF_KAT_128_512.txt`), and the C code agrees with the designers' reference `prf.c` on random keys, inputs, chunked absorbs and split squeezes in all three word-width builds. That shows the **function** is the designers' function. The security claim and its limits (a bound on the amount of data per key, and what holds with many keys) are the paper's, which this document does not restate; **the key-use budget of section 9.1 has not yet been compared with them**. The remaining parts that no specialist has reviewed are the input encoding above, the use of the PRF for the master key, the nonce and the verifier, and the pool built on it. Two rules are part of the format: **the output length and the label are fixed by each use and never taken from untrusted input** (a verifier compares a tag of one fixed length; `n` = 0 is not a valid use and the library refuses it), and a **public output of `Hk` is a pseudorandom-function observation**: the stored verifier and nonces let anyone test a candidate key, so "the master is pseudorandom given its verifier" is not a claim of this format; the claim is that recovering a high-entropy master from them is infeasible (a 16-byte verifier is passed by about 2^128 wrong candidates, so a hit proves nothing without more known outputs). **A review by a cryptographer remains a condition for leaving "experimental" status.**
 
 ## 3. Key header (52 bytes)
 
@@ -711,21 +726,19 @@ the counts.
 
 The pool is writer-side and is never stored, so two implementations need not share it to read each other's archives; it is
 specified here because every nonce, salt and set ID depends on it and so that an independent implementation (and the review
-vectors) can be checked. All hashing is **Ascon-CXOF128 whatever the archive's suite** (the pool does not use BLAKE2b).
+vectors) can be checked. All hashing is the **S2 keyed hash `Hk` (Ascon-Prf, section 2) whatever the archive's suite** (the pool does not use BLAKE2b); its 32-byte state is the key.
 
 ```text
 state   32 bytes, all zero at start          ctr  u64, 0 at start (counts draws)
 source ids: OS 1, HW 2, IMPORT 3, GATHER 4, WEAK 5
 
-add(source, data):    state' = CXOF128(Z = "bp8/pool/add",
-                                       M = state ‖ source u8 ‖ len(data) u32 ‖ data ‖ 32 as u32, 32 bytes)
+add(source, data):    state' = Hk(state, "bp8/pool/add", source u8 ‖ len(data) u32 ‖ data, 32)
 
-draw(n):              block  = CXOF128(Z = "bp8/pool/out",
-                                       M = state ‖ ctr u64 ‖ [32 fresh OS bytes] ‖ (n + 32) as u32, n + 32 bytes)
+draw(n), n <= 32:     block  = Hk(state, "bp8/pool/out", ctr u64 ‖ [32 fresh OS bytes], n + 32)
                       output = block[0, n)           state' = block[n, n + 32)           ctr' = ctr + 1
 ```
 
-The 32 fresh OS bytes are present only where the build has an OS source (they are absent in the test vectors, which model a pool without one). A draw of n bytes is **one** CXOF call; drawing 70 bytes is not the same as drawing 32 and then 38.
+The 32 fresh OS bytes are present only where the build has an OS source (they are absent in the test vectors, which model a pool without one). A draw of n bytes is **one** `Hk` call of n + 32 bytes, so a draw is at most 32 bytes (a longer request is several draws, and the library refuses a single one above 32: no output beyond the 64 bytes the Ascon-Prf known answers cover is used). Drawing 20 bytes is not the same as drawing 10 and then 10.
 `import(data)` is `add(IMPORT, data)` with credit bookkeeping, which never changes any output. The `ctr` of a draw never wraps (a draw at the maximum is refused). **Credit** decides only whether
 a writer may draw: a draw for a nonce, salt or set ID needs 128 bits of credit and one for a secret key needs 256; the OS source counts 256,
 hardware 128, imported bytes 8 bits per byte up to 256 (one credit per distinct buffer, at most eight credited buffers), timing
@@ -752,12 +765,12 @@ mtime 1700000000, flags `0xC1A4`). The volume has these parts (offsets within th
 | Offset | Size | Part | Contents |
 | --- | --- | --- | --- |
 | 0 | 32 | volume header | `42 4F 4C 54` "BOLT", version `08 00`, flags `00 00`, set ID `88 77 66 55 44 33 22 11`, volume 0, creator `01 01 01 00`, 6 zero bytes, CRC-32 `36 F2 B4 E8` |
-| 32 | 52 | key header | "BKEY", key_version 1, kdf 0, aead 2, slot_count 1, m 0, t 0, lanes 0, norm_version 0, salt `30…3F`, verifier `AA 98 23 4C 5C C2 EF EE 4D FE DB A0 9F 65 6E 15`, CRC-32 |
-| 84 | 80 | entry header frame | envelope `01 00 00 00 44 00 00 00` (len 68 = 16 + 36 + 16), nonce `99 1E FF F7 2B 49 42 0C C5 7D 5F D5 5C 8A F5 82`, 36 ciphertext bytes, 16-byte tag, fcrc |
+| 32 | 52 | key header | "BKEY", key_version 1, kdf 0, aead 2, slot_count 1, m 0, t 0, lanes 0, norm_version 0, salt `30…3F`, verifier `5B 68 57 D7 2E 1F D0 49 23 22 D1 E7 FA 51 10 B0`, CRC-32 |
+| 84 | 80 | entry header frame | envelope `01 00 00 00 44 00 00 00` (len 68 = 16 + 36 + 16), nonce `6A 0C BB EC BF 11 46 81 76 22 B6 8C 56 ED 21 B8`, 36 ciphertext bytes, 16-byte tag, fcrc |
 | 164 | 69 | block frame | envelope `02 01 00 00 39 00 00 00` (last-block flag set, len 57), plaintext `11 00 00 00 11 00 00 00` + the 17 bytes (orig 17, comp 17); AAD tail = entry_id (the header nonce) ‖ block_index 0 |
 | 233 | 60 | entry trailer frame | envelope `03 00 00 00 30 00 00 00`, plaintext `compressed_size` 69, `block_count` 1, `payload_crc` `7F 61 17 0D` (the 16 bytes `45 00 00 00 00 00 00 00 01 00 00 00 7F 61 17 0D`); AAD tail = entry_id ‖ block_count 1 |
 | 293 | 134 | table chunk frame | envelope `04 00 00 00 7A 00 00 00` (len 122), plaintext 90 bytes: `TBLT`, entry_count 1, total_orig 17, then the record (name_len 9, `hello.txt`, orig 17, comp 69, type 0, platform 1, mtime, volume 0, offset 84, method 0, header_size 80, checksum, flags, commit 16 bytes = `Hu(tag of the 3 entry frames, 16)`); AAD tail = chunk_index 0, chunk_count 1, revision 0 |
-| 427 | 96 | end structure | end_nonce 16, end_tag 16, table_hash 16 (`Hu` of the one chunk tag), end record 48: set ID, volume_count 1, table_volume 0, table_crc `1C DF 44 21`, table_offset 293, table_size 134, entry_count 1, revision 0, end_crc, "TLOB" |
+| 427 | 96 | end structure | end_nonce 16, end_tag 16, table_hash 16 (`Hu` of the one chunk tag), end record 48: set ID, volume_count 1, table_volume 0, table_crc `1C DF 44 21` (a frame followed by its own CRC-32 always has the CRC-32 `2144DF1C`, so for a table of one chunk this value is a constant), table_offset 293, table_size 134, entry_count 1, revision 0, end_crc, "TLOB" |
 | 523 | 32 | volume trailer | set ID, volume 0, flags 1 (last), reserved 0, volume_size 555, CRC-32, "BVOL" |
 
 The fixture's bytes are `test/reference/encryption/archives/hand-s2.vol0.bp8`; the sizes, the record offsets (84 for the entry, 293 for the table) and the

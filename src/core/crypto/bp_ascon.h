@@ -40,11 +40,24 @@ typedef struct {
 
 void bp_xof_init(bp_xof *x);
 
-/* Ascon-CXOF128 (SP 800-232): like bp_xof_init, but customised by the string z of at most 256
- * bytes (0 on success, -1 if zlen is larger).  The message is then absorbed and the output
- * squeezed with bp_xof_absorb and bp_xof_squeeze, exactly as for the XOF. */
-int bp_cxof_init(bp_xof *x, const bp_uint8 *z, bp_uint32 zlen);
 void bp_xof_absorb(bp_xof *x, const bp_uint8 *data, bp_uint32 len);
 void bp_xof_squeeze(bp_xof *x, bp_uint8 *out, bp_uint32 len);
+
+/* Ascon-Prf, the Ascon designers' pseudo-random function (ascon-c crypto_auth/asconprfv13, not part of
+ * SP 800-232): a 16-byte key, input absorbed 32 bytes per permutation, output squeezed 16 bytes per
+ * permutation, p12 throughout.  Incremental like the XOF: init with the key, absorb any number of times,
+ * then squeeze any number of times (absorbing after the first squeeze is undefined).  The reference
+ * implementation and its known-answer file cover outputs of up to 64 bytes; the crypto layer stays
+ * within that.  Same size and alignment as bp_xof, so a context can hold either. */
+typedef struct {
+    bp_uint32 s[10];     /* the five 64-bit state words as (lo, hi) pairs */
+    bp_uint8  buf[8];    /* the partial 8-byte input word */
+    bp_uint32 pos;       /* absorbing: bytes of the current 32-byte block (0 to 31); squeezing: bytes used of the 16-byte output block */
+    bp_uint32 squeezing; /* 0 while absorbing, 1 after the first squeeze */
+} bp_prf;
+
+void bp_prf_init(bp_prf *p, const bp_uint8 key[16]);
+void bp_prf_absorb(bp_prf *p, const bp_uint8 *data, bp_uint32 len);
+void bp_prf_squeeze(bp_prf *p, bp_uint8 *out, bp_uint32 len);
 
 #endif /* BP_ASCON_H */

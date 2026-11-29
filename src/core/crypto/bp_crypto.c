@@ -16,6 +16,7 @@
 
 #define BP_MAX_PARTS 10
 #define BP_LABEL_MAX 64
+#define BP_PRF_MAX_OUT 64   /* longest S2 keyed output: what the Ascon-Prf known answers cover */
 
 /* the state of bp_hash_ctx must be 8-byte aligned (BLAKE2b has 64-bit members) */
 typedef char bp_hash_ctx_state_aligned[(offsetof(bp_hash_ctx, w) % 8 == 0) ? 1 : -1];
@@ -23,8 +24,8 @@ typedef char bp_hash_ctx_state_aligned[(offsetof(bp_hash_ctx, w) % 8 == 0) ? 1 :
 /* the S2 hash state must fit the shared bp_hash_ctx storage */
 typedef char bp_xof_fits_hash_ctx[(sizeof(bp_xof) <= sizeof(((bp_hash_ctx *)0)->w)) ? 1 : -1];
 
-/* Hash labels, without a terminator (S1 hashes a 0x00 after the label, S2 uses the label as the
- * CXOF customisation string).  L_AAD is different: it is AAD data and keeps its NUL. */
+/* Hash labels, without a terminator (S1 hashes a 0x00 after the label, S2 puts the label length
+ * before it).  L_AAD is different: it is AAD data and keeps its NUL. */
 static const bp_uint8 L_MASTER[] = "bp8/master";
 static const bp_uint8 L_SEAL[]   = "bp8/seal";
 static const bp_uint8 L_NONCE[]  = "bp8/nonce-key";   /* derives k_nonce from the master key */
@@ -99,10 +100,25 @@ int bp_frame_body_limits(int aead, int kind, bp_uint32 *min_len, bp_uint32 *max_
 
 /* ---- hashes ------------------------------------------------------------- */
 
-/* Keyed hashes (draft 2).  S1: BLAKE2b keyed with key32 over label || 0x00 || data, digest size
- * outlen.  S2: Ascon-CXOF128 customised by the label (no terminator), over key32 || data ||
- * outlen as a 32-bit little-endian number, outlen bytes (the output length is bound into the
- * message, as KMAC does, so outputs of different lengths are unrelated). */
+/* Keyed hashes (docs/encryption.md 2).  S1: BLAKE2b keyed with key32 over label || 0x00 || data, digest
+ * size outlen.  S2: the designers' Ascon-Prf keyed with the first 16 bytes of key32, over
+ *     label_len (1 byte) || label || outlen (u32 LE) || key32[16..32) || data,
+ * outlen bytes, at most BP_PRF_MAX_OUT (64): the range of the reference implementation's known answers.
+ * The encoding is unambiguous (the label length comes first, the output length has a fixed width, and the
+ * key half has a fixed length) and binds the output length, so outputs of different lengths are unrelated. */
+/* the start of every keyed S2 hash: Ascon-Prf keyed with key32[0..16), then label_len, label, outlen, key32[16..32) */
+static void prf_start(bp_prf *x, const bp_uint8 *key32, const bp_uint8 *label, bp_uint32 label_len, bp_uint32 outlen)
+{
+    bp_uint8 b[5];
+    bp_prf_init(x, key32);
+    b[0] = (bp_uint8)label_len;
+    bp_prf_absorb(x, b, 1);
+    bp_prf_absorb(x, label, label_len);
+    bp_write_le32(b, outlen);
+    bp_prf_absorb(x, b, 4);
+    bp_prf_absorb(x, key32 + 16, 16);
+}
+
 static int hash_parts(int aead, const bp_uint8 *key32, const bp_uint8 *label, bp_uint32 label_len,
                       const bp_part *parts, int nparts, bp_uint8 *out, bp_uint32 outlen)
 {
@@ -116,18 +132,20 @@ static int hash_parts(int aead, const bp_uint8 *key32, const bp_uint8 *label, bp
     if (key32 != NULL && memchr(label, 0, label_len) != NULL) return BP_CRYPTO_E_ARG;   /* S1 hashes label || 00 || data: a 00 in the label would blur the boundary */
     if (!bp_suite_available(aead)) return BP_CRYPTO_E_UNSUPPORTED;
     if (aead == BP_SUITE_S2) {
-        bp_xof x;
-        bp_uint8 ol[4];
         if (key32 != NULL) {
-            if (bp_cxof_init(&x, label, label_len) != 0) return BP_CRYPTO_E_ARG;
-            bp_xof_absorb(&x, key32, 32);
+            bp_prf x;
+            if (outlen > BP_PRF_MAX_OUT) return BP_CRYPTO_E_ARG;
+            prf_start(&x, key32, label, label_len, outlen);
+            for (i = 0; i < nparts; i++) bp_prf_absorb(&x, parts[i].p, parts[i].n);
+            bp_prf_squeeze(&x, out, outlen);
+            bp_wipe(&x, (bp_uint32)sizeof x);
         } else {
+            bp_xof x;
             bp_xof_init(&x);
+            for (i = 0; i < nparts; i++) bp_xof_absorb(&x, parts[i].p, parts[i].n);
+            bp_xof_squeeze(&x, out, outlen);
+            bp_wipe(&x, (bp_uint32)sizeof x);
         }
-        for (i = 0; i < nparts; i++) bp_xof_absorb(&x, parts[i].p, parts[i].n);
-        if (key32 != NULL) { bp_write_le32(ol, outlen); bp_xof_absorb(&x, ol, 4); }
-        bp_xof_squeeze(&x, out, outlen);
-        bp_wipe(&x, (bp_uint32)sizeof x);
         return BP_CRYPTO_OK;
     }
 #ifdef BP_CRYPTO_S1
@@ -164,6 +182,7 @@ int bp_hash_init(bp_hash_ctx *c, int aead, const bp_uint8 *key32, const bp_uint8
                  bp_uint32 label_len, bp_uint32 outlen)
 {
     if (c == NULL || outlen == 0) return BP_CRYPTO_E_ARG;
+    if (key32 != NULL && aead == BP_SUITE_S2 && outlen > BP_PRF_MAX_OUT) return BP_CRYPTO_E_ARG;
     if (key32 == NULL ? (label != NULL || label_len != 0) : (label == NULL || label_len == 0 || label_len > BP_LABEL_MAX))
         return BP_CRYPTO_E_ARG;
     if (key32 != NULL && memchr(label, 0, label_len) != NULL) return BP_CRYPTO_E_ARG;   /* S1 hashes label || 00 || data: a 00 in the label would blur the boundary */
@@ -173,12 +192,8 @@ int bp_hash_init(bp_hash_ctx *c, int aead, const bp_uint8 *key32, const bp_uint8
     c->outlen = outlen;
     c->keyed = key32 != NULL;
     if (aead == BP_SUITE_S2) {
-        if (key32 != NULL) {
-            if (bp_cxof_init((bp_xof *)c->w, label, label_len) != 0) return BP_CRYPTO_E_ARG;
-            bp_xof_absorb((bp_xof *)c->w, key32, 32);
-        } else {
-            bp_xof_init((bp_xof *)c->w);
-        }
+        if (key32 != NULL) prf_start((bp_prf *)c->w, key32, label, label_len, outlen);
+        else bp_xof_init((bp_xof *)c->w);
         return BP_CRYPTO_OK;
     }
 #ifdef BP_CRYPTO_S1
@@ -197,7 +212,10 @@ int bp_hash_init(bp_hash_ctx *c, int aead, const bp_uint8 *key32, const bp_uint8
 void bp_hash_update(bp_hash_ctx *c, const bp_uint8 *data, bp_uint32 len)
 {
     if (len == 0) return;
-    if (c->aead == BP_SUITE_S2) bp_xof_absorb((bp_xof *)c->w, data, len);
+    if (c->aead == BP_SUITE_S2) {
+        if (c->keyed) bp_prf_absorb((bp_prf *)c->w, data, len);
+        else bp_xof_absorb((bp_xof *)c->w, data, len);
+    }
 #ifdef BP_CRYPTO_S1
     else if (c->aead == BP_SUITE_S1) bp_s1_hash_update(c->w, data, len);
 #endif
@@ -206,12 +224,8 @@ void bp_hash_update(bp_hash_ctx *c, const bp_uint8 *data, bp_uint32 len)
 void bp_hash_final(bp_hash_ctx *c, bp_uint8 *out)
 {
     if (c->aead == BP_SUITE_S2) {
-        if (c->keyed) {
-            bp_uint8 ol[4];
-            bp_write_le32(ol, c->outlen);
-            bp_xof_absorb((bp_xof *)c->w, ol, 4);
-        }
-        bp_xof_squeeze((bp_xof *)c->w, out, c->outlen);
+        if (c->keyed) bp_prf_squeeze((bp_prf *)c->w, out, c->outlen);
+        else bp_xof_squeeze((bp_xof *)c->w, out, c->outlen);
     }
 #ifdef BP_CRYPTO_S1
     else if (c->aead == BP_SUITE_S1) bp_s1_hash_final(c->w, out);

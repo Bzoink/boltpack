@@ -295,33 +295,33 @@ int bp_ascon_aead_open(const bp_uint8 key[16], const bp_uint8 nonce[16],
 
 /* ---- XOF128 ---------------------------------------------------------------- */
 
-/* bp_xof keeps the state as ten bp_uint32 (lo, hi) pairs whatever the limb width */
-static void xof_load(const bp_xof *x, astate *s)
+/* bp_xof and bp_prf keep the state as ten bp_uint32 (lo, hi) pairs whatever the limb width */
+static void st_load(const bp_uint32 *sv, astate *s)
 {
     unsigned i;
     for (i = 0; i < 5; i++) {
 #ifdef BP_ASCON_WORD16
-        s->x[i][0] = LOW(x->s[2 * i] & 0xFFFFUL);
-        s->x[i][1] = LOW((x->s[2 * i] >> 16) & 0xFFFFUL);
-        s->x[i][2] = LOW(x->s[2 * i + 1] & 0xFFFFUL);
-        s->x[i][3] = LOW((x->s[2 * i + 1] >> 16) & 0xFFFFUL);
+        s->x[i][0] = LOW(sv[2 * i] & 0xFFFFUL);
+        s->x[i][1] = LOW((sv[2 * i] >> 16) & 0xFFFFUL);
+        s->x[i][2] = LOW(sv[2 * i + 1] & 0xFFFFUL);
+        s->x[i][3] = LOW((sv[2 * i + 1] >> 16) & 0xFFFFUL);
 #else
-        s->x[i][0] = x->s[2 * i];
-        s->x[i][1] = x->s[2 * i + 1];
+        s->x[i][0] = sv[2 * i];
+        s->x[i][1] = sv[2 * i + 1];
 #endif
     }
 }
 
-static void xof_store(bp_xof *x, const astate *s)
+static void st_store(bp_uint32 *sv, const astate *s)
 {
     unsigned i;
     for (i = 0; i < 5; i++) {
 #ifdef BP_ASCON_WORD16
-        x->s[2 * i] = (bp_uint32)s->x[i][0] | ((bp_uint32)s->x[i][1] << 16);
-        x->s[2 * i + 1] = (bp_uint32)s->x[i][2] | ((bp_uint32)s->x[i][3] << 16);
+        sv[2 * i] = (bp_uint32)s->x[i][0] | ((bp_uint32)s->x[i][1] << 16);
+        sv[2 * i + 1] = (bp_uint32)s->x[i][2] | ((bp_uint32)s->x[i][3] << 16);
 #else
-        x->s[2 * i] = s->x[i][0];
-        x->s[2 * i + 1] = s->x[i][1];
+        sv[2 * i] = s->x[i][0];
+        sv[2 * i + 1] = s->x[i][1];
 #endif
     }
 }
@@ -334,49 +334,11 @@ void bp_xof_init(bp_xof *x)
     w_const(s.x[0], 0x00CC0003UL, 0x00000800UL);
     for (i = 1; i < 5; i++) { unsigned l; for (l = 0; l < NL; l++) s.x[i][l] = 0; }
     p12(&s);
-    xof_store(x, &s);
+    st_store(x->s, &s);
     memset(x->buf, 0, sizeof x->buf);
     x->pos = 0;
     x->squeezing = 0;
     bp_wipe(&s, (bp_uint32)sizeof s);
-}
-
-/* a 32-bit value as a 64-bit word */
-static void w_from_u32(word w, bp_uint32 v)
-{
-    unsigned i;
-    for (i = 0; i < NL; i++)
-        w[i] = (i * AW_BITS < 32) ? LOW((v >> (i * AW_BITS)) & AW_MASK) : (aw)0;
-}
-
-int bp_cxof_init(bp_xof *x, const bp_uint8 *z, bp_uint32 zlen)
-{
-    astate s;
-    word a;
-    unsigned i;
-    if (zlen > 256) return -1;
-    /* Ascon-CXOF128 IV 0x0000080000cc0004 */
-    w_const(s.x[0], 0x00CC0004UL, 0x00000800UL);
-    for (i = 1; i < 5; i++) { unsigned l; for (l = 0; l < NL; l++) s.x[i][l] = 0; }
-    p12(&s);
-    w_from_u32(a, zlen * 8UL);             /* the length of z in bits */
-    w_xor(s.x[0], a);
-    p12(&s);
-    while (zlen >= 8) {
-        w_load(a, z, 8); w_xor(s.x[0], a);
-        p12(&s);
-        z += 8; zlen -= 8;
-    }
-    w_load(a, z, zlen); w_xor(s.x[0], a);
-    w_pad(s.x[0], zlen);
-    p12(&s);
-    xof_store(x, &s);
-    memset(x->buf, 0, sizeof x->buf);
-    x->pos = 0;
-    x->squeezing = 0;
-    bp_wipe(&s, (bp_uint32)sizeof s);
-    bp_wipe(a, (bp_uint32)sizeof a);
-    return 0;
 }
 
 void bp_xof_absorb(bp_xof *x, const bp_uint8 *data, bp_uint32 len)
@@ -384,7 +346,7 @@ void bp_xof_absorb(bp_xof *x, const bp_uint8 *data, bp_uint32 len)
     astate s;
     word a;
     if (x->squeezing || len == 0) return;
-    xof_load(x, &s);
+    st_load(x->s, &s);
     while (len > 0) {
         if (x->pos == 0 && len >= 8) {
             w_load(a, data, 8); w_xor(s.x[0], a);
@@ -402,7 +364,7 @@ void bp_xof_absorb(bp_xof *x, const bp_uint8 *data, bp_uint32 len)
             }
         }
     }
-    xof_store(x, &s);
+    st_store(x->s, &s);
     bp_wipe(&s, (bp_uint32)sizeof s);
     bp_wipe(a, (bp_uint32)sizeof a);
 }
@@ -411,7 +373,7 @@ void bp_xof_squeeze(bp_xof *x, bp_uint8 *out, bp_uint32 len)
 {
     astate s;
     word a;
-    xof_load(x, &s);
+    st_load(x->s, &s);
     if (!x->squeezing) {
         w_load(a, x->buf, x->pos); w_xor(s.x[0], a);
         w_pad(s.x[0], x->pos);
@@ -429,7 +391,84 @@ void bp_xof_squeeze(bp_xof *x, bp_uint8 *out, bp_uint32 len)
         memcpy(out, blk + x->pos, take);
         x->pos += take; out += take; len -= take;
     }
-    xof_store(x, &s);
+    st_store(x->s, &s);
+    bp_wipe(&s, (bp_uint32)sizeof s);
+    bp_wipe(a, (bp_uint32)sizeof a);
+}
+
+/* ---- Ascon-Prf (ascon-c crypto_auth/asconprfv13) ---------------------------- */
+
+/* Initial value 0x0010200000cc0006: variant 6 | 12 << 16 | 12 << 20 | 32 << 40 | 16 << 48 (the input rate 32 bytes
+ * and the output rate 16 bytes in the top words).  x1 and x2 take the key, x3 and x4 are zero. */
+void bp_prf_init(bp_prf *p, const bp_uint8 key[16])
+{
+    astate s;
+    unsigned i;
+    w_const(s.x[0], 0x00CC0006UL, 0x00102000UL);
+    w_load(s.x[1], key, 8);
+    w_load(s.x[2], key + 8, 8);
+    for (i = 3; i < 5; i++) { unsigned l; for (l = 0; l < NL; l++) s.x[i][l] = 0; }
+    p12(&s);
+    st_store(p->s, &s);
+    memset(p->buf, 0, sizeof p->buf);
+    p->pos = 0;
+    p->squeezing = 0;
+    bp_wipe(&s, (bp_uint32)sizeof s);
+}
+
+void bp_prf_absorb(bp_prf *p, const bp_uint8 *data, bp_uint32 len)
+{
+    astate s;
+    word a;
+    if (p->squeezing || len == 0) return;
+    st_load(p->s, &s);
+    while (len > 0) {
+        unsigned off = (unsigned)(p->pos & 7U);
+        if (off == 0 && len >= 8) {
+            w_load(a, data, 8); w_xor(s.x[p->pos >> 3], a);
+            p->pos += 8; data += 8; len -= 8;
+            if (p->pos == 32) { p12(&s); p->pos = 0; }
+        } else {
+            bp_uint32 take = 8 - off;
+            if (take > len) take = len;
+            memcpy(p->buf + off, data, take);
+            p->pos += take; data += take; len -= take;
+            if ((p->pos & 7U) == 0) {       /* the buffered word is complete */
+                w_load(a, p->buf, 8); w_xor(s.x[(p->pos - 8) >> 3], a);
+                if (p->pos == 32) { p12(&s); p->pos = 0; }
+            }
+        }
+    }
+    st_store(p->s, &s);
+    bp_wipe(&s, (bp_uint32)sizeof s);
+    bp_wipe(a, (bp_uint32)sizeof a);
+}
+
+void bp_prf_squeeze(bp_prf *p, bp_uint8 *out, bp_uint32 len)
+{
+    astate s;
+    word a;
+    st_load(p->s, &s);
+    if (!p->squeezing) {
+        unsigned off = (unsigned)(p->pos & 7U), idx = (unsigned)(p->pos >> 3);
+        w_load(a, p->buf, off); w_xor(s.x[idx], a);
+        w_pad(s.x[idx], off);
+        w_dsep(s.x[4]);
+        p12(&s);
+        p->squeezing = 1;
+        p->pos = 0;
+    }
+    while (len > 0) {
+        bp_uint32 take;
+        bp_uint8 blk[16];
+        if (p->pos == 16) { p12(&s); p->pos = 0; }
+        take = 16 - p->pos;
+        if (take > len) take = len;
+        w_store(blk, s.x[0], 8); w_store(blk + 8, s.x[1], 8);
+        memcpy(out, blk + p->pos, take);
+        p->pos += take; out += take; len -= take;
+    }
+    st_store(p->s, &s);
     bp_wipe(&s, (bp_uint32)sizeof s);
     bp_wipe(a, (bp_uint32)sizeof a);
 }

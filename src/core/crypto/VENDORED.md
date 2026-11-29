@@ -30,7 +30,9 @@ by `make crypto-test`.
 | Language | C99 |
 | Use | `bp_ascon_ref.c` (test reference only) includes the permutation, round, word and constant headers. `ref/aead.c` is not compiled into the library: it is the reference the C89 port is tested against. The NIST known-answer files are in `test/reference/encryption/` |
 
-`ref_cxof/` holds ascon-c's Ascon-CXOF128 reference (`hash.c`, its `api.h`, and `crypto_hash.h` from `tests/`); the differential test compares the port's CXOF with it, and the NIST-format known-answer file is in `test/reference/encryption/`.
+`ref_prf/` holds ascon-c's Ascon-Prf reference (`crypto_auth/asconprfv13/ref`: `prf.c`, `api.h`, `ascon.h`, `constants.h`, `permutations.h`, `round.h`, `word.h`, `printstate.[ch]`, and `crypto_auth.h` from `tests/`), copied from the same commit 446347f (identical to upstream `main` on 2026-11-29). It is not compiled into the library; the differential test links it. Ascon-Prf is the Ascon designers' own pseudo-random function (key 16 bytes, input rate 32 bytes, output rate 16 bytes, p12), "not standardized yet" according to ascon-c's README; S2's keyed hash is built on it (docs/encryption.md section 2). Its known-answer file is `test/reference/encryption/LWC_PRF_KAT_128_512.txt` (SHA-256 in `SOURCES.sha256`; 1,025 records, key `00 01 .. 0F`, messages of 0 to 1,024 bytes, 64-byte tags).
+
+The customised XOF (Ascon-CXOF128) is not used: an earlier design keyed its hashes with it, and its reference code and known answers were removed with it.
 
 Since phase 1b the library backend is `bp_ascon_c89.c` (strict C89, 32-bit or 16-bit limbs);
 `bp_ascon_ref.c` and the vendored `ref/aead.c` are compiled only into the differential test.

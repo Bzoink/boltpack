@@ -1,10 +1,10 @@
 /*
  * bp_entropy.c -- the entropy pool (docs/encryption.md 9.2).  Strict C89.
  *
- * State: 32 bytes.  Adding input folds it in with a labelled Ascon-XOF128 call
- * tagged with the source and the length.  Output squeezes n + 32 bytes from the
- * state, a counter and (when the OS has a source) 32 fresh OS bytes; the first
- * n bytes are returned and the last 32 replace the state.
+ * State: 32 bytes, used as the key of the S2 keyed hash Hk (Ascon-Prf, see bp_crypto.h).  Adding
+ * input folds it in with a labelled Hk call tagged with the source and the length.  Output
+ * is n + 32 bytes of Hk over the state, a counter and (when the OS has a source) 32 fresh OS
+ * bytes; the first n bytes (n at most 32) are returned and the last 32 replace the state.
  *
  * Copyright (C) 2026 Tony Mattsson
  * Licensed under the BSD 2-Clause License
@@ -17,7 +17,7 @@
 
 #define NSRC 6   /* source ids 1..5 */
 
-/* customisation strings of Ascon-CXOF128, no terminator; the state is the key-like input */
+/* labels of the S2 keyed hash, no terminator; the pool state is its key */
 static const bp_uint8 L_ADD[] = "bp8/pool/add";
 static const bp_uint8 L_OUT[] = "bp8/pool/out";
 
@@ -90,26 +90,20 @@ static int os_read(bp_uint8 *buf, bp_uint32 n)
 
 bp_uint32 bp_entropy_add(int source, const bp_uint8 *data, bp_uint32 len, bp_uint32 bits)
 {
-    bp_xof x;
+    bp_hash_ctx x;
     bp_uint8 meta[5], ns[32];
     bp_uint32 cap;
 
     if (source < 1 || source >= NSRC || (data == NULL && len != 0)) return total_credit();
     meta[0] = (bp_uint8)source;
     bp_write_le32(meta + 1, len);
-    {   /* CXOF128(Z = "bp8/pool/add", M = state || source || len || data || 32 as a u32, 32 bytes) */
-        bp_uint8 ol[4];
-        bp_write_le32(ol, 32);
-        bp_cxof_init(&x, L_ADD, (bp_uint32)sizeof L_ADD - 1);
-        bp_xof_absorb(&x, g_state, 32);
-        bp_xof_absorb(&x, meta, 5);
-        bp_xof_absorb(&x, data, len);
-        bp_xof_absorb(&x, ol, 4);
-    }
-    bp_xof_squeeze(&x, ns, 32);
+    /* state' = Hk(state, "bp8/pool/add", source || len || data, 32) */
+    bp_hash_init(&x, BP_SUITE_S2, g_state, L_ADD, (bp_uint32)sizeof L_ADD - 1, 32);
+    bp_hash_update(&x, meta, 5);
+    bp_hash_update(&x, data, len);
+    bp_hash_final(&x, ns);
     memcpy(g_state, ns, 32);
     bp_wipe(ns, sizeof ns);
-    bp_wipe(&x, (bp_uint32)sizeof x);
 
     cap = source_cap(source);
     if (cap != 0 && bits != 0) {
@@ -209,11 +203,12 @@ int bp_entropy_seed_os(void)
 
 static int draw(bp_uint8 *buf, bp_uint32 n, bp_uint32 need, int secret)
 {
-    bp_xof x;
-    bp_uint8 fresh[32], ctr8[8], ns[32];
+    bp_hash_ctx x;
+    bp_uint8 fresh[32], ctr8[8], ns[32], blk[64];
     int have_fresh = 0;
 
     if (buf == NULL && n != 0) return BP_CRYPTO_E_ARG;
+    if (n > 32) return BP_CRYPTO_E_ARG;   /* one draw is one Hk call of n + 32 <= 64 bytes, the range of the Ascon-Prf known answers */
     if (g_ctr_lo == 0xFFFFFFFFUL && g_ctr_hi == 0xFFFFFFFFUL) return BP_CRYPTO_E_LIMIT;   /* the draw counter never wraps (draft 9.2) */
     /* Where the build has an OS source it is required: seed from it (retrying on every call until it
      * works) and fail closed if it does not.  Only a build with no OS source runs on imported and
@@ -231,17 +226,13 @@ static int draw(bp_uint8 *buf, bp_uint32 n, bp_uint32 need, int secret)
     }
     bp_write_le32(ctr8, g_ctr_lo);
     bp_write_le32(ctr8 + 4, g_ctr_hi);
-    {   /* CXOF128(Z = "bp8/pool/out", M = state || ctr || [fresh OS bytes] || (n + 32) as a u32, n + 32 bytes) */
-        bp_uint8 ol[4];
-        bp_write_le32(ol, n + 32);
-        bp_cxof_init(&x, L_OUT, (bp_uint32)sizeof L_OUT - 1);
-        bp_xof_absorb(&x, g_state, 32);
-        bp_xof_absorb(&x, ctr8, 8);
-        if (have_fresh) bp_xof_absorb(&x, fresh, 32);
-        bp_xof_absorb(&x, ol, 4);
-    }
-    bp_xof_squeeze(&x, buf, n);
-    bp_xof_squeeze(&x, ns, 32);
+    /* block = Hk(state, "bp8/pool/out", ctr || [fresh OS bytes], n + 32); output block[0, n), new state block[n, n + 32) */
+    bp_hash_init(&x, BP_SUITE_S2, g_state, L_OUT, (bp_uint32)sizeof L_OUT - 1, n + 32);
+    bp_hash_update(&x, ctr8, 8);
+    if (have_fresh) bp_hash_update(&x, fresh, 32);
+    bp_hash_final(&x, blk);
+    if (n != 0) memcpy(buf, blk, n);
+    memcpy(ns, blk + n, 32);
     memcpy(g_state, ns, 32);          /* replace the state */
     g_ctr_lo++;
     if (g_ctr_lo == 0) g_ctr_hi++;
@@ -250,7 +241,7 @@ static int draw(bp_uint8 *buf, bp_uint32 n, bp_uint32 need, int secret)
 #endif
     bp_wipe(ns, sizeof ns);
     bp_wipe(fresh, sizeof fresh);
-    bp_wipe(&x, (bp_uint32)sizeof x);
+    bp_wipe(blk, sizeof blk);
     return BP_CRYPTO_OK;
 }
 

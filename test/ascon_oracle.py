@@ -126,26 +126,28 @@ def hash256(msg):
 def xof128(msg, outlen):
     return _sponge(XOF_IV, msg, outlen)
 
-CXOF_IV = 0x0000080000CC0004
+# Ascon-Prf of the Ascon designers (ascon-c crypto_auth/asconprfv13; not part of SP 800-232): a 16-byte key,
+# input absorbed 32 bytes per p12, output squeezed 16 bytes per p12.  Written from ascon-c's prf.c and checked
+# against its 1,025 known-answer vectors (test/reference/encryption/LWC_PRF_KAT_128_512.txt).
+PRF_IV = 6 | (12 << 16) | (12 << 20) | (32 << 40) | (16 << 48)
 
-def cxof128(msg, outlen, z=b""):
-    """Ascon-CXOF128(msg, outlen, customization string z), SP 800-232."""
-    assert len(z) <= 256
-    S = perm([CXOF_IV, 0, 0, 0, 0], 12)
-    S[0] ^= len(z) * 8                      # the length of z in bits, as a 64-bit word
+def prf(key, msg, outlen):
+    assert len(key) == 16 and 0 < outlen <= 64
+    S = perm([PRF_IV, le(key[:8]), le(key[8:]), 0, 0], 12)
+    i = pos = 0
+    while len(msg) - pos >= 8:
+        S[i] ^= le(msg[pos:pos+8]); pos += 8; i += 1
+        if i == 4:
+            i = 0; S = perm(S, 12)
+    rem = msg[pos:]
+    S[i] ^= le(rem) ^ (1 << (8 * len(rem)))
+    S[4] ^= 1 << 63
     S = perm(S, 12)
-    i = 0
-    while len(z) - i >= 8:
-        S[0] ^= le(z[i:i+8]); S = perm(S, 12); i += 8
-    S[0] ^= le(pad(z[i:], 8)); S = perm(S, 12)
-    i = 0
-    while len(msg) - i >= 8:
-        S[0] ^= le(msg[i:i+8]); S = perm(S, 12); i += 8
-    S[0] ^= le(pad(msg[i:], 8))
-    out = b""
-    while True:
-        S = perm(S, 12)
-        out += tob(S[0], 8)
-        if len(out) >= outlen:
-            return out[:outlen]
+    out = b""; j = 0
+    while len(out) < outlen:
+        out += tob(S[j], 8); j += 1
+        if j == 2:
+            j = 0
+            if len(out) < outlen: S = perm(S, 12)
+    return out[:outlen]
 

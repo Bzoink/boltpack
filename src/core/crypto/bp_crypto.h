@@ -87,10 +87,9 @@ int bp_hu(int aead, const bp_part *parts, int nparts, bp_uint8 *out, bp_uint32 o
 
 /* Hk: keyed with a 32-byte key and labelled (label of 1 to 64 bytes, no terminator).
  *   S1: BLAKE2b keyed with key, digest size outlen, over label || 0x00 || data.
- *   S2: Ascon-CXOF128 with the label as customisation string, over key || data || outlen
- *       (outlen as a 32-bit little-endian number), outlen bytes.  This is the idiom of KMAC
- *       (key and data in a customised XOF, output length bound in); SP 800-232 has no
- *       MAC or KDF of its own.  Decision D10. */
+ *   S2: the Ascon designers' Ascon-Prf (not part of SP 800-232), keyed with key[0..16), over
+ *       label_len (1 byte) || label || outlen (u32 LE) || key[16..32) || data, outlen bytes,
+ *       at most 64 (BP_PRF_MAX_OUT).  See docs/encryption.md 2. */
 int bp_hk(int aead, const bp_uint8 key[32], const bp_uint8 *label, bp_uint32 label_len,
           const bp_part *parts, int nparts, bp_uint8 *out, bp_uint32 outlen);
 

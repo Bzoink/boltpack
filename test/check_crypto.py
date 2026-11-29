@@ -74,8 +74,17 @@ for r in records(os.path.join(REF, "LWC_XOF_KAT_128_512_first129.txt")):
 for r in records(os.path.join(REF, "LWC_HASH_KAT_128_256_first129.txt")):
     check("model hash256 kat %s" % r["Count"], A.hash256(bytes.fromhex(r["Msg"])).hex(), r["MD"].lower())
 
-for r in records(os.path.join(REF, "LWC_CXOF_KAT_128_512.txt")):
-    check("model cxof128 kat %s" % r["Count"], A.cxof128(bytes.fromhex(r["Msg"]), 64, bytes.fromhex(r["Z"])).hex(), r["MD"].lower())
+# Ascon-Prf, the designers' keyed function: all 1,025 vectors of ascon-c's asconprfv13 (the model, then the C code
+# whole and absorbing in 5-byte chunks with a split squeeze)
+n_p = 0
+for r in records(os.path.join(REF, "LWC_PRF_KAT_128_512.txt")):
+    n_p += 1
+    if quick and n_p > 200: break
+    k, m, t = bytes.fromhex(r["Key"]), bytes.fromhex(r["Msg"]), r["Tag"].lower()
+    check("model prf kat %s" % r["Count"], A.prf(k, m, 64).hex(), t)
+    check("prf kat %s (C)" % r["Count"], ask("PRF %s %s 64" % (h(k), h(m))), t)
+    check("prf kat %s (C, chunked)" % r["Count"], ask("PRF %s %s 64 5" % (h(k), h(m))), t)
+    check("prf prefix %s (C): a shorter output is a prefix" % r["Count"], ask("PRF %s %s 19 7" % (h(k), h(m))), t[:38])
 
 # ---- 1. Ascon known answers (SP 800-232 LWC files) -------------------------
 n_aead = 0
@@ -91,20 +100,6 @@ for r in records(os.path.join(REF, "LWC_XOF_KAT_128_512_first129.txt")):
     for n in (1, 7, 8, 9, 16, 33):        # every shorter output is a prefix of the KAT output
         check("xof128 prefix %s/%d" % (r["Count"], n), ask("HU 2 %d %s" % (n, h(msg))), md[:n].hex())
 # (Ascon-Hash256 is not used by BoltPack; its KAT file stays in the tree for 1b.)
-
-# C Ascon-CXOF128 against the NIST-format KAT (Z of 0 to 32 bytes, messages of 0 to 32 bytes)
-n_c = 0
-for r in records(os.path.join(REF, "LWC_CXOF_KAT_128_512.txt")):
-    n_c += 1
-    if quick and n_c > 300: break
-    check("cxof128 kat %s (C)" % r["Count"], ask("CXOF %s %s 64" % (h(bytes.fromhex(r["Z"])), h(bytes.fromhex(r["Msg"])))), r["MD"].lower())
-for zl in (0, 1, 7, 8, 9, 15, 16, 17, 100, 256):
-    for ml in (0, 1, 7, 8, 9, 100):
-        for ol in (1, 16, 33, 100):
-            z = rng.randbytes(zl); mm = rng.randbytes(ml)
-            check("cxof128 z=%d m=%d o=%d" % (zl, ml, ol), ask("CXOF %s %s %d" % (h(z), h(mm), ol)), A.cxof128(mm, ol, z).hex())
-            check("cxof128 chunked z=%d m=%d o=%d" % (zl, ml, ol), ask("CXOFC %s 5 %d %s" % (h(z), ol, h(mm))), A.cxof128(mm, ol, z).hex())
-check("cxof128 refuses a customisation string over 256 bytes", ask("CXOF %s - 16" % h(bytes(257))), "ERR -1")
 
 # ---- 2. XChaCha20-Poly1305: published vector -------------------------------
 if not s2_only:
@@ -162,8 +157,11 @@ for aead in ((2,) if s2_only else (1, 2)):
         for ol in outs:
             check("HU s%d n=%d ol=%d" % (aead, n, ol), ask("HU %d %d %s" % (aead, ol, h(data))), M.hu(aead, data, ol).hex())
             for label in (b"bp8/seal", b"x", b"bp8/a-longer-label-of-more-than-sixteen-bytes"):
+                if aead == 2 and ol > 64: continue        # a keyed S2 output is at most 64 bytes (below)
                 check("HK s%d n=%d ol=%d label=%s" % (aead, n, ol, label[:8]), ask("HK %d %d %s %s %s" % (aead, ol, h(key), h(label), h(data))), M.hk(aead, key, label, data, ol).hex())
 if not s2_only: check("HU S1 outlen 65 refused", ask("HU 1 65 -"), "ERR -1")
+check("HK S2 outlen 65 refused (beyond the Ascon-Prf known answers)", ask("HK 2 65 %s %s -" % (h(bytes(32)), h(b"bp8/seal"))), "ERR -1")
+check("HK S2 outlen 64 accepted", ask("HK 2 64 %s %s -" % (h(bytes(32)), h(b"bp8/seal"))), M.hk(2, bytes(32), b"bp8/seal", b"", 64).hex())
 check("HU unknown suite", ask("HU 3 16 -"), "ERR -2")
 
 # ---- 5. random agreement: raw AEAD, both suites ----------------------------
@@ -308,11 +306,12 @@ for ch in (1, 3, 7, 8, 9, 16, 17):
 
 # ---- 10. the entropy pool against its model (no OS source, imported bytes) ----
 for imp in (16, 17, 32, 100):
-    for draws in ([32], [32, 32], [1, 7, 8, 9], [64, 0, 5], [100, 3, 3, 3]):
+    for draws in ([32], [32, 32], [1, 7, 8, 9], [32, 0, 5], [20, 3, 3, 3]):
         data = rng.randbytes(imp)
         want = M.pool_model(data, draws)
         check("pool import=%d draws=%s" % (imp, draws), ask("POOL %s %s" % (h(data), " ".join(map(str, draws)))), h(want))
 check("pool refuses below 16 imported bytes", ask("POOL %s 32" % h(bytes(15))), "ERR")
+check("pool refuses a draw above 32 bytes", ask("POOL %s 33" % h(bytes(16))), "ERR")
 
 # ---- 11. golden file: pinned inputs and outputs, checked against the C and the model ----
 import json
@@ -394,7 +393,9 @@ for aead in ((2,) if s2_only else (1, 2)):
             else: ols = (16, 100)
             for ol in ols:
                 check("HINC unkeyed s%d ch=%d n=%d ol=%d" % (aead, ch, n, ol), ask("HINC %d %d - - %d %s" % (aead, ol, ch, h(data))), M.hu(aead, data, ol).hex())
+                if aead == 2 and ol > 64: continue        # a keyed S2 output is at most 64 bytes
                 check("HINC keyed s%d ch=%d n=%d ol=%d" % (aead, ch, n, ol), ask("HINC %d %d %s %s %d %s" % (aead, ol, h(key), h(b"bp8/inc"), ch, h(data))), M.hk(aead, key, b"bp8/inc", data, ol).hex())
+check("HINC S2 keyed outlen 65 refused", ask("HINC 2 65 %s %s 4 -" % (h(bytes(32)), h(b"bp8/inc"))), "ERR -1")
 check("HINC S1 outlen 65 refused", ask("HINC 1 65 - - 4 -"), "ERR -1") if not s2_only else None
 check("HINC unknown suite", ask("HINC 3 16 - - 4 -"), "ERR -2")
 # budget: at, one over, the dead table frames of earlier revisions, the byte limit

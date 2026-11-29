@@ -3,7 +3,7 @@
  *   - ascon-c's own reference AEAD (vendor/ascon-c/ref/aead.c: crypto_aead_encrypt and
  *     crypto_aead_decrypt), and
  *   - bp_ascon_ref.c (our code on the reference permutation), for the XOF and the AEAD,
- * and, for Ascon-CXOF128, ascon-c's reference crypto_cxof (vendor/ascon-c/ref_cxof/hash.c),
+ * and, for Ascon-Prf, ascon-c's reference crypto_prf (vendor/ascon-c/ref_prf/prf.c),
  * on random inputs of every length around the 8- and 16-byte rates, long inputs,
  * chunked absorbs, split squeezes and tampered frames.
  *
@@ -25,8 +25,8 @@ void ref_xof_squeeze(bp_xof *x, bp_uint8 *o, bp_uint32 n);
 int crypto_aead_encrypt(unsigned char *c, unsigned long long *clen, const unsigned char *m, unsigned long long mlen,
                         const unsigned char *ad, unsigned long long adlen, const unsigned char *nsec,
                         const unsigned char *npub, const unsigned char *k);
-int crypto_cxof(unsigned char *out, unsigned long long outlen, const unsigned char *in, unsigned long long inlen,
-                const unsigned char *cs, unsigned long long cslen);
+int crypto_prf(unsigned char *out, unsigned long long outlen, const unsigned char *in, unsigned long long inlen,
+               const unsigned char *k);
 int crypto_aead_decrypt(unsigned char *m, unsigned long long *mlen, unsigned char *nsec, const unsigned char *c,
                         unsigned long long clen, const unsigned char *ad, unsigned long long adlen,
                         const unsigned char *npub, const unsigned char *k);
@@ -99,22 +99,24 @@ int main(int argc, char **argv)
             free(acopy); free(ccopy);
         }
 
-        /* CXOF128: random customisation string, chunked absorb, split squeeze, against ascon-c's reference */
+        /* Ascon-Prf: random key, absorb splits and squeeze splits (up to 64 bytes, the reference's limit) against
+         * ascon-c's reference crypto_prf (vendor/ascon-c/ref_prf/prf.c) */
         {
-            bp_xof c;
-            unsigned zl = (rn(10) < 8) ? rn(40) : rn(257), ml = pick_len() % 300, ol = rn(150), off = 0, got = 0;
-            fill(blk, ml); fill(ad, zl);
-            CHECK(bp_cxof_init(&c, ad, zl) == 0, "cxof init");
-            while (off < ml) {
-                unsigned t = 1 + rn(20); if (t > ml - off) t = ml - off;
-                bp_xof_absorb(&c, blk + off, t); off += t;
+            bp_prf f;
+            unsigned char pk[16];
+            unsigned dl = pick_len() % 400, ol = 1 + rn(64), off = 0, got = 0;
+            fill(blk, dl); fill(pk, 16);
+            bp_prf_init(&f, pk);
+            while (off < dl) {
+                unsigned t = 1 + rn(40); if (t > dl - off) t = dl - off;
+                bp_prf_absorb(&f, blk + off, t); off += t;
             }
             while (got < ol) {
-                unsigned t = rn(40); if (t > ol - got) t = ol - got;
-                bp_xof_squeeze(&c, o1 + got, t); got += t;
+                unsigned t = 1 + rn(24); if (t > ol - got) t = ol - got;
+                bp_prf_squeeze(&f, o1 + got, t); got += t;
             }
-            crypto_cxof(o2, ol, blk, ml, ad, zl);
-            CHECK(memcmp(o1, o2, ol) == 0, "cxof vs ascon-c reference");
+            CHECK(crypto_prf(o2, ol, blk, dl, pk) == 0, "ref prf runs");
+            CHECK(memcmp(o1, o2, ol) == 0, "prf vs ascon-c reference");
         }
 
         /* XOF: random absorb splits and squeeze splits against the reference-permutation XOF */

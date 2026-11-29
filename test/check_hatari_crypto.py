@@ -88,7 +88,7 @@ def make_vectors(path):
     # entropy pool expectations from the independent Python model (no OS source, imported bytes, draws)
     sys.path.insert(0, str(ROOT / "test"))
     import bp8_crypto as M
-    pools = [(bytes(range(0x40, 0x50)), [32, 32]), (bytes(range(1, 33)), [1, 7, 8, 9, 64]), (bytes(range(0x80, 0x91)), [100, 3])]
+    pools = [(bytes(range(0x40, 0x50)), [32, 32]), (bytes(range(1, 33)), [1, 7, 8, 9, 32]), (bytes(range(0x80, 0x91)), [20, 3, 32])]
     L.append("typedef struct { const char *imp; int ndraw; unsigned draws[6]; const char *out; } pool_case;")
     L.append("static const pool_case POOLS[] = {")
     for imp, dr in pools:

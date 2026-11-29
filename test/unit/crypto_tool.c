@@ -19,8 +19,7 @@
  *   XOFC  chunk n data                        -> absorb in chunks of `chunk` bytes, squeeze n, hex
  *   POOL  import n1 n2 ...                    -> pool with no OS source, import bytes, draw n1, n2, ... (hex)
  *   HINC  aead outlen key|- label|- chunk data -> incremental hash, data fed in pieces of `chunk` bytes (hex)
- *   CXOF  z msg outlen                        -> Ascon-CXOF128 (z is the customisation string), hex
- *   CXOFC z chunk outlen msg                  -> the same, absorbing the message in pieces and squeezing in two calls
+ *   PRF   key16 msg outlen [chunk]            -> Ascon-Prf, hex (absorbing in chunks of `chunk` bytes, squeezing in two calls)
  *   BUDGET aead frames bytes_hi bytes_lo revision table_chunks add_frames add_bytes -> 1 | 0 | ERR code
  *   LIMITS aead kind                          -> "min max" of the plaintext of a frame, or ERR code
  */
@@ -220,19 +219,18 @@ int main(void)
                 bp_hash_final(&hc, b2); phex(b2, ol);
             }
             printf("\n");
-        } else if (!strcmp(cmd, "CXOF") || !strcmp(cmd, "CXOFC")) {
-            bp_xof x; bp_uint8 z[300]; bp_uint32 zl, ml, ol, ch = 0, off = 0, half; int rc;
-            zl = unhex(tok(&p), z, sizeof z);
-            if (cmd[4] == 'C') ch = (bp_uint32)atoi(tok(&p));
-            if (cmd[4] == 'C') { ol = (bp_uint32)atoi(tok(&p)); ml = unhex(tok(&p), b1, MAXB); }
-            else { ml = unhex(tok(&p), b1, MAXB); ol = (bp_uint32)atoi(tok(&p)); }
-            rc = bp_cxof_init(&x, z, zl);
-            if (rc) printf("ERR %d", rc);
+        } else if (!strcmp(cmd, "PRF")) {
+            bp_prf x; bp_uint8 k[16]; bp_uint32 kl, ml, ol, ch, off = 0, half; const char *c;
+            kl = unhex(tok(&p), k, sizeof k);
+            ml = unhex(tok(&p), b1, MAXB); ol = (bp_uint32)atoi(tok(&p));
+            c = tok_opt(&p); ch = c != NULL ? (bp_uint32)atoi(c) : 0;
+            if (kl != 16) printf("ERR -1");
             else {
+                bp_prf_init(&x, k);
                 if (ch == 0) ch = ml ? ml : 1;
-                while (off < ml) { bp_uint32 t = ml - off < ch ? ml - off : ch; bp_xof_absorb(&x, b1 + off, t); off += t; }
+                while (off < ml) { bp_uint32 t = ml - off < ch ? ml - off : ch; bp_prf_absorb(&x, b1 + off, t); off += t; }
                 half = ol / 3;
-                bp_xof_squeeze(&x, b2, half); bp_xof_squeeze(&x, b2 + half, ol - half);
+                bp_prf_squeeze(&x, b2, half); bp_prf_squeeze(&x, b2 + half, ol - half);
                 phex(b2, ol);
             }
             printf("\n");
