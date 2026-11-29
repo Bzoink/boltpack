@@ -399,6 +399,8 @@ def main():
             badarc = put("ad_%s_bad.bolt" % label, bytes(bad))
             rc, out, err = run(["add"] + rargs + [badarc, "new/n1.txt"], cwd=extra_dir)
             check("add (%s) to a damaged archive: refused, archive untouched" % label, rc == 1 and open(badarc, "rb").read() == bytes(bad), "%d %s" % (rc, err[:100]))
+            rc, out, err = run(["add"] + rargs + [arc, "new/n1.txt"], cwd=extra_dir)
+            check("add (%s) of a name the archive already has is refused, archive untouched" % label, rc == 1 and open(arc, "rb").read() == snap, "%d %s" % (rc, err[:100]))
             rc, out, err = run(["add"] + rargs + ["--fluff", arc, "new/n1.txt"], cwd=extra_dir)
             check("add (%s) with --fluff is refused, archive untouched" % label, rc == 1 and "Fluff" in err and open(arc, "rb").read() == snap, "%d %s" % (rc, err[:100]))
         # a typed password

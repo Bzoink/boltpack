@@ -1972,6 +1972,15 @@ int bp_enc_open_append(bp_enc_writer_t **out, bp_io_t *io, const bp_enc_append_t
             bp_write_le16(rec + k + 45, e->flags);
             memcpy(rec + k + 47, r.recs[i].commit, 16);
             w->rec_len += w->lens[i];
+            {   /* the names already in the set, so that an added entry cannot repeat one (the table would be corrupt) */
+                char *copy = (char *)malloc((size_t)e->name_len + 1U);
+                if (copy == NULL) { rc = BP_ERR_NOMEM; break; }
+                memcpy(copy, e->name, e->name_len);
+                copy[e->name_len] = '\0';
+                rc = bp_metadata_group_record(&w->group, &copy, e->entry_type, e->platform, 1);
+                free(copy);     /* NULL when the tracker took it */
+                if (rc != BP_OK) { if (rc == BP_ERR_CORRUPT) rc = BP_ERR_INVALID_ARG; break; }
+            }
         }
     }
     if (rc == BP_OK) {
