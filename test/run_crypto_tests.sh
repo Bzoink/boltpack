@@ -135,6 +135,13 @@ if command -v valgrind >/dev/null 2>&1 && [ -f /usr/include/valgrind/memcheck.h 
     else bad "ctgrind build"; head -20 "$OUT/b.log"; fi
 else echo "  SKIPPED (valgrind or valgrind/memcheck.h not installed): the constant-time check did not run"; skips=1; fi
 
+echo "== format 8 byte oracle (phase 2): round trips, golden archives, tamper cases, every sealed frame against the C layer"
+if [ "$oracle_ok" = 1 ]; then
+    timeout 900 python3 -I "$ROOT/test/check_bp8_bytes.py" "$OUT/tool_native" $QUICK >"$OUT/bp8_bytes.log" 2>&1; rc=$?
+    r=$(tail -2 "$OUT/bp8_bytes.log" | tr '\n' ' ')
+    case "$r" in *" 0 failed"*passed*) [ "$rc" = 0 ] && ok "$r" || bad "bp8 byte oracle: summary says ok but status $rc";; *) bad "bp8 byte oracle (status $rc): $r"; tail -8 "$OUT/bp8_bytes.log";; esac
+else echo "  SKIPPED (python 'cryptography' or openssl ARGON2ID missing)"; skips=1; fi
+
 echo "== password rules (draft 5.1a): reference, pinned NFC table and vectors"
 if python3 -I test/check_password.py > "$OUT/password.log" 2>&1; then ok "$(tail -1 "$OUT/password.log") ($(grep -E '^vectors' "$OUT/password.log"))"; else cat "$OUT/password.log"; bad "password rules check"; fi
 
