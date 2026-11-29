@@ -354,7 +354,7 @@ $(BUILDDIR)/core/fluff_fast.o: $(COREDIR)/fluff_fast.c $(BUILDDIR)/.config | $(B
 $(BUILDDIR)/frontend/%.o: $(FRONTDIR)/%.c $(BUILDDIR)/.version $(BUILDDIR)/.config | $(BUILDDIR)/frontend
 	$(CC) $(CFLAGS) $(FAST_FLUFF_CPPFLAGS) $(FAST_FLUFF_LDFLAGS) $(NET_CPPFLAGS) $(ENC_CPPFLAGS) -I$(COREDIR) -c -o $@ $<
 
-$(BUILDDIR)/frontend/main.o: src/frontend/linux/enc_cli.h src/frontend/posix/extract_paths.h \
+$(BUILDDIR)/frontend/main.o: src/frontend/common/enc_cli.h src/frontend/posix/extract_paths.h \
 	                          src/frontend/posix/archive_preflight.h \
 	                          src/frontend/posix/linux_xattr.h \
 	                          src/frontend/posix/linux_native_create.h \

@@ -205,7 +205,7 @@ static fast_thread_policy_t g_fast_thread_policy = FAST_THREAD_AUTO;
 #ifdef BOLTPACK_NET
 #include "../common/bp_net_cli.h"
 #endif
-#include "enc_cli.h"
+#include "../common/enc_cli.h"
 
 /*
  * Path of the in-progress temp archive written by cmd_create.
@@ -3011,33 +3011,6 @@ static void usage_basic(void)
         "\nFor advanced compression and debug options, run: boltpack help advanced\n");
 }
 
-#ifdef BOLTPACK_ENCRYPTION
-static void usage_encryption(void)
-{
-    fprintf(stderr,
-        "\nEncrypted archives (experimental, format 8):\n"
-        "  keygen FILE      Make a new 256-bit key file (64 hex digits, mode 0600; --force replaces)\n"
-        "  A password or key is never given on the command line:\n"
-        "  --password-file FILE   read the password from FILE (one trailing line ending is dropped)\n"
-        "  --password-fd N        read the password from descriptor N\n");
-    fprintf(stderr,
-        "  --password-env NAME    read the password from the environment variable NAME\n"
-        "  --key-file FILE        use the key in FILE (32 bytes or 64 hex digits)\n"
-        "  --key-fd N             read the key from descriptor N\n"
-        "  --allow-plaintext      with a password or key given, also read an unencrypted archive\n"
-        "  With none of these, an encrypted archive asks for its password on the terminal.\n");
-    fprintf(stderr,
-        "  create --encrypt       make an encrypted archive: with a password (from a source above, or asked\n"
-        "                         for twice on a terminal) Argon2id + XChaCha20-Poly1305; with a key Ascon-AEAD128\n"
-        "  --cipher ascon|xchacha with a key: the suite (xchacha allows blocks up to 16 MiB)\n"
-        "  --kdf-profile fast|E1|strong   Argon2id cost: 19 MiB x2, 64 MiB x3 (default), 256 MiB x4\n");
-    fprintf(stderr,
-        "  Encrypted archives are stored, BoltLite, BoltLZ or Fluff (BoltLZ unless one is chosen); target\n"
-        "  profiles are not available for them, add works, and delete is not supported.\n"
-        "  Exit status 3: the archive needs a password or key (none or a wrong one); 4: a\n"
-        "  password or key was given for an archive that is not encrypted.\n");
-}
-#endif
 
 static void usage_advanced(void)
 {

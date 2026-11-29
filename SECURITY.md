@@ -41,7 +41,7 @@ priority issues are in the read path:
 - Anything that lets a crafted archive cause code execution or unintended file
   writes
 - The encrypted-archive code (`archiver_enc.c`, `archive_any.c`, `src/core/crypto/`, and the options in
-  `src/frontend/linux/enc_cli.h`; experimental, built only with `ENABLE_ENCRYPTION=1`): a change to an
+  `src/frontend/common/enc_cli.h`; experimental, built only with `ENABLE_ENCRYPTION=1`): a change to an
   encrypted archive that is accepted without the secret, a way to make a reader return unauthenticated data as
   genuine, a path from a hostile key header to unbounded memory or time before the password check, a nonce
   repeated by a writer that has a working operating-system random source, a secret reaching a command line, a log

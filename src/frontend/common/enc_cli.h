@@ -1,7 +1,7 @@
 /*
- * enc_cli.h -- encrypted archives (format 8) in the Linux CLI
+ * enc_cli.h -- encrypted archives (format 8) in the command-line frontends (Linux and its POSIX wrappers, Windows)
  *
- * Included by main.c.  Everything below exists only when the CLI is built with ENABLE_ENCRYPTION=1
+ * Included by the frontend's main.c, after the system headers and after any redefinition of fopen/open for UTF-8 paths.  Everything below exists only when the CLI is built with ENABLE_ENCRYPTION=1
  * (-DBOLTPACK_ENCRYPTION); otherwise the cli_*_volumes names are the format 7 functions themselves and a build is
  * exactly what it was.  The feature is experimental until the cryptographic review of decision D10.
  *
@@ -14,8 +14,8 @@
  * Licensed under the BSD 2-Clause License
  */
 
-#ifndef BP_LINUX_ENC_CLI_H
-#define BP_LINUX_ENC_CLI_H
+#ifndef BP_ENC_CLI_H
+#define BP_ENC_CLI_H
 
 #ifndef BOLTPACK_ENCRYPTION
 
@@ -28,7 +28,13 @@
 
 #else
 
+#ifdef _WIN32
+#include <windows.h>
+#include <io.h>
+#include <fcntl.h>
+#else
 #include <termios.h>
+#endif
 #include "../../core/archive_any.h"
 #include "../../core/crypto/bp_password.h"
 #include "../../core/crypto/bp_entropy.h"
@@ -116,10 +122,207 @@ static int enc_cli_take_option(int *i, int argc, char **argv)
     return 0;
 }
 
+#ifdef _WIN32
+#define ENC_KEYGEN_NOTE ", inherits its folder's permissions"
+#else
+#define ENC_KEYGEN_NOTE ", mode 0600"
+#endif
+
+static void usage_encryption(void)
+{
+    fprintf(stderr,
+        "\nEncrypted archives (experimental, format 8):\n"
+        "  keygen FILE      Make a new 256-bit key file (64 hex digits" ENC_KEYGEN_NOTE "; --force replaces)\n"
+        "  A password or key is never given on the command line:\n"
+        "  --password-file FILE   read the password from FILE (one trailing line ending is dropped)\n"
+        "  --password-fd N        read the password from descriptor N\n");
+    fprintf(stderr,
+        "  --password-env NAME    read the password from the environment variable NAME\n"
+        "  --key-file FILE        use the key in FILE (32 bytes or 64 hex digits)\n"
+        "  --key-fd N             read the key from descriptor N\n"
+        "  --allow-plaintext      with a password or key given, also read an unencrypted archive\n"
+        "  With none of these, an encrypted archive asks for its password on the terminal.\n");
+    fprintf(stderr,
+        "  create --encrypt       make an encrypted archive: with a password (from a source above, or asked\n"
+        "                         for twice on a terminal) Argon2id + XChaCha20-Poly1305; with a key Ascon-AEAD128\n"
+        "  --cipher ascon|xchacha with a key: the suite (xchacha allows blocks up to 16 MiB)\n"
+        "  --kdf-profile fast|E1|strong   Argon2id cost: 19 MiB x2, 64 MiB x3 (default), 256 MiB x4\n");
+    fprintf(stderr,
+        "  Encrypted archives are stored, BoltLite, BoltLZ or Fluff (BoltLZ unless one is chosen); target\n"
+        "  profiles are not available for them, add works, and delete is not supported.\n"
+        "  Exit status 3: the archive needs a password or key (none or a wrong one); 4: a\n"
+        "  password or key was given for an archive that is not encrypted.\n");
+}
+
+/* ---- the operating-system parts: files by a UTF-8 path, the environment, the terminal prompt ---------------------- */
+
+#ifdef _WIN32
+
+static void enc_oserr(char *msg, size_t cap)
+{
+    _snprintf(msg, cap, "error %lu", (unsigned long)GetLastError());
+    msg[cap - 1] = '\0';
+}
+
+/* A UTF-8 path as UTF-16 (malloc'd, any length), or NULL. */
+static wchar_t *enc_widen(const char *s)
+{
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+    wchar_t *w;
+    if (n <= 0) return NULL;
+    w = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
+    if (w != NULL && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w, n) != n) { free(w); return NULL; }
+    return w;
+}
+
+/* Open for reading, binary: a text-mode read would translate CRLF and stop at a 0x1A byte, which a raw key can contain. */
+static int enc_open_ro(const char *path)
+{
+    wchar_t *w = enc_widen(path);
+    int fd;
+    if (w == NULL) return -1;
+    fd = _wopen(w, _O_RDONLY | _O_BINARY);
+    free(w);
+    return fd;
+}
+
+static void enc_fd_binary(int fd) { _setmode(fd, _O_BINARY); }
+
+/* The value of an environment variable as UTF-8 into buf (cap bytes, NUL-terminated): its length, -1 if it is not
+ * set, -2 if it does not fit or is not valid UTF-16. */
+static long enc_getenv(const char *name, char *buf, size_t cap)
+{
+    wchar_t *wn = enc_widen(name), *wv;
+    DWORD n;
+    long r = -1;
+    int bytes;
+    if (wn == NULL) return -1;
+    n = GetEnvironmentVariableW(wn, NULL, 0);
+    if (n == 0) { free(wn); return -1; }
+    wv = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
+    if (wv != NULL && GetEnvironmentVariableW(wn, wv, n) != 0) {
+        bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wv, -1, buf, (int)cap, NULL, NULL);
+        r = bytes > 0 ? (long)bytes - 1L : -2L;
+        memset(wv, 0, (size_t)n * sizeof(wchar_t));
+    } else r = -2;
+    free(wv);
+    free(wn);
+    return r;
+}
+
+static DWORD g_enc_console_mode;
+static HANDLE g_enc_console_in = NULL;
+
+/* Restore the console's echo if Ctrl+C or Ctrl+Break ends the program while a password is being typed; the default
+ * handler then ends the process. */
+static BOOL WINAPI enc_ctrl_handler(DWORD type)
+{
+    (void)type;
+    if (g_enc_console_in != NULL) SetConsoleMode(g_enc_console_in, g_enc_console_mode);
+    return FALSE;
+}
+
+/* Prompt on the console without echo and read the line as UTF-16, so that the password reaches the key derivation
+ * as UTF-8 whatever the console's code page is; 0 with the line (no line ending) in buf, -1 if the input is not a
+ * console or nothing was typed. */
+static int enc_prompt(const char *prompt, char *buf, size_t cap)
+{
+    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode, got = 0;
+    static wchar_t w[2200];
+    BOOL read_ok;
+    int bytes, ok = 0;
+    size_t n;
+
+    if (h == INVALID_HANDLE_VALUE || h == NULL || !GetConsoleMode(h, &mode)) return -1;
+    fputs(prompt, stderr);
+    fflush(stderr);
+    g_enc_console_mode = mode;
+    g_enc_console_in = h;
+    SetConsoleCtrlHandler(enc_ctrl_handler, TRUE);
+    SetConsoleMode(h, mode & ~(DWORD)ENABLE_ECHO_INPUT);
+    read_ok = ReadConsoleW(h, w, (DWORD)(sizeof w / sizeof w[0]) - 1U, &got, NULL);
+    SetConsoleMode(h, mode);
+    g_enc_console_in = NULL;
+    SetConsoleCtrlHandler(enc_ctrl_handler, FALSE);
+    fputs("\n", stderr);
+    if (read_ok) {
+        n = got;
+        while (n > 0 && (w[n - 1] == L'\n' || w[n - 1] == L'\r')) n--;
+        w[n] = 0;
+        if (n > 0) {
+            bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, (int)n, buf, (int)cap - 1, NULL, NULL);
+            if (bytes > 0) { buf[bytes] = '\0'; ok = 1; }
+        }
+    }
+    memset(w, 0, sizeof w);
+    if (!ok) buf[0] = '\0';
+    return ok ? 0 : -1;
+}
+
+#else  /* POSIX */
+
+static void enc_oserr(char *msg, size_t cap)
+{
+    strncpy(msg, strerror(errno), cap - 1);
+    msg[cap - 1] = '\0';
+}
+
+static int enc_open_ro(const char *path) { return open(path, O_RDONLY); }
+
+static void enc_fd_binary(int fd) { (void)fd; }
+
+static long enc_getenv(const char *name, char *buf, size_t cap)
+{
+    const char *v = getenv(name);
+    size_t n;
+    if (v == NULL) return -1;
+    n = strlen(v);
+    if (n + 1 > cap) return -2;
+    memcpy(buf, v, n + 1);
+    return (long)n;
+}
+
+/* Prompt on the terminal without echo; returns 0 with the line (no line ending) in buf, -1 if there is no terminal or
+ * nothing was typed. */
+static int enc_prompt(const char *prompt, char *buf, size_t cap)
+{
+    int fd = open("/dev/tty", O_RDWR | O_NOCTTY);
+    struct termios oldt, newt;
+    size_t n = 0;
+    int have_t = 0, ok = 0;
+
+    if (fd < 0) {
+        if (!isatty(0)) return -1;
+        fd = 0;
+    }
+    if (tcgetattr(fd, &oldt) == 0) {
+        newt = oldt;
+        newt.c_lflag &= ~(tcflag_t)ECHO;
+        if (tcsetattr(fd, TCSAFLUSH, &newt) == 0) have_t = 1;
+    }
+    if (write(fd == 0 ? 2 : fd, prompt, strlen(prompt)) < 0) { /* the terminal may be gone; reading will say so */ }
+    while (n + 1 < cap) {
+        char c;
+        ssize_t got = read(fd, &c, 1);
+        if (got <= 0) { ok = n > 0; break; }
+        if (c == '\n') { ok = 1; break; }
+        if (c != '\r') buf[n++] = c;
+    }
+    buf[n] = '\0';
+    if (have_t) tcsetattr(fd, TCSAFLUSH, &oldt);
+    if (write(fd == 0 ? 2 : fd, "\n", 1) < 0) { /* nothing to do */ }
+    if (fd != 0) close(fd);
+    return ok ? 0 : -1;
+}
+
+#endif
+
 /* Read a descriptor to its end into buf (cap bytes); returns the length, or -1 if it is larger or unreadable. */
 static long enc_read_fd(int fd, bp_uint8 *buf, size_t cap)
 {
     size_t n = 0;
+    enc_fd_binary(fd);
     for (;;) {
         ssize_t got;
         if (n >= cap) {
@@ -187,8 +390,8 @@ static int enc_load_explicit(void)
     if (g_enc_key_file != NULL || g_enc_key_fd >= 0) {
         bp_uint8 key[32];
         if (g_enc_key_file != NULL) {
-            int fd = open(g_enc_key_file, O_RDONLY);
-            if (fd < 0) { fprintf(stderr, "boltpack: cannot read key file %s: %s\n", g_enc_key_file, strerror(errno)); g_enc_explicit_failed = 1; return -1; }
+            int fd = enc_open_ro(g_enc_key_file);
+            if (fd < 0) { char m[80]; enc_oserr(m, sizeof m); fprintf(stderr, "boltpack: cannot read key file %s: %s\n", g_enc_key_file, m); g_enc_explicit_failed = 1; return -1; }
             n = enc_read_fd(fd, raw, 512);
             close(fd);
         } else {
@@ -206,17 +409,23 @@ static int enc_load_explicit(void)
         return 1;
     }
     if (g_enc_password_env != NULL) {
-        const char *v = getenv(g_enc_password_env);
-        if (v == NULL) {
+        char *v = (char *)raw;      /* the value, as UTF-8 */
+        long vn = enc_getenv(g_enc_password_env, v, sizeof raw);
+        if (vn == -1L) {
             fprintf(stderr, "boltpack: environment variable %s is not set\n", g_enc_password_env);
             g_enc_explicit_failed = 1;
             return -1;
         }
-        pwrc = bp_password_bytes((const bp_uint8 *)v, (bp_uint32)strlen(v), BP_PW_FROM_PROMPT, out, &olen);
+        if (vn < 0) {
+            fprintf(stderr, "boltpack: the password in %s is not acceptable: longer than 1,024 bytes or not valid text\n", g_enc_password_env);
+            g_enc_explicit_failed = 1;
+            return -1;
+        }
+        pwrc = bp_password_bytes((const bp_uint8 *)v, (bp_uint32)vn, BP_PW_FROM_PROMPT, out, &olen);
     } else {
         if (g_enc_password_file != NULL) {
-            int fd = open(g_enc_password_file, O_RDONLY);
-            if (fd < 0) { fprintf(stderr, "boltpack: cannot read password file %s: %s\n", g_enc_password_file, strerror(errno)); g_enc_explicit_failed = 1; return -1; }
+            int fd = enc_open_ro(g_enc_password_file);
+            if (fd < 0) { char m[80]; enc_oserr(m, sizeof m); fprintf(stderr, "boltpack: cannot read password file %s: %s\n", g_enc_password_file, m); g_enc_explicit_failed = 1; return -1; }
             n = enc_read_fd(fd, raw, BP_PASSWORD_MAX + 4U);
             close(fd);
         } else {
@@ -240,39 +449,6 @@ static int enc_load_explicit(void)
     enc_set_secret(out, olen);
     memset(out, 0, sizeof out);
     return 1;
-}
-
-/* Prompt on the terminal without echo; returns 0 with the line (no line ending) in buf, -1 if there is no terminal or
- * nothing was typed. */
-static int enc_prompt(const char *prompt, char *buf, size_t cap)
-{
-    int fd = open("/dev/tty", O_RDWR | O_NOCTTY);
-    struct termios oldt, newt;
-    size_t n = 0;
-    int have_t = 0, ok = 0;
-
-    if (fd < 0) {
-        if (!isatty(0)) return -1;
-        fd = 0;
-    }
-    if (tcgetattr(fd, &oldt) == 0) {
-        newt = oldt;
-        newt.c_lflag &= ~(tcflag_t)ECHO;
-        if (tcsetattr(fd, TCSAFLUSH, &newt) == 0) have_t = 1;
-    }
-    if (write(fd == 0 ? 2 : fd, prompt, strlen(prompt)) < 0) { /* the terminal may be gone; reading will say so */ }
-    while (n + 1 < cap) {
-        char c;
-        ssize_t got = read(fd, &c, 1);
-        if (got <= 0) { ok = n > 0; break; }
-        if (c == '\n') { ok = 1; break; }
-        if (c != '\r') buf[n++] = c;
-    }
-    buf[n] = '\0';
-    if (have_t) tcsetattr(fd, TCSAFLUSH, &oldt);
-    if (write(fd == 0 ? 2 : fd, "\n", 1) < 0) { /* nothing to do */ }
-    if (fd != 0) close(fd);
-    return ok ? 0 : -1;
 }
 
 /* Ask for a password (twice when `confirm`) and keep it as the secret; 0 on success, -1 if there is no terminal or the
@@ -606,7 +782,10 @@ static int cmd_keygen(const char *path, int force)
 {
     bp_uint8 key[32];
     char text[80];
-    int fd, i;
+#ifndef _WIN32
+    int fd;
+#endif
+    int i;
     const char *hex = "0123456789abcdef";
 
     if (bp_random_secret(key, 32) != BP_CRYPTO_OK) {
@@ -615,6 +794,37 @@ static int cmd_keygen(const char *path, int force)
     }
     for (i = 0; i < 32; i++) { text[2 * i] = hex[key[i] >> 4]; text[2 * i + 1] = hex[key[i] & 15]; }
     text[64] = '\n';
+#ifdef _WIN32
+    {   /* binary, so the file is the same 65 bytes as the one made on Linux; no mode 0600 here, the file inherits the
+         * ACL of its directory */
+        wchar_t *wp = enc_widen(path);
+        HANDLE h;
+        DWORD wrote = 0;
+        int ok;
+        h = wp == NULL ? INVALID_HANDLE_VALUE
+                       : CreateFileW(wp, GENERIC_WRITE, 0, NULL, force ? CREATE_ALWAYS : CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            DWORD e = GetLastError();
+            fprintf(stderr, "boltpack: cannot create %s: error %lu%s\n", path, (unsigned long)e,
+                    (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS) ? " (use --force to replace it)" : "");
+            free(wp);
+            memset(key, 0, sizeof key);
+            memset(text, 0, sizeof text);
+            return 1;
+        }
+        ok = WriteFile(h, text, 65, &wrote, NULL) && wrote == 65;
+        ok = CloseHandle(h) && ok;
+        if (!ok) {
+            fprintf(stderr, "boltpack: cannot write %s: error %lu\n", path, (unsigned long)GetLastError());
+            DeleteFileW(wp);
+            free(wp);
+            memset(key, 0, sizeof key);
+            memset(text, 0, sizeof text);
+            return 1;
+        }
+        free(wp);
+    }
+#else
     fd = open(path, O_WRONLY | O_CREAT | (force ? O_TRUNC : O_EXCL), 0600);
     if (fd < 0) {
         fprintf(stderr, "boltpack: cannot create %s: %s%s\n", path, strerror(errno), errno == EEXIST ? " (use --force to replace it)" : "");
@@ -629,6 +839,7 @@ static int cmd_keygen(const char *path, int force)
         memset(text, 0, sizeof text);
         return 1;
     }
+#endif
     memset(key, 0, sizeof key);
     memset(text, 0, sizeof text);
     printf("wrote a new key to %s; whoever has it can read the archives it protects, and without it they cannot be opened\n", path);
@@ -636,4 +847,4 @@ static int cmd_keygen(const char *path, int force)
 }
 
 #endif /* BOLTPACK_ENCRYPTION */
-#endif /* BP_LINUX_ENC_CLI_H */
+#endif /* BP_ENC_CLI_H */
