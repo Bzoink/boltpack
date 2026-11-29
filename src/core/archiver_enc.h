@@ -26,6 +26,8 @@
 #define BP_ERR_PASSWORD           -18 /* wrong or missing secret (or a key header altered) */
 #define BP_ERR_UNSUPPORTED_CIPHER -19 /* unknown or unbuilt (kdf, aead) pair, or a cost above the limits */
 #define BP_ERR_NOT_ENCRYPTED      -20 /* a secret was given but the archive is format 7 */
+#define BP_ERR_ENTROPY            -21 /* a writer needs randomness and the pool is not seeded */
+#define BP_ERR_KEY_BUDGET         -22 /* the key-use budget of the set is used up: rewrite it under a new salt */
 #endif
 
 typedef struct {
@@ -66,5 +68,38 @@ int bp_enc_extract_volumes(const bp_volume_source_t *src, const bp_enc_params_t 
 int bp_enc_test_volumes(const bp_volume_source_t *src, const bp_enc_params_t *par,
                         bp_test_fn fn, void *user_data,
                         bp_progress_fn progress_fn, void *progress_data);
+
+/* ---- writing (draft sections 3 to 7, 9) ------------------------------------------------------ */
+
+/* A writer for one single-volume archive written to a stream.  Frames are sealed in archive order with
+ * bp_frame_seal (the entropy pool, or the test hook), as the entries are added.  After any error the writer
+ * is unusable: discard the output.  Multi-volume sets and append follow in the next step. */
+typedef struct bp_enc_writer bp_enc_writer_t;
+
+typedef struct {
+    int           aead;           /* BP_SUITE_S1 or BP_SUITE_S2 */
+    bp_uint8      kdf;            /* BP_KDF_NONE or BP_KDF_ARGON2ID */
+    bp_uint8      norm_version;   /* 1 with Argon2id, else 0 */
+    bp_uint8      lanes;
+    bp_uint32     m_cost_kib;
+    bp_uint16     t_cost;
+    const bp_uint8 *secret;       /* kdf 0: the 32-byte key; kdf 1: the normalised password bytes */
+    bp_uint32     secret_len;
+    bp_uint32     block_size;     /* 0 = the largest the suite allows, up to 32 KiB */
+    bp_uint32     chunk_limit;    /* plaintext bytes of a table chunk; 0 = the suite's limit (tests use less) */
+    bp_uint64     set_id;         /* zero: drawn from the entropy pool */
+    const bp_uint8 *salt;         /* 16 bytes, or NULL: drawn from the entropy pool */
+    bp_uint8      creator[4];     /* creator_os, creator_cpu, version major and minor (informational) */
+} bp_enc_create_t;
+
+int  bp_enc_create(bp_enc_writer_t **w, bp_io_t *io, const bp_enc_create_t *p);
+/* Store a file (method 0): the payload is read from file_io (file_size bytes); NULL for entries without data. */
+int  bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, bp_uint8 platform,
+                      bp_io_t *file_io, bp_uint64 file_size, bp_uint64 mtime, bp_uint16 flags);
+/* The block size (a divisor of the payload split) of the entries added from now on; it starts as
+ * bp_enc_create_t.block_size.  The suite's limit applies (draft 8.1). */
+int  bp_enc_set_block_size(bp_enc_writer_t *w, bp_uint32 block_size);
+int  bp_enc_finalize(bp_enc_writer_t *w);
+void bp_enc_close(bp_enc_writer_t *w);
 
 #endif /* BP_ARCHIVER_ENC_H */

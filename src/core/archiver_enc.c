@@ -21,6 +21,7 @@
 
 #include "archiver_enc.h"
 #include "archive_name.h"
+#include "crypto/bp_entropy.h"
 #ifdef BP_ENC_CODECS
 #include "compress.h"
 #include "boltlite.h"
@@ -1035,3 +1036,372 @@ int bp_enc_test_volumes(const bp_volume_source_t *src, const bp_enc_params_t *pa
     enc_free(&r);
     return rc;
 }
+
+/* ======================================================================================
+ * Writing (single volume)
+ * ====================================================================================== */
+
+struct bp_enc_writer {
+    bp_io_t      *io;
+    bp_keys       keys;
+    bp_keyparams  kp;
+    int           aead;
+    bp_uint32     nl;
+    bp_uint64     set_id;
+    bp_uint8      creator[4];
+    bp_uint8      keyhdr[ENC_KH];
+    bp_uint32     block_size;
+    bp_uint32     chunk_limit;
+    bp_uint64     pos;           /* file offset of the next byte */
+    bp_uint32     frames;        /* sealed frames (the budget's count) */
+    bp_uint64     bytes;         /* their stored size */
+    bp_uint32     entries;
+    bp_uint64     total_orig;
+    bp_uint8     *rec;           /* the table records, back to back */
+    bp_uint32     rec_len, rec_cap;
+    bp_uint32    *lens;          /* length of each record */
+    bp_uint32     lens_cap;
+    bp_uint8     *wire;          /* the frame being written */
+    bp_uint32     wire_cap;
+    bp_uint8     *pt;            /* its plaintext */
+    bp_uint32     pt_cap;
+    int           failed;
+    int           finalized;
+};
+
+static int enc_w_draw(bp_uint8 *buf, bp_uint32 n)
+{
+    return bp_random_bytes(buf, n) == BP_CRYPTO_OK ? BP_OK : BP_ERR_ENTROPY;
+}
+
+int bp_enc_create(bp_enc_writer_t **out, bp_io_t *io, const bp_enc_create_t *p)
+{
+    bp_enc_writer_t *w;
+    bp_uint8 salt[16], verifier[16], hdr[ENC_VH], set8[8];
+    bp_uint32 lo, hi;
+    int rc, i;
+
+    if (out == NULL || io == NULL || p == NULL || io->write == NULL) return BP_ERR_INVALID_ARG;
+    *out = NULL;
+    if (p->aead != BP_SUITE_S1 && p->aead != BP_SUITE_S2) return BP_ERR_UNSUPPORTED_CIPHER;
+    w = (bp_enc_writer_t *)calloc(1, sizeof *w);
+    if (w == NULL) return BP_ERR_NOMEM;
+    w->io = io;
+    w->aead = p->aead;
+    w->nl = bp_suite_nonce_len(p->aead);
+    memcpy(w->creator, p->creator, 4);
+    memset(&w->kp, 0, sizeof w->kp);
+    w->kp.kdf = p->kdf;
+    w->kp.aead = (bp_uint8)p->aead;
+    w->kp.norm_version = p->norm_version;
+    w->kp.lanes = p->lanes;
+    w->kp.m_cost_kib = p->m_cost_kib;
+    w->kp.t_cost = p->t_cost;
+    if (p->salt != NULL) memcpy(salt, p->salt, 16);
+    else { rc = enc_w_draw(salt, 16); if (rc != BP_OK) { free(w); return rc; } }
+    memcpy(w->kp.salt, salt, 16);
+    rc = bp_keyparams_check(&w->kp, NULL);
+    if (rc == BP_CRYPTO_E_UNSUPPORTED || rc == BP_CRYPTO_E_LIMIT) { free(w); return BP_ERR_UNSUPPORTED_CIPHER; }
+    if (rc != BP_CRYPTO_OK) { free(w); return BP_ERR_INVALID_ARG; }
+    w->set_id = p->set_id;
+    while (bp_u64_is_zero(w->set_id)) {
+        bp_uint8 b[8];
+        rc = enc_w_draw(b, 8);
+        if (rc != BP_OK) { free(w); return rc; }
+        w->set_id = bp_read_le64(b);
+    }
+    bp_write_le64(set8, w->set_id);
+    rc = bp_keys_derive(&w->keys, verifier, &w->kp, set8, p->secret, p->secret_len, NULL);
+    if (rc != BP_CRYPTO_OK) { free(w); return rc == BP_CRYPTO_E_ARG ? BP_ERR_INVALID_ARG : enc_map_crypto(rc); }
+    /* block size: at most what the suite allows */
+    if (bp_frame_body_limits(w->aead, BP_KIND_BLOCK, &lo, &hi) != BP_CRYPTO_OK) { free(w); return BP_ERR_INVALID_ARG; }
+    w->block_size = p->block_size != 0 ? p->block_size : (hi - 8U < 32768U ? hi - 8U : 32768U);
+    if (w->block_size > hi - 8U) { free(w); return BP_ERR_INVALID_ARG; }
+    if (bp_frame_body_limits(w->aead, BP_KIND_TABLE_CHUNK, &lo, &hi) != BP_CRYPTO_OK) { free(w); return BP_ERR_INVALID_ARG; }
+    w->chunk_limit = p->chunk_limit != 0 ? p->chunk_limit : hi;
+    if (w->chunk_limit > hi) { free(w); return BP_ERR_INVALID_ARG; }
+    /* volume header, key header */
+    memset(hdr, 0, sizeof hdr);
+    hdr[0] = BP_MAGIC_0; hdr[1] = BP_MAGIC_1; hdr[2] = BP_MAGIC_2; hdr[3] = BP_MAGIC_3;
+    bp_write_le16(hdr + 4, 8);
+    bp_write_le64(hdr + 8, w->set_id);
+    bp_write_le16(hdr + 16, 0);
+    for (i = 0; i < 4; i++) hdr[18 + i] = w->creator[i];
+    bp_write_le32(hdr + 28, enc_crc32(0, hdr, 28));
+    (void)bp_keyparams_pack32(&w->kp, w->keyhdr);
+    memcpy(w->keyhdr + 32, verifier, 16);
+    bp_write_le32(w->keyhdr + 48, enc_crc32(0, w->keyhdr, 48));
+    rc = enc_io_write(io, hdr, ENC_VH);
+    if (rc == BP_OK) rc = enc_io_write(io, w->keyhdr, ENC_KH);
+    if (rc != BP_OK) { bp_wipe(&w->keys, (bp_uint32)sizeof w->keys); free(w); return rc; }
+    w->pos = bp_u64_from_u32(ENC_BODY0);
+    *out = w;
+    return BP_OK;
+}
+
+void bp_enc_close(bp_enc_writer_t *w)
+{
+    if (w == NULL) return;
+    bp_wipe(&w->keys, (bp_uint32)sizeof w->keys);
+    free(w->rec);
+    free(w->lens);
+    free(w->wire);
+    free(w->pt);
+    free(w);
+}
+
+int bp_enc_set_block_size(bp_enc_writer_t *w, bp_uint32 block_size)
+{
+    bp_uint32 lo, hi;
+    if (w == NULL || block_size == 0) return BP_ERR_INVALID_ARG;
+    if (bp_frame_body_limits(w->aead, BP_KIND_BLOCK, &lo, &hi) != BP_CRYPTO_OK || block_size > hi - 8U) return BP_ERR_INVALID_ARG;
+    w->block_size = block_size;
+    return BP_OK;
+}
+
+/* Seal the plaintext in w->pt (pt_len bytes) as one frame, write it, return its tag and nonce. */
+static int enc_w_frame(bp_enc_writer_t *w, int kind, int fflags, const bp_uint8 *extra, bp_uint32 extra_len,
+                       bp_uint32 pt_len, bp_uint8 tag_out[16], bp_uint8 *nonce_out)
+{
+    bp_uint8 env[8];
+    bp_uint32 ln = w->nl + pt_len + 16U, size = 8U + ln + 4U;
+    bp_budget_use use;
+    int rc;
+
+    use.frames = w->frames;
+    use.bytes = w->bytes;
+    use.revision = 0;
+    use.table_chunks = 0;
+    rc = bp_budget_ok(w->aead, &use, 1, size);
+    if (rc != 1) return rc == 0 ? BP_ERR_KEY_BUDGET : enc_map_crypto(rc);
+    rc = enc_reserve(&w->wire, &w->wire_cap, size);
+    if (rc != BP_OK) return rc;
+    env[0] = (bp_uint8)kind; env[1] = (bp_uint8)fflags; env[2] = 0; env[3] = 0;
+    bp_write_le32(env + 4, ln);
+    memcpy(w->wire, env, 8);
+    rc = bp_frame_seal(&w->keys, env, extra, extra_len, w->pt, pt_len, w->wire + 8, w->wire + 8 + w->nl,
+                       w->wire + 8 + w->nl + pt_len);
+    if (rc != BP_CRYPTO_OK) return rc == BP_CRYPTO_E_ENTROPY ? BP_ERR_ENTROPY : enc_map_crypto(rc);
+    bp_write_le32(w->wire + 8 + ln, enc_crc32(0, w->wire, 8 + ln));
+    memcpy(tag_out, w->wire + 8 + w->nl + pt_len, 16);
+    if (nonce_out != NULL) memcpy(nonce_out, w->wire + 8, w->nl);
+    rc = enc_io_write(w->io, w->wire, size);
+    if (rc != BP_OK) return rc;
+    w->pos = enc_add32(w->pos, size);
+    w->frames++;
+    w->bytes = enc_add32(w->bytes, size);
+    return BP_OK;
+}
+
+int bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, bp_uint8 platform,
+                     bp_io_t *file_io, bp_uint64 file_size, bp_uint64 mtime, bp_uint16 flags)
+{
+    bp_uint8 tag[16], commit[16], entry_id[16], extra[20], nonce[24];
+    bp_uint32 nlen, hdr_pt, lo, hi, bs, nb = 0, crc = 0, hsize, i;
+    bp_uint64 remaining = file_size, comp = BP_UINT64_ZERO, loc;
+    bp_hash_ctx hc;
+    bp_uint8 *rec;
+    int rc;
+
+    if (w == NULL || name == NULL || w->failed || w->finalized) return BP_ERR_INVALID_ARG;
+    bs = w->block_size;
+    loc = w->pos;
+    nlen = (bp_uint32)strlen(name);
+    if (nlen == 0 || nlen > 65501U || !bp_archive_name_valid(name, nlen)) return BP_ERR_INVALID_ARG;
+    if (bp_frame_body_limits(w->aead, BP_KIND_ENTRY_HEADER, &lo, &hi) != BP_CRYPTO_OK || 27U + nlen > hi) return BP_ERR_NAME_TOO_LONG;
+    if (!bp_u64_is_zero(file_size) && (file_io == NULL || file_io->read == NULL)) return BP_ERR_INVALID_ARG;
+    if (w->entries == 0xFFFFFFFFUL) return BP_ERR_OVERFLOW;
+    w->failed = 1;   /* cleared on success */
+
+    /* the header frame */
+    hdr_pt = 27U + nlen;
+    rc = enc_reserve(&w->pt, &w->pt_cap, hdr_pt > 8U + bs ? hdr_pt : 8U + bs);
+    if (rc != BP_OK) return rc;
+    bp_write_le16(w->pt, (bp_uint16)nlen);
+    memcpy(w->pt + 2, name, nlen);
+    bp_write_le64(w->pt + 2 + nlen, file_size);
+    w->pt[10 + nlen] = BP_METHOD_STORED;
+    bp_write_le32(w->pt + 11 + nlen, bp_u64_is_zero(file_size) ? 0U : bs);
+    w->pt[15 + nlen] = entry_type;
+    w->pt[16 + nlen] = platform;
+    bp_write_le64(w->pt + 17 + nlen, mtime);
+    bp_write_le16(w->pt + 25 + nlen, flags);
+    rc = enc_w_frame(w, BP_KIND_ENTRY_HEADER, 0, NULL, 0, hdr_pt, tag, nonce);
+    if (rc != BP_OK) return rc;
+    hsize = 8U + w->nl + hdr_pt + 16U + 4U;
+    memcpy(entry_id, nonce, 16);
+    rc = bp_hash_init(&hc, w->aead, NULL, NULL, 0, 16);
+    if (rc != BP_CRYPTO_OK) return enc_map_crypto(rc);
+    bp_hash_update(&hc, tag, 16);
+
+    while (!bp_u64_is_zero(remaining)) {
+        bp_uint32 n = (remaining.hi != 0 || remaining.lo > bs) ? bs : remaining.lo;
+        long got;
+        remaining = bp_u64_sub(remaining, bp_u64_from_u32(n));
+        got = file_io->read(file_io->handle, w->pt + 8, n);
+        if (got != (long)n) { bp_hash_final(&hc, commit); return BP_ERR_IO; }
+        crc = enc_crc32(crc, w->pt + 8, n);
+        bp_write_le32(w->pt, n);
+        bp_write_le32(w->pt + 4, n);
+        memcpy(extra, entry_id, 16);
+        bp_write_le32(extra + 16, nb);
+        rc = enc_w_frame(w, BP_KIND_BLOCK, bp_u64_is_zero(remaining) ? 1 : 0, extra, 20, 8U + n, tag, NULL);
+        if (rc != BP_OK) { bp_hash_final(&hc, commit); return rc; }
+        bp_hash_update(&hc, tag, 16);
+        comp = enc_add32(comp, 8U + w->nl + 8U + n + 16U + 4U);
+        nb++;
+    }
+    bp_write_le64(w->pt, comp);
+    bp_write_le32(w->pt + 8, nb);
+    bp_write_le32(w->pt + 12, crc);
+    memcpy(extra, entry_id, 16);
+    bp_write_le32(extra + 16, nb);
+    rc = enc_w_frame(w, BP_KIND_ENTRY_TRAILER, 0, extra, 20, 16, tag, NULL);
+    if (rc != BP_OK) { bp_hash_final(&hc, commit); return rc; }
+    bp_hash_update(&hc, tag, 16);
+    bp_hash_final(&hc, commit);
+
+    /* the table record */
+    {
+        bp_uint32 rl = 2U + nlen + ENC_REC_TAIL;
+        if (w->rec_len + rl < w->rec_len) return BP_ERR_OVERFLOW;
+        if (w->rec_len + rl > w->rec_cap) {
+            bp_uint32 nc = w->rec_cap == 0 ? 4096U : w->rec_cap;
+            bp_uint8 *nr;
+            while (nc < w->rec_len + rl) { if (nc > 0x7FFFFFFFUL) return BP_ERR_NOMEM; nc *= 2U; }
+            nr = (bp_uint8 *)realloc(w->rec, (size_t)nc);
+            if (nr == NULL) return BP_ERR_NOMEM;
+            w->rec = nr;
+            w->rec_cap = nc;
+        }
+        if (w->entries >= w->lens_cap) {
+            bp_uint32 nc = w->lens_cap == 0 ? 64U : w->lens_cap * 2U;
+            bp_uint32 *nl2 = (bp_uint32 *)realloc(w->lens, (size_t)nc * sizeof(bp_uint32));
+            if (nl2 == NULL) return BP_ERR_NOMEM;
+            w->lens = nl2;
+            w->lens_cap = nc;
+        }
+        rec = w->rec + w->rec_len;
+        bp_write_le16(rec, (bp_uint16)nlen);
+        memcpy(rec + 2, name, nlen);
+        i = 2U + nlen;
+        bp_write_le64(rec + i, file_size);
+        bp_write_le64(rec + i + 8, comp);
+        rec[i + 16] = entry_type;
+        rec[i + 17] = platform;
+        bp_write_le64(rec + i + 18, mtime);
+        bp_write_le16(rec + i + 26, 0);
+        bp_write_le64(rec + i + 28, loc);
+        rec[i + 36] = BP_METHOD_STORED;
+        bp_write_le32(rec + i + 37, hsize);
+        bp_write_le32(rec + i + 41, crc);
+        bp_write_le16(rec + i + 45, flags);
+        memcpy(rec + i + 47, commit, 16);
+        w->lens[w->entries] = rl;
+        w->rec_len += rl;
+    }
+    w->entries++;
+    w->total_orig = bp_u64_add(w->total_orig, file_size);
+    w->failed = 0;
+    return BP_OK;
+}
+
+int bp_enc_finalize(bp_enc_writer_t *w)
+{
+    bp_uint32 nchunks = 1, cur, i, ci, rec_i = 0, off = 0;
+    bp_uint8 (*tags)[16] = NULL;
+    bp_uint8 thash[16], end[104], endrec[ENC_ENDREC], env5[8], extra[64], tag[16], nonce[24], trl[ENC_VT];
+    bp_uint32 table_crc = 0;
+    bp_uint64 stored = BP_UINT64_ZERO, first = BP_UINT64_ZERO;
+    bp_hash_ctx hc;
+    int rc;
+
+    if (w == NULL || w->failed || w->finalized) return BP_ERR_INVALID_ARG;
+    w->failed = 1;
+    /* the number of chunks: a record never splits, chunk 0 carries the 16-byte header */
+    cur = ENC_TABLE_HDR;
+    for (i = 0; i < w->entries; i++) {
+        if (w->lens[i] > w->chunk_limit) return BP_ERR_OVERFLOW;
+        if (cur + w->lens[i] > w->chunk_limit) { nchunks++; cur = 0; }
+        cur += w->lens[i];
+    }
+    tags = (bp_uint8 (*)[16])malloc((size_t)nchunks * 16U);
+    if (tags == NULL) return BP_ERR_NOMEM;
+    rc = enc_reserve(&w->pt, &w->pt_cap, w->chunk_limit);
+    if (rc != BP_OK) { free(tags); return rc; }
+    first = w->pos;
+    for (ci = 0; ci < nchunks; ci++) {
+        bp_uint32 len = 0;
+        if (ci == 0) {
+            w->pt[0] = 0x54; w->pt[1] = 0x42; w->pt[2] = 0x4C; w->pt[3] = 0x54;
+            bp_write_le32(w->pt + 4, w->entries);
+            bp_write_le64(w->pt + 8, w->total_orig);
+            len = ENC_TABLE_HDR;
+        }
+        while (rec_i < w->entries && len + w->lens[rec_i] <= w->chunk_limit) {
+            memcpy(w->pt + len, w->rec + off, w->lens[rec_i]);
+            len += w->lens[rec_i];
+            off += w->lens[rec_i];
+            rec_i++;
+        }
+        bp_write_le32(extra, ci);
+        bp_write_le32(extra + 4, nchunks);
+        bp_write_le32(extra + 8, 0);
+        rc = enc_w_frame(w, BP_KIND_TABLE_CHUNK, 0, extra, 12, len, tags[ci], NULL);
+        if (rc != BP_OK) { free(tags); return rc; }
+        table_crc = enc_crc32(table_crc, w->wire, 8U + w->nl + len + 16U + 4U);
+        stored = enc_add32(stored, 8U + w->nl + len + 16U + 4U);
+    }
+    if (rec_i != w->entries) { free(tags); return BP_ERR_CORRUPT; }
+    rc = bp_hash_init(&hc, w->aead, NULL, NULL, 0, 16);
+    if (rc != BP_CRYPTO_OK) { free(tags); return enc_map_crypto(rc); }
+    for (i = 0; i < nchunks; i++) bp_hash_update(&hc, tags[i], 16);
+    bp_hash_final(&hc, thash);
+    free(tags);
+
+    /* the end structure */
+    bp_write_le64(endrec, w->set_id);
+    bp_write_le16(endrec + 8, 1);
+    bp_write_le16(endrec + 10, 0);
+    bp_write_le32(endrec + 12, table_crc);
+    bp_write_le64(endrec + 16, first);
+    bp_write_le64(endrec + 24, stored);
+    bp_write_le32(endrec + 32, w->entries);
+    bp_write_le32(endrec + 36, 0);
+    bp_write_le32(endrec + 40, enc_crc32(0, endrec, 40));
+    endrec[44] = 0x54; endrec[45] = 0x4C; endrec[46] = 0x4F; endrec[47] = 0x42;
+    memcpy(extra, endrec, ENC_ENDREC);
+    memcpy(extra + ENC_ENDREC, thash, 16);
+    env5[0] = BP_KIND_END; env5[1] = 0; env5[2] = 0; env5[3] = 0;
+    bp_write_le32(env5 + 4, w->nl + 16U);
+    {
+        bp_budget_use use;
+        use.frames = w->frames; use.bytes = w->bytes; use.revision = 0; use.table_chunks = 0;
+        rc = bp_budget_ok(w->aead, &use, 1, w->nl + 16U + 16U + ENC_ENDREC);
+        if (rc != 1) return rc == 0 ? BP_ERR_KEY_BUDGET : enc_map_crypto(rc);
+    }
+    rc = bp_frame_seal(&w->keys, env5, extra, ENC_ENDREC + 16U, NULL, 0, nonce, NULL, tag);
+    if (rc != BP_CRYPTO_OK) return rc == BP_CRYPTO_E_ENTROPY ? BP_ERR_ENTROPY : enc_map_crypto(rc);
+    memcpy(end, nonce, w->nl);
+    memcpy(end + w->nl, tag, 16);
+    memcpy(end + w->nl + 16, thash, 16);
+    memcpy(end + w->nl + 32, endrec, ENC_ENDREC);
+    rc = enc_io_write(w->io, end, w->nl + 32U + ENC_ENDREC);
+    if (rc != BP_OK) return rc;
+    w->pos = enc_add32(w->pos, w->nl + 32U + ENC_ENDREC);
+
+    /* the volume trailer */
+    bp_write_le64(trl, w->set_id);
+    bp_write_le16(trl + 8, 0);
+    bp_write_le16(trl + 10, ENC_FLAG_LAST);
+    bp_write_le32(trl + 12, 0);
+    bp_write_le64(trl + 16, enc_add32(w->pos, ENC_VT));
+    bp_write_le32(trl + 24, enc_crc32(0, trl, 24));
+    trl[28] = 0x42; trl[29] = 0x56; trl[30] = 0x4F; trl[31] = 0x4C;
+    rc = enc_io_write(w->io, trl, ENC_VT);
+    if (rc != BP_OK) return rc;
+    w->failed = 0;
+    w->finalized = 1;
+    return BP_OK;
+}
+

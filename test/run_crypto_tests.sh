@@ -89,6 +89,14 @@ run_variant() {
             case "$r" in *" 0 failed"*passed*) [ "$rc" = 0 ] && ok "format 8 reader: $r" || bad "format 8 reader: summary says ok but status $rc";; *) bad "format 8 reader (status $rc): $r"; tail -6 "$OUT/enc_$name.log";; esac
         else echo "  SKIPPED format 8 reader comparison (prerequisites missing)"; fi
     else bad "build of the format 8 reader tool"; head -20 "$OUT/b.log"; fi
+    # the format 8 writer (phase 3b) against the byte oracle: every single-volume golden archive byte for byte
+    if timeout 300 $CC $COMMON $flags -I"$ROOT/src/core" "$ROOT/test/unit/enc_write_tool.c" "$ROOT/src/core/archiver_enc.c" $srcs -o "$OUT/encw_$name" 2>"$OUT/b.log"; then
+        if [ "$oracle_ok" = 1 ]; then
+            timeout 900 python3 -I "$ROOT/test/check_enc_writer.py" "$OUT/encw_$name" "$OUT/enc_$name" $QUICK $drv >"$OUT/encw_$name.log" 2>&1; rc=$?
+            r=$(tail -2 "$OUT/encw_$name.log" | tr '\n' ' ')
+            case "$r" in *" 0 failed"*passed*) [ "$rc" = 0 ] && ok "format 8 writer: $r" || bad "format 8 writer: summary says ok but status $rc";; *) bad "format 8 writer (status $rc): $r"; tail -6 "$OUT/encw_$name.log";; esac
+        else echo "  SKIPPED format 8 writer comparison (prerequisites missing)"; fi
+    else bad "build of the format 8 writer tool"; head -20 "$OUT/b.log"; fi
 }
 cd "$ROOT" || exit 1
 run_variant native   "-O2 -DBP_CRYPTO_S1"                                                "$BASE $S1SRC" ""
