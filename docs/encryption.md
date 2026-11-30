@@ -73,7 +73,8 @@ directions (a key file, a password with non-ASCII letters and a Fluff archive, c
 **never been run on real Windows**, and what they skip is not tested at all: the password prompt on a real console
 (`ReadConsoleW` with echo off, the console mode restored on Ctrl+C: under Wine the input is a pipe, not a console), `--password-fd`
 and `--key-fd` with a descriptor other than standard input (`--key-fd 0` with a redirected file is tested), and the file
-permissions of `keygen`. Details that differ from Linux: a password typed at the console is read as UTF-16 and converted to UTF-8,
+permissions of `keygen`, and the removal of the staging file when `add` or `delete` is interrupted with Ctrl+C (the staging file is
+opened so that it may be deleted while open, which Wine does not check as real Windows does). Details that differ from Linux: a password typed at the console is read as UTF-16 and converted to UTF-8,
 so it is the same password whatever the console's code page; key and password files are read in binary mode and their paths may
 contain any letters; `--password-env` reads the UTF-16 environment; `keygen` does not set a file mode (there is none), so the key
 file has the permissions its folder gives it, which on Windows is often every user of the machine: put it in a folder only you can
@@ -253,10 +254,12 @@ From a clean tree, `make crypto-test` runs, among others:
   Part B names. The C reader gives the same statuses and entries.
 - The C reader, writer, appender, dispatcher, password rules and the CLI, natively, under AddressSanitizer and UBSan,
   with `-m32`, with the S2-only build, with 16-bit-word variants of Ascon, in strict C89 and with an Open Watcom compile.
-  `check_enc_cli.py` runs 179 checks on the real program (all secret routes, a typed password on a pseudo-terminal, wrong and
+  `check_enc_cli.py` runs 181 checks on the real program (all secret routes, a typed password on a pseudo-terminal, wrong and
   missing secrets, damaged archives, `add`, volume sets). The same checks (180 under Wine, minus the six that need a Unix terminal,
   descriptors or file modes, which the run lists) pass against the 32-bit and 64-bit Windows executables under Wine, with
   archives created by each program read by the other.
+  `test/fuzz_enc_volumes.py` (run by hand, under AddressSanitizer) mutates multi-volume sets with valid volume headers; 3,000 iterations
+  (9,000 runs of `list`, `test` and `extract`) gave no crash, hang or sanitizer report.
 
 These checks show that the code agrees with this document and with an independent implementation of it. They do not show
 that the design is secure.
