@@ -253,8 +253,8 @@ From a clean tree, `make crypto-test` runs, among others:
   Part B names. The C reader gives the same statuses and entries.
 - The C reader, writer, appender, dispatcher, password rules and the CLI, natively, under AddressSanitizer and UBSan,
   with `-m32`, with the S2-only build, with 16-bit-word variants of Ascon, in strict C89 and with an Open Watcom compile.
-  `check_enc_cli.py` runs 177 checks on the real program (all secret routes, a typed password on a pseudo-terminal, wrong and
-  missing secrets, damaged archives, `add`, volume sets). The same checks (179 under Wine, minus the six that need a Unix terminal,
+  `check_enc_cli.py` runs 179 checks on the real program (all secret routes, a typed password on a pseudo-terminal, wrong and
+  missing secrets, damaged archives, `add`, volume sets). The same checks (180 under Wine, minus the six that need a Unix terminal,
   descriptors or file modes, which the run lists) pass against the 32-bit and 64-bit Windows executables under Wine, with
   archives created by each program read by the other.
 
@@ -484,7 +484,8 @@ implementation conforms if it reproduces every vector.
 
 1. **Source.** A password prompt gives the line without its line ending. A password **file** gives its bytes with
    **exactly one** trailing line ending removed (CR LF, else LF) and nothing else: a lone CR, a second line ending,
-   spaces and tabs all stay part of the password.
+   spaces and tabs all stay part of the password. A password from an **environment variable** is taken as it is, like a typed line
+   (no line ending is removed); on Windows the variable is read as UTF-16 and converted to UTF-8.
 2. **To Unicode.** UTF-8 is decoded strictly (no overlong forms, no surrogates, nothing above U+10FFFF, no truncated
    sequence). A host that reads the password in a code page (a Windows console, Atari, Shift JIS, Mac Roman, DOS) converts it
    with its own table; a byte the table does not define makes the input invalid. A replacement character is never
@@ -609,7 +610,7 @@ also checks `end_tag` and `table_hash`.
 Untrusted-input limits (defaults; a caller may lower them):
 
 - Argon2id `m_cost_kib` at most 262,144 (256 MiB), `t_cost` at most 8, `lanes`
-  at most 4. Larger values are refused, naming the value, before any allocation;
+  at most 4. Larger values are refused (`BP_ERR_UNSUPPORTED_CIPHER`) before any allocation;
   a caller may raise them explicitly for a known archive. A host that cannot
   supply the memory refuses the same way. Residual: a hostile key header can
   still cost one such KDF run (about 0.7 s and 256 MiB at the top of the range
@@ -628,9 +629,10 @@ Untrusted-input limits (defaults; a caller may lower them):
 Per entry (the last step of the order below): the reader reads the entry's frames from its recorded location in archive order (envelopes, lengths, `fcrc`), derives `block_index` and `block_count` from the walk, and checks that only the last block frame has the last-block flag. A reader that can read an entry twice (a seekable single volume) MAY recompute the `commit` first and open the frames afterwards; a **streaming reader** (the C reader, which must not swap volumes twice) opens the frames as it walks and hashes their tags incrementally. Either way an entry is **reported as successfully read only after** the `commit` has been compared with the table record and the entry trailer has been compared with the record and the computed values, **in that order, before the payload CRC-32 is compared** (so a swapped payload under a duplicated `entry_id` is `BP_ERR_CORRUPT`, not `BP_ERR_CHECKSUM`). Plaintext a streaming reader has already written is provisional, as in format 7: the extraction callback receives the failure status and removes it.
 
 Order of checks (**normative**: a reader performs these checks in this order, and no step may be skipped
-or replaced by a later one): volume header and trailer → key headers of every available
-volume compared byte for byte (a difference is `BP_ERR_CORRUPT`, damage or
-tampering, with the volume numbers) → one KDF run → verifier compared in
+or replaced by a later one): volume header and trailer → the key header of the last volume (the one the end structure is in), then
+the key header of **every other volume the reader opens**, compared byte for byte with it as each is first opened (a difference is
+`BP_ERR_CORRUPT`, damage or tampering, with the volume numbers; a table-only read such as `list` never opens the volumes that hold
+only entries, so it does not compare theirs) → one KDF run → verifier compared in
 constant time (a mismatch is `BP_ERR_PASSWORD`, "wrong secret, or the key
 header was altered") → **the end structure: `end_crc`, `end_magic` and `end_tag`, before
 `table_offset`, `table_volume` or `table_size` is used for anything** → table chunks
@@ -669,7 +671,7 @@ memory has not been measured on a 16-bit build; the figure is arithmetic.
 
 Count and size checks, before any allocation or loop that depends on them:
 `entry_count`, `volume_count`, `table_size` and each frame `len` are bounded by the
-limits above and by the bytes actually present (numerically: `entry_count` is at most `table_size / 63`, and
+limits above and by the bytes actually present (numerically: `entry_count` is at most `table_size / 66`, computed in 64 bits, because a record is at least 66 bytes (a 2-byte name length, one name byte, and the 63-byte fixed tail); and
 at most the body bytes of the set divided by the smallest entry frames, an entry header plus a trailer frame); `total_orig` and the sum of
 `original_size` are added with overflow checks; the number of table chunks is
 bounded by `table_size` divided by the smallest chunk frame; a volume whose last 32 bytes are not a valid trailer (bad magic or CRC: junk appended, a cut-off file) is `BP_ERR_TRUNCATED`, as in the shipped format 7 reader; reserved or flag bits set in a valid trailer are `BP_ERR_CORRUPT`; a valid trailer whose `volume_size` differs from the file size (bytes removed from the middle, or a replayed end structure and trailer appended after the real ones) is `BP_ERR_TRUNCATED`; a body length plus
