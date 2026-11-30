@@ -15,7 +15,9 @@
  *   2 = boltlz (default if not set)
  *   3 = Fluff (LZ77+FSE/tANS, best ratio on all targets)
  *
- * Use boltpack-config.exe to configure the registry setting interactively.
+ * Use boltpack-config.exe to configure the method interactively, or the plugin's own Configure button (ConfigurePacker, see
+ * wcx_ui.h), which also sets the level (CompressionLevel) and, in an encrypting build, the encryption settings (wcx_settings.h,
+ * wcx_enc.h: format 8, experimental, never run in a real Total Commander).
  *
  * Build as a DLL (MinGW cross-compiler from Linux):
  *   i686-w64-mingw32-gcc   -shared -Wall -O2 -I... ... -Wl,--kill-at -o boltpack.wcx
@@ -344,6 +346,7 @@ static char *wcx_multisz_wide_to_utf8(const WCHAR *input)
 #define PK_CAPS_MODIFY    2   /* can modify (delete from) archives */
 #define PK_CAPS_MULTIPLE  4   /* multiple files per archive   */
 #define PK_CAPS_DELETE    8   /* can delete files from archives */
+#define PK_CAPS_OPTIONS   16  /* has an options dialog (ConfigurePacker) */
 
 /* PackFiles flags */
 #define PK_PACK_MOVE_FILES  1
@@ -745,6 +748,35 @@ static int wcx_set_open_file_time(FILE *fp, bp_uint64 mtime)
     return SetFileTime((HANDLE)raw_handle, NULL, NULL, &file_time) ? 0 : -1;
 }
 
+/* Settings (registry), dialogs, and in an encrypting build the format 8 support. */
+#include "wcx_settings.h"
+#ifdef BOLTPACK_ENCRYPTION
+#include "wcx_ui.h"
+#include "wcx_enc.h"
+#else
+#include "wcx_ui.h"
+typedef struct { int unused; } wcx_secret_t;
+#define wcx_secret_wipe(s)                          ((void)(s))
+#define wcx_do_list(sec, name, io, fn, user)        bp_archive_list((io), (fn), (user))
+#define wcx_do_extract(sec, io, open_fn, done_fn, user) bp_archive_extract_all_ex((io), (open_fn), (done_fn), NULL, (user))
+#define wcx_do_test(sec, io)                        bp_archive_test((io), NULL, NULL)
+#define wcx_pack_finalize(ar)                       bp_archive_finalize(ar)
+#define wcx_enc_abandon()                           ((void)0)
+#endif
+
+/* The format version of an archive file (7, 8, ...), or 0 if it is not one. */
+static int wcx_file_version(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    unsigned char h[6];
+    size_t n;
+    if (f == NULL) return 0;
+    n = fread(h, 1, sizeof h, f);
+    fclose(f);
+    if (n != sizeof h || h[0] != BP_MAGIC_0 || h[1] != BP_MAGIC_1 || h[2] != BP_MAGIC_2 || h[3] != BP_MAGIC_3) return 0;
+    return h[4] | (h[5] << 8);
+}
+
 /* ==========================================================================
  * Archive handle -- one per OpenArchive call
  * ========================================================================== */
@@ -759,6 +791,7 @@ typedef struct {
     int               entry_count;
     int               entry_cap;
     int               list_error;
+    wcx_secret_t      sec;           /* the password or key of an encrypted archive (wiped by CloseArchive) */
     int               current;       /* next index for ReadHeader */
     int               selected;      /* index of file returned by last ReadHeader */
 
@@ -1351,73 +1384,6 @@ static tChangeVolProcW   g_vol_cb_w;
 static tProcessDataProcW g_proc_cb_w;
 
 /* ==========================================================================
- * Registry helpers
- *
- * Read/write BoltPack configuration from HKEY_CURRENT_USER\Software\BoltPack
- * ========================================================================== */
-
-/*
- * Get the configured compression method from the registry.
- * Returns: 0 (stored), 1 (BoltLite), 2 (boltlz -- default), 3 (fluff)
- */
-static int get_compression_method(void)
-{
-    HKEY hKey;
-    DWORD method = 2;  /* default: boltlz */
-    DWORD size = sizeof(DWORD);
-    DWORD regType;
-    LONG ret;
-
-    ret = RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\BoltPack", 0,
-                        KEY_READ, &hKey);
-    if (ret != ERROR_SUCCESS) {
-        return 2;  /* registry key doesn't exist, use default */
-    }
-
-    ret = RegQueryValueExA(hKey, "CompressionMethod", NULL, &regType,
-                           (LPBYTE)&method, &size);
-
-    RegCloseKey(hKey);
-
-    if (ret != ERROR_SUCCESS) {
-        return 2;  /* value doesn't exist, use default */
-    }
-
-    /* Validate: accept 0-3; fall back to boltlz for unknown values */
-    if (method > 3) {
-        return 2;
-    }
-
-    return (int)method;
-}
-
-/*
- * Set the compression method in the registry.
- * Returns 0 on success, -1 on failure.
- */
-static int set_compression_method(int method)
-{
-    HKEY hKey;
-    DWORD dwDisposition;
-    DWORD dwMethod = (DWORD)method;
-    LONG ret;
-
-    ret = RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\BoltPack", 0, NULL,
-                          REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL,
-                          &hKey, &dwDisposition);
-    if (ret != ERROR_SUCCESS) {
-        return -1;
-    }
-
-    ret = RegSetValueExA(hKey, "CompressionMethod", 0, REG_DWORD,
-                         (const BYTE *)&dwMethod, sizeof(dwMethod));
-
-    RegCloseKey(hKey);
-
-    return (ret == ERROR_SUCCESS) ? 0 : -1;
-}
-
-/* ==========================================================================
  * WCX exported functions
  * ========================================================================== */
 
@@ -1456,13 +1422,17 @@ static HANDLE wcx_open_archive_utf8(tOpenArchiveData *data)
      * re-scanning the archive on each call. bp_archive_list handles its
      * own seeking internally, so the file position afterwards does not
      * matter -- bp_archive_extract_all will also seek internally. */
-    rc = bp_archive_list(&arc->io, list_populate, arc);
+    rc = wcx_do_list(&arc->sec, arc->arc_name, &arc->io, list_populate, arc);
     if (rc != BP_OK) {
         int list_error = arc->list_error;
         free(arc->entries);
         fclose(arc->fp);
+        wcx_secret_wipe(&arc->sec);
         free(arc);
-        if (list_error == BP_ERR_NOMEM) data->OpenResult = E_NO_MEMORY;
+        if (rc == BP_ERR_ABORTED) data->OpenResult = E_EABORTED;
+        else if (rc == BP_ERR_PASSWORD) data->OpenResult = E_BAD_DATA;
+        else if (rc == BP_ERR_UNSUPPORTED_CIPHER) data->OpenResult = E_NOT_SUPPORTED;
+        else if (list_error == BP_ERR_NOMEM) data->OpenResult = E_NO_MEMORY;
         else if (list_error == BP_ERR_PARTIAL || list_error == BP_ERR_OVERFLOW)
             data->OpenResult = E_ECREATE;
         else data->OpenResult = (rc == BP_ERR_MAGIC) ? E_UNKNOWN_FORMAT
@@ -1650,7 +1620,7 @@ static int wcx_process_file_utf8(HANDLE hArcData, int Operation,
     if (Operation == PK_TEST) {
         /* The core test verifies checksums itself; never report a successful
          * test without reading and validating the archive payloads. */
-        rc = bp_archive_test(&arc->io, NULL, NULL);
+        rc = wcx_do_test(&arc->sec, &arc->io);
         return (rc == BP_OK || rc == BP_ERR_PARTIAL) ? E_SUCCESS : E_BAD_DATA;
     }
     if (Operation != PK_EXTRACT) return E_EABORTED;
@@ -1690,8 +1660,7 @@ static int wcx_process_file_utf8(HANDLE hArcData, int Operation,
      * locate the file table, then reads entries sequentially from there).
      * Calling it once per requested file is safe with the kept file handle
      * and will naturally skip non-matching entries via the open callback. */
-    rc = bp_archive_extract_all_ex(&arc->io, extract_open, extract_done,
-                                   NULL, &ctx);
+    rc = wcx_do_extract(&arc->sec, &arc->io, extract_open, extract_done, &ctx);
 
     if (rc == BP_ERR_ABORTED) return E_EABORTED;
     if (ctx.open_error != BP_OK)
@@ -1784,6 +1753,10 @@ int WINAPI CloseArchive(HANDLE hArcData)
     }
     if (arc->fp) fclose(arc->fp);
     free(arc->entries);
+    wcx_secret_wipe(&arc->sec);
+#ifdef BOLTPACK_ENCRYPTION
+    bp_enc_forget_keys();
+#endif
     free(arc);
     return result;
 }
@@ -1795,7 +1768,19 @@ int WINAPI GetPackerCaps(void)
      * PK_CAPS_MODIFY: can modify (delete from) archives.
      * PK_CAPS_MULTIPLE: archives hold multiple files.
      * PK_CAPS_DELETE: can delete files from archives. */
-    return PK_CAPS_NEW | PK_CAPS_MODIFY | PK_CAPS_MULTIPLE | PK_CAPS_DELETE;
+    int caps = PK_CAPS_NEW | PK_CAPS_MODIFY | PK_CAPS_MULTIPLE | PK_CAPS_DELETE | PK_CAPS_OPTIONS;
+#ifdef BOLTPACK_ENCRYPTION
+    caps |= PK_CAPS_ENCRYPT;
+#endif
+    return caps;
+}
+
+/* The "Configure" button of the packer plugin settings: the compression method, level and (when built in) encryption. */
+__declspec(dllexport)
+void WINAPI ConfigurePacker(HWND Parent, HINSTANCE DllInstance)
+{
+    (void)DllInstance;
+    wcx_show_options(Parent);
 }
 
 __declspec(dllexport)
@@ -1927,15 +1912,16 @@ static int wcx_preflight_add_name(wcx_arc_t *index, const char *name,
 }
 
 static int wcx_preflight_existing_archive(const char *target,
-                                          wcx_arc_t *index)
+                                          wcx_arc_t *index, wcx_secret_t *sec)
 {
+    (void)sec;               /* only an encrypting build uses it */
     FILE *fp;
     bp_io_t io;
     int rc, i;
     fp = fopen(target, "rb");
     if (fp == NULL) return BP_ERR_IO;
     bp_io_from_file(&io, fp);
-    rc = bp_archive_list(&io, list_populate, index);
+    rc = wcx_do_list(sec, target, &io, list_populate, index);
     fclose(fp);
     if (rc != BP_OK || index->list_error != BP_OK)
         return index->list_error != BP_OK ? index->list_error : rc;
@@ -1952,14 +1938,14 @@ static int wcx_preflight_existing_archive(const char *target,
 
 static int wcx_pack_preflight(const char *target, int appending,
                               char *SubPath, char *SrcPath,
-                              char *AddList, int Flags)
+                              char *AddList, int Flags, wcx_secret_t *sec)
 {
     wcx_arc_t index;
     char *name;
     int rc = BP_OK;
     memset(&index, 0, sizeof(index));
     if (appending) {
-        rc = wcx_preflight_existing_archive(target, &index);
+        rc = wcx_preflight_existing_archive(target, &index, sec);
         if (rc != BP_OK) goto pack_preflight_done;
     }
     for (name = AddList; name != NULL && *name != '\0';
@@ -2010,12 +1996,19 @@ static int wcx_pack_files_utf8(char *PackedFile, char *SubPath,
     int archive_open = 0;
     int stage_exists = 0;
     int result = E_ECREATE;
+    int level;
+    int enc_mode = 0;           /* 0 plain, 1 a new encrypted archive, 2 appending to an encrypted archive */
+    wcx_secret_t sec;
 
+    (void)enc_mode;          /* only an encrypting build changes it */
+    memset(&sec, 0, sizeof sec);
+    memset(&ar, 0, sizeof ar);
     rc = bp_compress_init();
     if (rc != BP_OK) return E_BAD_DATA;
 
     /* Get compression method from registry (defaults to boltlz) */
     method = get_compression_method();
+    level = wcx_get_level();
 
     target_length = GetFullPathNameA(PackedFile, (DWORD)sizeof(target),
                                      target, NULL);
@@ -2028,8 +2021,30 @@ static int wcx_pack_files_utf8(char *PackedFile, char *SubPath,
         appending = 1;
     }
 
-    rc = wcx_pack_preflight(target, appending, SubPath, SrcPath, AddList, Flags);
-    if (rc != BP_OK) return rc == BP_ERR_NOMEM ? E_NO_MEMORY : E_NOT_SUPPORTED;
+#ifdef BOLTPACK_ENCRYPTION
+    /* An existing encrypted archive is appended to whatever the flag says; an existing plain one is never encrypted. */
+    if (appending && wcx_file_version(target) == 8) {
+        enc_mode = 2;
+    } else if (Flags & PK_PACK_ENCRYPT) {
+        if (appending) return E_NOT_SUPPORTED;   /* a plain archive cannot be encrypted by adding to it */
+        enc_mode = 1;
+        rc = wcx_enc_new_secret(&sec, target);
+        if (rc != 0) {
+            wcx_secret_wipe(&sec);
+            return rc > 0 ? E_EABORTED : E_ECREATE;      /* cancelled, or no key file / password to use */
+        }
+    }
+#endif
+    rc = wcx_pack_preflight(target, appending, SubPath, SrcPath, AddList, Flags, &sec);
+    if (rc != BP_OK) {
+        wcx_secret_wipe(&sec);
+#ifdef BOLTPACK_ENCRYPTION
+        bp_enc_forget_keys();
+#endif
+        if (rc == BP_ERR_ABORTED) return E_EABORTED;
+        if (rc == BP_ERR_PASSWORD) return E_BAD_DATA;
+        return rc == BP_ERR_NOMEM ? E_NO_MEMORY : E_NOT_SUPPORTED;
+    }
 
     /* Build the complete archive away from the visible path. This leaves an
      * existing archive intact if adding an entry or finalizing the new table
@@ -2064,15 +2079,27 @@ static int wcx_pack_files_utf8(char *PackedFile, char *SubPath,
     }
 
     bp_io_from_file(&aio, fp);
-    if (appending)
-        rc = bp_archive_open_append(&ar, &aio, BP_BLOCK_DEFAULT, method);
-    else
-        rc = bp_archive_create(&ar, &aio, BP_BLOCK_DEFAULT, method);
+#ifdef BOLTPACK_ENCRYPTION
+    if (enc_mode == 1) {
+        rc = wcx_enc_create(&aio, &sec, method, level);
+    } else if (enc_mode == 2) {
+        rc = wcx_enc_append(&aio, &sec, method, level);
+    } else
+#endif
+    {
+        if (appending)
+            rc = bp_archive_open_append(&ar, &aio, BP_BLOCK_DEFAULT, method);
+        else
+            rc = bp_archive_create(&ar, &aio, BP_BLOCK_DEFAULT, method);
+        if (rc == BP_OK) {
+            archive_open = 1;
+            if (level > 0) ar.method_level = (bp_uint8)level;
+        }
+    }
     if (rc != BP_OK) {
-        result = E_BAD_DATA;
+        result = rc == BP_ERR_PASSWORD ? E_BAD_DATA : (rc == BP_ERR_NOMEM ? E_NO_MEMORY : E_BAD_DATA);
         goto pack_cleanup;
     }
-    archive_open = 1;
 
     /* AddList is a double-null-terminated list of filenames. */
     for (name = AddList; name != NULL && *name != '\0';
@@ -2097,14 +2124,23 @@ static int wcx_pack_files_utf8(char *PackedFile, char *SubPath,
         }
     }
 
-    rc = bp_archive_finalize(&ar);
-    bp_archive_close(&ar);
+    rc = wcx_pack_finalize(&ar);
+    if (archive_open) bp_archive_close(&ar);
     archive_open = 0;
 
     if (rc != BP_OK) {
         result = E_BAD_DATA;
         goto pack_cleanup;
     }
+#ifdef BOLTPACK_ENCRYPTION
+    if (enc_mode == 2) {
+        /* An encrypted archive was rewritten in place from its old table: cut the file at the new end (as the command line does). */
+        if (!g_wcx_out_have || fflush(fp) != 0 || _chsize_s(_fileno(fp), (__int64)(((unsigned long long)g_wcx_out_size.hi << 32) | g_wcx_out_size.lo)) != 0) {
+            result = E_EWRITE;
+            goto pack_cleanup;
+        }
+    }
+#endif
     if (wcx_flush_stage(fp) != 0) {
         result = E_EWRITE;
         goto pack_cleanup;
@@ -2123,10 +2159,19 @@ static int wcx_pack_files_utf8(char *PackedFile, char *SubPath,
         goto pack_cleanup;
     }
     stage_exists = 0;
+    wcx_secret_wipe(&sec);
+#ifdef BOLTPACK_ENCRYPTION
+    bp_enc_forget_keys();
+#endif
 
     return partial ? E_NOT_SUPPORTED : E_SUCCESS;
 
 pack_cleanup:
+    wcx_enc_abandon();
+    wcx_secret_wipe(&sec);
+#ifdef BOLTPACK_ENCRYPTION
+    bp_enc_forget_keys();
+#endif
     if (source_fp != NULL) fclose(source_fp);
     if (archive_open) bp_archive_close(&ar);
     if (fp != NULL) fclose(fp);
@@ -2230,6 +2275,11 @@ static int wcx_delete_files_utf8(char *PackedFile, char *DeleteList)
             for (i = 0; i < count; i++) free((void *)names[i]);
             free(names);
             return E_EOPEN;
+        }
+        if (wcx_file_version(target) == 8) {        /* deleting from an encrypted archive is not supported */
+            for (i = 0; i < count; i++) free((void *)names[i]);
+            free(names);
+            return E_NOT_SUPPORTED;
         }
         src_fp = fopen(target, "rb");
         if (src_fp == NULL) {

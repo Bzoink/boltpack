@@ -11,7 +11,7 @@
  *     src/frontend/win_wcx/boltpack-config.c -luser32 -ladvapi32 -lshell32
  *
  * Usage (command-line):
- *   boltpack-config.exe [--get | --set 0|1|2|3|4]
+ *   boltpack-config.exe [--get | --set 0|1|2|3]
  *
  * Or run without arguments to open the GUI dialog.
  *
@@ -52,7 +52,7 @@ static int get_compression_method(void)
         return 2;
     }
 
-    if (method > 4) {
+    if (method > 3) {
         return 2;
     }
 

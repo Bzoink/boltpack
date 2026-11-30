@@ -511,6 +511,11 @@ WIN_ENC_SRCS     = $(COREDIR)/archive_any.c $(COREDIR)/archiver_enc.c \
                    $(CRYPTODIR)/bp_s1.c $(CRYPTODIR)/vendor/monocypher/monocypher.c
 WIN_ENC_LIBS     = -lbcrypt
 endif
+WIN_ENC_CPPFLAGS_ON = -DBOLTPACK_ENCRYPTION -DBP_CRYPTO_S1 -DBP_ENC_CODECS -I$(CRYPTODIR)
+WIN_ENC_SRCS_ON     = $(COREDIR)/archive_any.c $(COREDIR)/archiver_enc.c \
+                      $(CRYPTODIR)/bp_cutil.c $(CRYPTODIR)/bp_crypto.c $(CRYPTODIR)/bp_entropy.c \
+                      $(CRYPTODIR)/bp_entropy_os_win.c $(CRYPTODIR)/bp_ascon_c89.c $(CRYPTODIR)/bp_password.c \
+                      $(CRYPTODIR)/bp_s1.c $(CRYPTODIR)/vendor/monocypher/monocypher.c
 WIN_FAST_FLUFF_CPPFLAGS = -DBOLTPACK_FAST_FLUFF
 # GCC appends its implicit OpenMP runtime after the source list; the final
 # linker state on each executable target must therefore also be static.
@@ -529,23 +534,68 @@ win64: win64-wcx win64-config win64-exe
 
 win32-wcx:
 	mkdir -p $(WIN32_BUILDDIR)
-	i686-w64-mingw32-gcc $(WCX_FLAGS) -m32 \
-	    $(WCX_SRCS) \
-	    -shared -Wl,--kill-at \
-	    -o $(WIN32_BUILDDIR)/boltpack.wcx
+	i686-w64-mingw32-gcc $(WCX_FLAGS) -m32 $(WIN_ENC_CPPFLAGS) \
+	    $(WCX_SRCS) $(WIN_ENC_SRCS) \
+	    -shared -static-libgcc -Wl,--kill-at \
+	    -o $(WIN32_BUILDDIR)/boltpack.wcx $(WIN_ENC_LIBS) -lcomdlg32
 	@echo "  OK    $(WIN32_BUILDDIR)/boltpack.wcx"
 
 win64-wcx:
 	mkdir -p $(WIN64_BUILDDIR)
-	x86_64-w64-mingw32-gcc $(WCX_FLAGS) \
-	    $(WCX_SRCS) \
-	    -shared -Wl,--kill-at \
-	    -o $(WIN64_BUILDDIR)/boltpack.wcx64
+	x86_64-w64-mingw32-gcc $(WCX_FLAGS) $(WIN_ENC_CPPFLAGS) \
+	    $(WCX_SRCS) $(WIN_ENC_SRCS) \
+	    -shared -static-libgcc -Wl,--kill-at \
+	    -o $(WIN64_BUILDDIR)/boltpack.wcx64 $(WIN_ENC_LIBS) -lcomdlg32
 	@echo "  OK    $(WIN64_BUILDDIR)/boltpack.wcx64"
 
 # Exercise the exported UTF-16 WCX API with a plugin-host-shaped caller under Wine.
 WINE ?= $(shell command -v wine64 >/dev/null 2>&1 && echo wine64 || echo wine)
 WINE32 ?= wine
+.PHONY: win64-wcx-wine-test win64-wcx-enc-test win32-wcx-enc-test win64-wcx-dialog-test
+# The encrypting plugin under Wine with a stand-in host.  The DLL is a test build (no password window, see wcx_ui.h) kept apart from
+# the plugin that is shipped; nothing here has run in a real Total Commander.
+# The same under 32-bit Wine: stdcall mistakes in the exports or the callbacks only show in 32 bits.  Needs the 32-bit prefix of
+# the Windows CLI tests (WINE32PREFIX) or any working one.
+WINE32PREFIX ?= $(CURDIR)/build/win32/wineprefix-enc
+win32-wcx-enc-test: enc-cli-test
+	mkdir -p $(WIN32_BUILDDIR)/wcx-test
+	i686-w64-mingw32-gcc $(WCX_FLAGS) -m32 $(WIN_ENC_CPPFLAGS_ON) -DBOLTPACK_WCX_TEST_HOOK \
+	    $(WCX_SRCS) $(WIN_ENC_SRCS_ON) \
+	    -shared -static-libgcc -Wl,--kill-at -o $(WIN32_BUILDDIR)/wcx-test/boltpack.wcx -lbcrypt -lcomdlg32
+	i686-w64-mingw32-gcc -Wall -Wextra -Wno-cast-function-type -municode \
+	    test/wcx_enc_wine.c -o $(WIN32_BUILDDIR)/wcx_enc_wine.exe
+	WINEPREFIX=$(WINE32PREFIX) python3 test/check_wcx_enc_wine.py --wine "$(WINE)" --runner $(WIN32_BUILDDIR)/wcx_enc_wine.exe \
+	    --wcx $(WIN32_BUILDDIR)/wcx-test/boltpack.wcx --linux-enc build/linux-enc/boltpack --prefix $(WINE32PREFIX)
+
+# The plugin's dialogs, built in memory, checked as templates (they cannot be shown here).
+win64-wcx-dialog-test:
+	mkdir -p $(WIN64_BUILDDIR)/wcx-test
+	x86_64-w64-mingw32-gcc -Wall -Wextra -Wno-unused-function -DBP_CRYPTO_S1 -I$(COREDIR) -I$(CRYPTODIR) \
+	    test/check_wcx_dialogs.c $(CRYPTODIR)/bp_cutil.c $(CRYPTODIR)/bp_crypto.c $(CRYPTODIR)/bp_entropy.c \
+	    $(CRYPTODIR)/bp_entropy_os_win.c $(CRYPTODIR)/bp_ascon_c89.c $(CRYPTODIR)/bp_s1.c $(CRYPTODIR)/vendor/monocypher/monocypher.c \
+	    -lbcrypt -lcomdlg32 -o $(WIN64_BUILDDIR)/wcx-test/check_wcx_dialogs.exe
+	$(WINE) $(WIN64_BUILDDIR)/wcx-test/check_wcx_dialogs.exe
+	x86_64-w64-mingw32-gcc -Wall -Wextra -Wno-unused-function -DWCX_DIALOG_PLAIN -I$(COREDIR) \
+	    test/check_wcx_dialogs.c -lcomdlg32 -o $(WIN64_BUILDDIR)/wcx-test/check_wcx_dialogs_plain.exe
+	$(WINE) $(WIN64_BUILDDIR)/wcx-test/check_wcx_dialogs_plain.exe
+
+win64-wcx-enc-test: enc-cli-test
+	mkdir -p $(WIN64_BUILDDIR)/wcx-test
+	x86_64-w64-mingw32-gcc $(WCX_FLAGS) $(WIN_ENC_CPPFLAGS_ON) -DBOLTPACK_WCX_TEST_HOOK \
+	    $(WCX_SRCS) $(WIN_ENC_SRCS_ON) \
+	    -shared -static-libgcc -Wl,--kill-at -o $(WIN64_BUILDDIR)/wcx-test/boltpack.wcx64 -lbcrypt -lcomdlg32
+	x86_64-w64-mingw32-gcc -Wall -Wextra -Wno-cast-function-type -municode \
+	    test/wcx_enc_wine.c -o $(WIN64_BUILDDIR)/wcx_enc_wine.exe
+	python3 test/check_wcx_enc_wine.py --wine "$(WINE)" --runner $(WIN64_BUILDDIR)/wcx_enc_wine.exe \
+	    --wcx $(WIN64_BUILDDIR)/wcx-test/boltpack.wcx64 --linux-enc build/linux-enc/boltpack
+	x86_64-w64-mingw32-gcc $(WCX_FLAGS) $(WCX_SRCS) -shared -static-libgcc -Wl,--kill-at -o $(WIN64_BUILDDIR)/wcx-test/plain.wcx64
+	python3 test/check_wcx_enc_wine.py --wine "$(WINE)" --runner $(WIN64_BUILDDIR)/wcx_enc_wine.exe \
+	    --wcx $(WIN64_BUILDDIR)/wcx-test/plain.wcx64 --linux-enc build/linux-enc/boltpack --plain
+	x86_64-w64-mingw32-gcc $(WCX_FLAGS) $(WIN_ENC_CPPFLAGS_ON) $(WCX_SRCS) $(WIN_ENC_SRCS_ON) -shared -static-libgcc -Wl,--kill-at \
+	    -o $(WIN64_BUILDDIR)/wcx-test/release.wcx64 -lbcrypt -lcomdlg32
+	@if x86_64-w64-mingw32-objdump -p $(WIN64_BUILDDIR)/wcx-test/release.wcx64 | grep -q WcxTest; then \
+	    echo "FAIL: the release plugin has the test export"; exit 1; else echo "  ok    the release plugin has no test hook"; fi
+
 .PHONY: win64-wcx-wine-test
 win64-wcx-wine-test: win64-wcx all
 	mkdir -p $(WIN64_BUILDDIR)
