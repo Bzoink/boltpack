@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Z80 assembly for BoltPack Micro, tested in the ucsim_z80 simulator (SDCC + sdasz80).
+
+Builds the assembly decoder and CRC with SDCC, runs them against the C decoder and a bitwise CRC
+reference inside ucsim_z80, and reads the counters the test programs leave in memory at 0xFF00.
+Run by `make micro-z80-test`. Needs sdcc, sdasz80 and ucsim_z80 (Debian: sdcc, sdcc-ucsim).
+"""
+import argparse, os, re, shutil, subprocess, sys
+
+def sh(cmd, cwd):
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.stderr.write(" ".join(cmd) + "\n" + r.stdout + r.stderr)
+        raise SystemExit(2)
+    return r
+
+def build(work, main, out, defs):
+    d = ["-DMU_ASM_LITE_DECODE", "-DMU_ASM_CRC16"]
+    sh(["sdcc", "-mz80", "-c"] + d + defs + ["-I.", main], work)
+    for f in ("micro_z80_ref_c", "micro_crc", "micro_dec", "micro_enc", "micro_asm_z80_glue"):
+        sh(["sdcc", "-mz80", "-c"] + d + ["-I.", f + ".c"], work)
+    sh(["sdasz80", "-plosgff", "micro_asm_z80.s"], work)
+    sh(["sdasz80", "-plosgff", "micro_z80_crt0.s"], work)
+    rels = [main[:-2] + ".rel", "micro_z80_ref_c.rel", "micro_crc.rel", "micro_dec.rel", "micro_enc.rel",
+            "micro_asm_z80_glue.rel", "micro_asm_z80.rel"]
+    sh(["sdcc", "-mz80", "--no-std-crt0", "--code-loc", "0x100", "--data-loc", "0x8000", "micro_z80_crt0.rel"] + rels +
+       ["-o", out + ".ihx"], work)
+
+def run(work, ihx, timeout):
+    p = subprocess.run(["ucsim_z80", "-q", "-c", "-", ihx], cwd=work, input="run\nstate\ndump 0xFF00 0xFF09\nquit\n",
+                       capture_output=True, text=True, timeout=timeout)
+    words = {}
+    for m in re.finditer(r"^0x([0-9a-f]+)\s+((?:[0-9a-f]{2}\s)+)", p.stdout, re.M):
+        a = int(m.group(1), 16)
+        for i, b in enumerate(m.group(2).split()):
+            words[a + i] = int(b, 16)
+    def w(a): return words.get(a, 0) | (words.get(a + 1, 0) << 8)
+    clk = re.search(r"\((\d+) clks\)", p.stdout)
+    return w, int(clk.group(1)) if clk else 0, "Halted" in p.stdout
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--src", default="src/core/micro")
+    ap.add_argument("--test", default="test")
+    ap.add_argument("--work", default="build/micro-z80")
+    ap.add_argument("--full", action="store_true", help="the long run (about 70 s of host time)")
+    a = ap.parse_args()
+    work = os.path.abspath(a.work)
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    for f in os.listdir(a.src):
+        shutil.copy(os.path.join(a.src, f), work)
+    for f in ("micro_z80_diff.c", "micro_z80_crc.c", "micro_z80_crt0.s", "micro_z80_ref_c.c"):
+        shutil.copy(os.path.join(a.test, f), work)
+    quick = [] if a.full else ["-DNRANDOM=300U", "-DNLONG=40U", "-DNENC=10U"]
+    fails = 0
+
+    def check(cond, what):
+        nonlocal fails
+        print(("ok   " if cond else "FAIL ") + what)
+        if not cond: fails += 1
+
+    build(work, "micro_z80_crc.c", "crc", [])
+    w, clk, halted = run(work, "crc.ihx", 300)
+    check(halted and w(0xFF04) == 0xD0E5, "CRC test ran to the end (%d cycles)" % clk)
+    check(w(0xFF02) == 0 and w(0xFF00) > 100, "CRC-16/XMODEM: %d length/alignment cases, %d mismatches against the bitwise C reference" % (w(0xFF00), w(0xFF02)))
+
+    build(work, "micro_z80_diff.c", "diff", quick)
+    w, clk, halted = run(work, "diff.ihx", 1200)
+    check(halted and w(0xFF08) == 0xD0E5, "decoder test ran to the end (%d million cycles)" % (clk // 1000000))
+    check(w(0xFF02) == 0 and w(0xFF06) == 0, "assembly and C decoders agree on random, constructed and encoder streams (%d constructed streams, 0 mismatches)" % w(0xFF04))
+    print("%d failures" % fails)
+    return 1 if fails else 0
+
+if __name__ == "__main__":
+    sys.exit(main())

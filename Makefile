@@ -225,6 +225,12 @@ micro-6502-test:
 	    micro_sim_diff.c micro_sim_ref_c.c micro_crc.c micro_dec.c micro_enc.c micro_asm_6502_glue.c micro_asm_6502.s)
 	sim65 build/micro6502/simdiff
 
+# Micro Z80 assembly (experimental): builds the decoder and CRC with SDCC and runs them against the C decoder and a
+# bitwise CRC in the ucsim_z80 simulator. Needs sdcc and ucsim_z80. FULL=1 runs the long test (about 70 s).
+.PHONY: micro-z80-test
+micro-z80-test:
+	python3 test/check_micro_z80.py $(if $(FULL),--full,)
+
 # The Linux CLI with encryption (opt-in build, experimental): reading encrypted archives through every secret
 # route (key file, descriptor, password file, environment, terminal prompt), exit statuses, keygen, and that a default
 # build is unchanged.  Also run under AddressSanitizer and UBSan.
