@@ -113,6 +113,13 @@ non-UTF-8 Windows ANSI code page, it also verifies that the legacy ANSI header
 API refuses an unrepresentable entry name. The fixture is not a Total
 Commander host test.
 
+The plugin with encrypted-archive support (experimental, see `docs/encryption.md`)
+is built with `make ENABLE_ENCRYPTION=1 win64-wcx win32-wcx`; the plain build is
+unchanged. `make win64-wcx-enc-test` builds a test variant of it (no password
+window) and runs `test/check_wcx_enc_wine.py` under Wine against the Linux
+program. It needs a Wine prefix that works (`WINEPREFIX=...` if the default one
+does not), and it never ran in a real Total Commander.
+
 ### .NET GUI profile preflight check
 
 The host-side .NET GUI profile test compiles the WinForms sources and invokes

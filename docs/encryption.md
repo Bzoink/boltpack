@@ -2,10 +2,10 @@
 
 > **Status: experimental and opt-in.** Encryption is built only with `make ENABLE_ENCRYPTION=1` and only the
 > **Linux command-line program**, the POSIX command lines that wrap it (FreeBSD, NetBSD, OpenBSD, Solaris, illumos,
-> Hurd, AIX, z/OS, QNX; HP-UX, IRIX, NeXTSTEP, SCO and Tru64 with key files only), the **macOS command line** and the **Windows command line** (32 and 64 bit) read and write
+> Hurd, AIX, z/OS, QNX; HP-UX, IRIX, NeXTSTEP, SCO and Tru64 with key files only), the **macOS command line**, the **Windows command line** (32 and 64 bit) and the **Total Commander plugin** read and write
 > encrypted archives. None of the others has been run on its own system: the POSIX ones and the macOS one are tested on a
-> Linux host, the Windows ones under Wine (see A.2). Every other BoltPack program (the GUIs, the DOS and retro command
-> lines, the mini builds, the Total Commander plugin, `boltpack-recover`) reads only format 7 and refuses a format 8 archive with `BP_ERR_VERSION`
+> Linux host, the Windows ones and the Total Commander plugin under Wine (see A.2). Every other BoltPack program (the GUIs, the DOS and retro command
+> lines, the mini builds, `boltpack-recover`) reads only format 7 and refuses a format 8 archive with `BP_ERR_VERSION`
 > ("unsupported archive version").
 >
 > **No qualified cryptographer has reviewed this design.** It uses established primitives (XChaCha20-Poly1305,
@@ -81,6 +81,8 @@ file has the permissions its folder gives it, which on Windows is often every us
 read. The Windows program does not archive Unix symlinks, and it stores its own metadata entries beside each file, as for plain
 archives. The vendored code and its licences are listed in A.9. The independent Python checks need the `cryptography` package
 (ChaCha20-Poly1305) and OpenSSL 3.2 or later (`openssl kdf ARGON2ID`); without them `make crypto-test` says what it skipped.
+
+**Total Commander plugin.** `make ENABLE_ENCRYPTION=1 win64-wcx win32-wcx` builds the plugin (`boltpack.wcx64`, `boltpack.wcx`) with format 8 support; the plain build is unchanged and opens only format 7. The plugin has a **Configure** button (it exports `ConfigurePacker` and reports `PK_CAPS_OPTIONS`) that opens its options: the compression method, a level (0 = the codec's default; BoltLZ: 1 is fast, 2 to 9 balanced; Fluff: 1 to 9) and, in an encrypting build, whether *Encrypt* uses a **password** (asked for in a dialog of the plugin, twice for a new archive; strength fast, standard or strong, that is Argon2id with 19, 64 or 256 MiB) or a **key file** (named in the options; *New key...* writes a random one and never replaces an existing file). The settings are in `HKEY_CURRENT_USER\Software\BoltPack` (`CompressionMethod`, `CompressionLevel`, `EncryptKind`, `KdfProfile`, `KeyFile`), as before, and never contain a password. With `PK_CAPS_ENCRYPT` Total Commander's Pack dialog offers *Encrypt*; the flag (`PK_PACK_ENCRYPT`) makes a new archive encrypted, and its password is always typed (twice) in the plugin's dialog, never taken from Total Commander's store. An existing encrypted archive is appended to whatever the flag says, the password it was made with is the one asked for, and an existing plain archive is never encrypted by adding to it (refused). Opening an encrypted archive asks for the password (a key archive uses the key file of the options, without asking); a password Total Commander has stored for the archive is tried first, through its password-store callback (`PkSetCryptCallback`), without a window; the plugin never saves a password. A cancelled dialog is `E_EABORTED`, a wrong password after three more tries `E_BAD_DATA`, and `DeleteFiles` on an encrypted archive `E_NOT_SUPPORTED` (the archive is untouched). The password is treated as the command line treats a typed one, so an archive made in Total Commander opens on the command line with the same password and the other way round. Extracting one file reads and checks the whole archive, as for plain archives, so unpacking many files from a big encrypted archive is slow; the key derivation runs once each time Total Commander opens the archive (it opens it to list it and again to extract from it, and the keys are forgotten when it is closed, so a password is asked for, or taken from Total Commander's store, and derived each time; a cache across opens is left out on purpose). **Never run in a real Total Commander**: `make win64-wcx-enc-test` runs a test build of the plugin under Wine with a stand-in host (`test/wcx_enc_wine.c`) which supplies the password-store callback and, in place of the password window, a password from the environment (the test build has no window; Wine in this project's test environment cannot create one), 39 checks, in 64 and 32 bit (`make win32-wcx-enc-test` too), with archives exchanged with the Linux CLI in both directions, a non-ASCII password, a wrong or cancelled password, append, refused delete, key files, and the method and level settings. The two dialogs (options, password) have therefore **never been shown, even under Wine**; `make win64-wcx-dialog-test` only checks that their templates are well formed and that no control lies outside the dialog or on another, and these points follow the plugin SDK as far as it could be checked (the constants `PK_CAPS_OPTIONS` 16, `PK_CAPS_ENCRYPT` 512, `PK_PACK_ENCRYPT` 4 and the `PK_CRYPT_*` modes 1 to 6) or from memory (the exported names `PkSetCryptCallback` and `PkSetCryptCallbackW`, the signature `ConfigurePacker(HWND, HINSTANCE)`, and the moment Total Commander calls them): a real Total Commander may behave otherwise. The 32-bit `.wcx` may fail to allocate memory for the *strong* password setting.
 
 ## A.3 Quick start
 
@@ -230,8 +232,8 @@ whole volumes (availability), and can do the following, which **no offline file 
 9. **Hostile key headers.** A key header is untrusted input before the password is checked. The program refuses an
    Argon2id cost above 256 MiB, 8 passes or 4 lanes before any allocation; a header just under these limits still
    costs one key derivation (about 0.7 s and 256 MiB) before the program can tell the password is wrong.
-10. **Other programs.** Only the Linux CLI, its POSIX wrappers, the macOS CLI and the Windows CLI (A.2) of an `ENABLE_ENCRYPTION=1` build read format 8. A format 8 archive is
-    opened by nothing else yet (not the GUIs, the DOS and retro command lines, Haiku, the Total Commander plugin or `boltpack-recover`). The archive code (reader, writer, CLI) has not been run on big-endian systems or on the 16-bit
+10. **Other programs.** Only the Linux CLI, its POSIX wrappers, the macOS CLI, the Windows CLI and the Total Commander plugin (A.2) of an `ENABLE_ENCRYPTION=1` build read format 8. A format 8 archive is
+    opened by nothing else yet (not the GUIs, the DOS and retro command lines, Haiku or `boltpack-recover`). The archive code (reader, writer, CLI) has not been run on big-endian systems or on the 16-bit
     builds. Only the S2 crypto layer has: on an emulated 8086 under DOSBox-X (both limb widths) and on an emulated 68000
     and 68030 (big-endian) under Hatari, where the golden key derivations, sealed frames, commitments and entropy pool,
     all computed with Ascon-Prf, pass. The 1,025 Ascon-Prf vectors themselves were run on 32-bit hosts, including builds
@@ -258,6 +260,7 @@ From a clean tree, `make crypto-test` runs, among others:
   missing secrets, damaged archives, `add`, volume sets). The same checks (180 under Wine, minus the six that need a Unix terminal,
   descriptors or file modes, which the run lists) pass against the 32-bit and 64-bit Windows executables under Wine, with
   archives created by each program read by the other.
+  The plugin has its own checks (`make win64-wcx-enc-test`, `make win32-wcx-enc-test`: 39 each, plus a check of the plain plugin's capabilities and that the release plugin has no test hook; `make win64-wcx-dialog-test`).
   `test/fuzz_enc_volumes.py` (run by hand, under AddressSanitizer) mutates multi-volume sets with valid volume headers; 3,000 iterations
   (9,000 runs of `list`, `test` and `extract`) gave no crash, hang or sanitizer report.
 
