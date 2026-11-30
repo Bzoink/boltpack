@@ -1189,7 +1189,9 @@ macosx: $(MACOSX_ENC_OBJS)
 .PHONY: s2only-cli-test
 s2only-cli-test: enc-cli-test
 	$(MAKE) FRONTEND=hpux ENABLE_ENCRYPTION=1 all
-	python3 -I test/check_enc_cli_s2only.py build/hpux/boltpack build/linux-enc/boltpack
+	$(MAKE) FRONTEND=hpux ENABLE_ENCRYPTION=1 BUILDDIR=build/hpux-nodev TARGET=build/hpux-nodev/boltpack \
+	    CFLAGS='-ansi -pedantic -Wall -Wextra -Wno-unused-function -O2 -ffunction-sections -fdata-sections -U__linux__ -DBP_URANDOM_PATH=\"/nonexistent/urandom\"' all
+	python3 -I test/check_enc_cli_s2only.py build/hpux/boltpack build/linux-enc/boltpack build/hpux-nodev/boltpack
 
 # The macOS CLI with encryption built on this host (the POSIX parts, no Apple APIs) and run through the CLI checks.
 .PHONY: macosx-enc-host-test

@@ -50,10 +50,13 @@ SCO, Tru64, which cannot build suite S1) build the **key-file-only** variant by 
 ENABLE_ENCRYPTION=1`): only suite S2 (Ascon, strict C89), so key files work, with every codec, volume sets and `add`, but a
 password, `--cipher xchacha` and a password archive are refused with a message that says so (a build with `ENC_S1=1` and a C99
 compiler has both suites; Haiku, with its own `main.c`, has neither yet). `make s2only-cli-test` builds one of them on a Linux host,
-runs 42 checks and exchanges archives with the full Linux program in both directions; none of them has been built with the real
+runs 54 checks and exchanges archives with the full Linux program in both directions; none of them has been built with the real
 compiler or run on the real system. These systems may have no `/dev/urandom` (older HP-UX, IRIX, Tru64, NeXTSTEP): then writing an
-encrypted archive, or `keygen`, fails closed with "no random source", and reading, `test` and `extract` still work; an
-`--entropy-file` option that would supply random bytes there is not written.
+encrypted archive, or `keygen`, fails closed with "no random source" and the hint to use `--entropy-file`, and reading, `test` and
+`extract` still work. With `--entropy-file FILE` (32 or more random bytes, from dice, a hardware generator, or another machine's
+`/dev/urandom`) the program seeds its generator from the file and writes normally; see A.7 item 3 for what that does and does not give
+you. The "no device" case was simulated on the Linux host with a build whose device path does not exist; no real system without the
+device was used.
 
 **macOS.** The macOS command line (`make ENABLE_ENCRYPTION=1 macosx`, macOS 11 or later) has the same options, prompts and exit
 statuses as the Linux one. It has been **built and tested on a Linux host only**: `make macosx-enc-host-test` compiles its `main.c`
@@ -113,6 +116,7 @@ boltpack extract --key-fd 3 backup.bolt 3< backup.key
 | `--password-fd N` / `--password-env NAME` | Read the password from descriptor N or from an environment variable (an environment can be read by other processes of the same user; prefer a file or descriptor) |
 | `--key-file FILE` / `--key-fd N` | Use the key in FILE or on descriptor N: 32 raw bytes, or 64 hex digits followed by optional spaces and a line ending |
 | `--allow-plaintext` | With a secret given, also read an archive that is **not** encrypted (see A.5) |
+| `--entropy-file FILE` | Seed the random generator with the bytes in FILE (32 or more; up to 64 KiB are read), for `keygen`, `create --encrypt` and `add` on a system with no random-number device. It is refused if it has fewer than 32 bytes or its first bytes show fewer than 20 different values. Use a **fresh file for every key and every archive** (A.7 item 3) |
 | `create --encrypt` | Make an encrypted archive. With a password: Argon2id and XChaCha20-Poly1305 (profile E1). With a key: Ascon-AEAD128 (profile E2) |
 | `--cipher ascon\|xchacha` | With a key, choose the suite (default `ascon`; `xchacha` allows blocks up to 16 MiB) |
 | `--kdf-profile fast\|E1\|strong` | Argon2id cost for a password: `fast` 19 MiB, 2 passes; `E1` (default) 64 MiB, 3 passes; `strong` 256 MiB, 4 passes. One lane |
@@ -191,6 +195,13 @@ whole volumes (availability), and can do the following, which **no offline file 
    source, imported random bytes can stand in; an archive made with a repeating source seals equal content to equal
    bytes, which tells an attacker that two copies at the same position are equal and lets them test guesses about
    a chosen content. The Linux CLI uses the system source and does not have this limit; the POSIX wrappers use `/dev/urandom`, which is the system source on those systems too but has not been run there.
+   **`--entropy-file` is the weak case.** On a system with no random device the generator is seeded from the file you give, and
+   everything depends on that file: the program cannot check that it is random (it only rejects a file that is too short or
+   plainly not random), and the same file always seeds the same generator. So every key and every archive needs its own fresh file
+   of truly random bytes, never one reused, copied around or kept; the process number and the time are mixed in so that two runs
+   with one file do not give the same key, but that adds no strength. A key made from a file with less randomness than you
+   believe is only that strong, and an archive made twice from one file has repeated salts and nonces. Credit is 8 bits per byte up
+   to 256, for at most eight different files per run.
 4. **Non-ASCII passwords.** A password is converted to UTF-8 and normalised with a *pinned subset of Unicode NFC*
    (section 5.1a): printable ASCII, Latin, Greek and Cyrillic letters and the combining marks are normalised; other
    characters are used as typed. For text outside that set two spellings that Unicode considers equal give different
@@ -231,7 +242,7 @@ From a clean tree, `make crypto-test` runs, among others:
   Part B names. The C reader gives the same statuses and entries.
 - The C reader, writer, appender, dispatcher, password rules and the CLI, natively, under AddressSanitizer and UBSan,
   with `-m32`, with the S2-only build, with 16-bit-word variants of Ascon, in strict C89 and with an Open Watcom compile.
-  `check_enc_cli.py` runs 161 checks on the real program (all secret routes, a typed password on a pseudo-terminal, wrong and
+  `check_enc_cli.py` runs 167 checks on the real program (all secret routes, a typed password on a pseudo-terminal, wrong and
   missing secrets, damaged archives, `add`, volume sets). The same checks (165, minus the six that need a Unix terminal,
   descriptors or file modes, which the run lists) pass against the 32-bit and 64-bit Windows executables under Wine, with
   archives created by each program read by the other.

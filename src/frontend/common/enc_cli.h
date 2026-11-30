@@ -57,6 +57,7 @@ static int         g_enc_allow_plain = 0;
 static int         g_enc_encrypt = 0;          /* --encrypt: create an encrypted archive */
 static const char *g_enc_profile = "E1";       /* --kdf-profile */
 static const char *g_enc_cipher = NULL;        /* --cipher: "ascon", "xchacha" or unset */
+static const char *g_enc_entropy_file = NULL;  /* --entropy-file: random bytes to seed the pool with */
 static int         g_enc_exit = 0;             /* 0, or the exit status the wrappers ask for */
 
 static bp_uint8    g_enc_secret[ENC_SECRET_MAX];
@@ -99,6 +100,15 @@ static int enc_cli_take_option(int *i, int argc, char **argv)
             }
             g_enc_cipher = v;
         }
+        *i += 2;
+        return 1;
+    }
+    if (strcmp(a, "--entropy-file") == 0) {
+        if (*i + 1 >= argc) {
+            fprintf(stderr, "boltpack: --entropy-file needs a file name\n");
+            return -1;
+        }
+        g_enc_entropy_file = argv[*i + 1];
         *i += 2;
         return 1;
     }
@@ -145,6 +155,7 @@ static void usage_encryption(void)
         "  --password-env NAME    read the password from the environment variable NAME\n"
         "  --key-file FILE        use the key in FILE (32 bytes or 64 hex digits)\n"
         "  --key-fd N             read the key from descriptor N\n"
+        "  --entropy-file FILE    random bytes to seed the generator with (32 or more), for a system with no random device\n"
         "  --allow-plaintext      with a password or key given, also read an unencrypted archive\n"
         "  With none of these, an encrypted archive asks for its password on the terminal.\n");
     fprintf(stderr,
@@ -527,6 +538,69 @@ static void enc_note_rc(int rc)
 
 /* Run one of the any-format operations: the secret from the options goes in from the start; when the archive turns out
  * to need one and none was given, ask for it on a terminal (up to three tries). */
+/* --entropy-file FILE: random bytes mixed into the pool before anything is drawn (up to 64 KiB are read; 32 or more earn the
+ * full 256 bits of credit).  It is for systems with no random-number device, and harmless elsewhere.  Refused if it has fewer than
+ * 32 bytes or its first bytes show fewer than 20 different values, which no random file has.  0 if done or none was given. */
+static int enc_import_entropy(void)
+{
+    static int done = 0;
+    static bp_uint8 buf[65536];
+    int fd;
+    size_t n = 0;
+    unsigned char seen[256];
+    unsigned distinct = 0, i;
+
+    if (g_enc_entropy_file == NULL || done) return 0;
+    done = 1;
+    fd = enc_open_ro(g_enc_entropy_file);
+    if (fd < 0) {
+        char m[80];
+        enc_oserr(m, sizeof m);
+        fprintf(stderr, "boltpack: cannot read the entropy file %s: %s\n", g_enc_entropy_file, m);
+        return -1;
+    }
+    enc_fd_binary(fd);
+    for (;;) {
+        long got = (long)read(fd, buf + n, (unsigned)(sizeof buf - n));
+        if (got <= 0) break;
+        n += (size_t)got;
+        if (n >= sizeof buf) break;
+    }
+    close(fd);
+    memset(seen, 0, sizeof seen);
+    for (i = 0; i < 64 && i < n; i++) if (!seen[buf[i]]) { seen[buf[i]] = 1; distinct++; }
+    if (n < 32 || distinct < 20) {
+        fprintf(stderr, "boltpack: the entropy file %s is not usable: it needs at least 32 random bytes (it has %lu%s)\n", g_enc_entropy_file,
+                (unsigned long)n, n >= 32 ? " and they do not look random" : "");
+        memset(buf, 0, sizeof buf);
+        return -1;
+    }
+    bp_entropy_import(buf, (bp_uint32)n);
+    memset(buf, 0, sizeof buf);
+    {   /* The pool is deterministic: the same file would give the same key, salt and set ID on every run.  The process number and the
+         * time earn no credit and add no strength; they only make two runs with one file differ.  A file should still be used once. */
+        bp_uint8 w[8];
+        unsigned long pid =
+#ifdef _WIN32
+            (unsigned long)GetCurrentProcessId();
+#else
+            (unsigned long)getpid();
+#endif
+        bp_write_le32(w, (bp_uint32)pid);
+        bp_write_le32(w + 4, (bp_uint32)time(NULL));
+        bp_entropy_add(BP_ENT_WEAK, w, sizeof w, 0);
+        bp_entropy_add_weak();
+    }
+    return 0;
+}
+
+static void enc_entropy_hint(int rc)
+{
+    if (rc == BP_ERR_ENTROPY && g_enc_entropy_file == NULL)
+        fprintf(stderr, "boltpack: this system has no usable random source: give --entropy-file FILE with at least 32 random bytes "
+                        "(see docs/encryption.md)\n");
+}
+
 #define ENC_RETRY(CALL)                                                           \
     {                                                                             \
         int rc_, tries_ = 0;                                                      \
@@ -660,9 +734,10 @@ static int enc_open_writer(const bp_volume_sink_t *sink, bp_uint64 volume_size, 
         else if (strcmp(g_enc_profile, "strong") == 0) { p.m_cost_kib = 262144UL; p.t_cost = 4; }
         else { p.m_cost_kib = 65536UL; p.t_cost = 3; }
     }
+    if (enc_import_entropy() != 0) { g_enc_exit = 1; return BP_ERR_INVALID_ARG; }
     rc = bp_enc_create(&g_enc_wr, io, &p);
     if (rc == BP_OK) rc = bp_enc_set_method(g_enc_wr, method, (bp_uint8)level);
-    if (rc != BP_OK) { bp_enc_close(g_enc_wr); g_enc_wr = NULL; }
+    if (rc != BP_OK) { bp_enc_close(g_enc_wr); g_enc_wr = NULL; enc_entropy_hint(rc); }
     return rc;
 }
 
@@ -737,6 +812,7 @@ static int enc_add_open(bp_archive_t *ar, bp_io_t *io, bp_uint8 *method, int lev
         fprintf(stderr, "boltpack: a target profile or the interchange profile cannot be used with an encrypted archive\n");
         return BP_ERR_INVALID_ARG;
     }
+    if (enc_import_entropy() != 0) { g_enc_exit = 1; return BP_ERR_INVALID_ARG; }
     if (*method == BP_METHOD_FLUFF && !g_enc_codec_given) *method = BP_METHOD_BOLTLZ;
     ex = enc_load_explicit();
     if (ex < 0) { g_enc_exit = 1; return BP_ERR_INVALID_ARG; }
@@ -777,7 +853,7 @@ static int cli_add_entry_ex(bp_archive_t *ar, const char *name, bp_uint8 type, b
 
     if (g_enc_wr == NULL) return bp_archive_add_entry_ex(ar, name, type, platform, io, size, mtime, flags);
     rc = bp_enc_add_entry(g_enc_wr, name, type, platform, io, size, mtime, flags);
-    if (rc != BP_OK) return rc;
+    if (rc != BP_OK) { enc_entropy_hint(rc); return rc; }
     if (ar->entries_written >= ar->entry_list_cap) {
         bp_uint32 cap = ar->entry_list_cap ? ar->entry_list_cap * 2U : 64U;
         bp_entry_t *n = (bp_entry_t *)realloc(ar->entry_list, (size_t)cap * sizeof(bp_entry_t));
@@ -809,8 +885,10 @@ static int cmd_keygen(const char *path, int force)
     int i;
     const char *hex = "0123456789abcdef";
 
+    if (enc_import_entropy() != 0) return 1;
     if (bp_random_secret(key, 32) != BP_CRYPTO_OK) {
-        fprintf(stderr, "boltpack: no strong random source is available on this system; cannot make a key\n");
+        fprintf(stderr, "boltpack: no strong random source is available on this system; cannot make a key%s\n",
+                g_enc_entropy_file == NULL ? " (give --entropy-file FILE with at least 32 random bytes, see docs/encryption.md)" : "");
         return 1;
     }
     for (i = 0; i < 32; i++) { text[2 * i] = hex[key[i] >> 4]; text[2 * i + 1] = hex[key[i] & 15]; }

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Experimental encrypted archives (archive format 8), Linux CLI, its POSIX wrappers, the macOS CLI and the Windows CLI, opt-in.** Built with `make ENABLE_ENCRYPTION=1` (also `make FRONTEND=freebsd|netbsd|openbsd|solaris|illumos|hurd|aix|zos|qnx ENABLE_ENCRYPTION=1`, which have only been built and tested on a Linux host, never on those systems, and read random bytes from `/dev/urandom`; `make FRONTEND=hpux|irix|nextstep|sco|tru64 ENABLE_ENCRYPTION=1` for the old-compiler Unix command lines (key files only, strict C89, built and tested on a Linux host only, which may lack `/dev/urandom` there), `make ENABLE_ENCRYPTION=1 macosx` for the macOS CLI (host-built and tested on Linux only, never on a Mac or with the cross compiler), and `make ENABLE_ENCRYPTION=1 win32-exe win64-exe` for the Windows CLI (Vista or later, random bytes from CNG), whose checks ran under Wine in both bitnesses, with archives exchanged with the Linux CLI in both directions, but never on real Windows, and whose password prompt on a real console is untested);
+- **Experimental encrypted archives (archive format 8), Linux CLI, its POSIX wrappers, the macOS CLI and the Windows CLI, opt-in.** Built with `make ENABLE_ENCRYPTION=1` (also `make FRONTEND=freebsd|netbsd|openbsd|solaris|illumos|hurd|aix|zos|qnx ENABLE_ENCRYPTION=1`, which have only been built and tested on a Linux host, never on those systems, and read random bytes from `/dev/urandom`; `make FRONTEND=hpux|irix|nextstep|sco|tru64 ENABLE_ENCRYPTION=1` for the old-compiler Unix command lines (key files only, strict C89, built and tested on a Linux host only; they may have no `/dev/urandom`, so there is `--entropy-file FILE`, random bytes to seed the generator with, which is only as good as the file), `make ENABLE_ENCRYPTION=1 macosx` for the macOS CLI (host-built and tested on Linux only, never on a Mac or with the cross compiler), and `make ENABLE_ENCRYPTION=1 win32-exe win64-exe` for the Windows CLI (Vista or later, random bytes from CNG), whose checks ran under Wine in both bitnesses, with archives exchanged with the Linux CLI in both directions, but never on real Windows, and whose password prompt on a real console is untested);
   the default build, and every archive it writes, is unchanged (encrypted archives are a separate version, 8, which
   every other BoltPack program rejects with an unsupported-version error). `boltpack create --encrypt` seals names,
   types, times, sizes, data and the table of entries: with a password it uses Argon2id (64 MiB, 3 passes by default;
@@ -17,7 +17,7 @@
   test vectors and against their reference code; the hedged nonce over a 32 KiB block takes 1,029 permutations. Errors
   -18 to -22 were added to `bp_types.h`. An independent Python implementation of the
   format, written from [docs/encryption.md](docs/encryption.md) alone, and the C code agree byte for byte on
-  twelve golden archives and on 80 tamper cases; the CLI has 161 checks, run natively and under AddressSanitizer and
+  twelve golden archives and on 80 tamper cases; the CLI has 167 checks, run natively and under AddressSanitizer and
   UBSan; the cryptographic layer passes the NIST/LWC, RFC 7693, RFC 9106 and XChaCha20-Poly1305 known-answer vectors, and
   its S2 half (not the archive code) also ran on an emulated 8086 (DOSBox-X) and on emulated 68000 and 68030 machines (Hatari). **Limits, stated plainly:** no cryptographer has reviewed the design
   (the way Ascon-Prf is used has not been checked by one), so the feature is

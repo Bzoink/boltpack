@@ -281,6 +281,19 @@ def main():
         check("a generated key opens an archive sealed with it", rc == 0 and "hello.txt" in out, "%d %s" % (rc, err[:100]))
         rc, out, err = run(["keygen"])
         check("keygen needs a file name", rc == 1, "%d" % rc)
+        # --entropy-file: random bytes mixed in (for a system with no random device; extra, and harmless, where there is one)
+        ef = put("entropy.bin", os.urandom(64))
+        ek = os.path.join(d, "ent.key")
+        rc, out, err = run(["keygen", "--entropy-file", ef, ek])
+        check("keygen with an entropy file", rc == 0 and len(open(ek, "rb").read()) == 65, "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["keygen", "--entropy-file", ef, "--force", ek + "2"])
+        check("two keygen runs with one entropy file give different keys", rc == 0 and open(ek, "rb").read() != open(ek + "2", "rb").read())
+        for nm, data in (("short", os.urandom(20)), ("zeros", bytes(100)), ("one value", b"A" * 64)):
+            bad_ef = put("entropy.%s" % nm.replace(" ", ""), data)
+            rc, out, err = run(["keygen", "--entropy-file", bad_ef, os.path.join(d, "never.key")])
+            check("an entropy file that is %s is refused" % nm, rc == 1 and "not usable" in err and not os.path.exists(os.path.join(d, "never.key")), "%d %s" % (rc, err[:100]))
+        rc, out, err = run(["keygen", "--entropy-file", os.path.join(d, "no-such-file"), os.path.join(d, "never.key")])
+        check("a missing entropy file is refused", rc == 1 and "entropy file" in err, "%d %s" % (rc, err[:100]))
 
         # ---- creating encrypted archives
         tree = os.path.join(d, "tree")

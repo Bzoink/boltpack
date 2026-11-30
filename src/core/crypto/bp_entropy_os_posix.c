@@ -20,9 +20,13 @@
 #endif
 #include "bp_entropy.h"
 
+#ifndef BP_URANDOM_PATH
+#define BP_URANDOM_PATH "/dev/urandom"      /* a build for testing may name another path */
+#endif
+
 static int urandom_read(bp_uint8 *buf, bp_uint32 n)
 {
-    int fd = open("/dev/urandom", O_RDONLY);
+    int fd = open(BP_URANDOM_PATH, O_RDONLY);
     if (fd < 0) return -1;
     while (n > 0) {
         ssize_t r = read(fd, buf, (size_t)n);
@@ -39,9 +43,22 @@ static int urandom_read(bp_uint8 *buf, bp_uint32 n)
     return 0;
 }
 
+/* Linux has getrandom.  Elsewhere the source is the random device; a system that has none (some older Unix systems) has no OS source,
+ * and the pool then runs on bytes imported with --entropy-file (or fails closed with none).  A device that exists but cannot be read
+ * still fails the call: only a missing device means "none". */
 int bp_entropy_os_present(void)
 {
+#if defined(__linux__)
     return 1;
+#else
+    static int have = -1;
+    if (have < 0) {
+        int fd = open(BP_URANDOM_PATH, O_RDONLY);
+        have = fd >= 0;
+        if (fd >= 0) close(fd);
+    }
+    return have;
+#endif
 }
 
 int bp_entropy_os_read(bp_uint8 *buf, bp_uint32 n)

@@ -2,11 +2,14 @@
 """The key-file-only build of the encrypting CLI (make FRONTEND=hpux|irix|nextstep|sco|tru64 ENABLE_ENCRYPTION=1, which defaults
 to ENC_S1=0: suite S2 only, strict C89, no passwords and no XChaCha20), built on a Linux host.
 
-usage: python3 -I test/check_enc_cli_s2only.py PATH_TO_s2only_boltpack PATH_TO_full_linux_encrypting_boltpack
+usage: python3 -I test/check_enc_cli_s2only.py PATH_TO_s2only_boltpack PATH_TO_full_linux_encrypting_boltpack [PATH_TO_s2only_boltpack_without_random_device]
 
 Checks: keys work (create with every codec, a volume set, add, test, extract identical); archives are exchanged with the full
 Linux program in both directions; a wrong or missing key is exit status 3; a key given for a plain archive is exit status 4;
 a password, --cipher xchacha and a password archive are refused with a message that says why, and nothing is written.
+With the third program (the same build with a random-device path that does not exist, as on a system with no /dev/urandom): keygen,
+create and add fail closed and say how to continue; --entropy-file makes them work, a short or non-random file is refused, and
+two runs with one file give different keys.
 """
 import os
 import subprocess
@@ -19,6 +22,7 @@ import check_bp8_bytes as C
 
 mini = os.path.abspath(sys.argv[1])
 full = os.path.abspath(sys.argv[2])
+nodev = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else None
 total = fails = 0
 
 
@@ -101,6 +105,35 @@ def main():
         check("setup: the full program makes a password archive", rc == 0, "%d %s" % (rc, err[:100]))
         rc, out, err = run(mini, ["list", "--password-file", pw, pa])
         check("a password archive is refused with the reason", rc != 0 and "key-file suite" in err, "%d %s" % (rc, err[:140]))
+        if nodev:
+            rnd = os.path.join(d, "rnd.bin")
+            open(rnd, "wb").write(os.urandom(64))
+            open(os.path.join(d, "short.bin"), "wb").write(os.urandom(20))
+            open(os.path.join(d, "zero.bin"), "wb").write(bytes(100))
+            nk = os.path.join(d, "nk.key")
+            rc, out, err = run(nodev, ["keygen", nk])
+            check("no device: keygen fails closed and says how to continue", rc == 1 and "--entropy-file" in err and not os.path.exists(nk), "%d %s" % (rc, err[:140]))
+            for bad in ("short.bin", "zero.bin", "missing.bin"):
+                rc, out, err = run(nodev, ["keygen", "--entropy-file", os.path.join(d, bad), nk])
+                check("no device: %s is refused" % bad, rc == 1 and not os.path.exists(nk), "%d %s" % (rc, err[:140]))
+            rc, out, err = run(nodev, ["keygen", "--entropy-file", rnd, nk])
+            check("no device: keygen with an entropy file", rc == 0 and len(open(nk, "rb").read()) == 65, "%d %s" % (rc, err[:140]))
+            rc, out, err = run(nodev, ["keygen", "--entropy-file", rnd, "--force", nk + "2"])
+            check("no device: two runs with one file give different keys", rc == 0 and open(nk, "rb").read() != open(nk + "2", "rb").read())
+            na = os.path.join(d, "nodev.bolt")
+            rc, out, err = run(nodev, ["create", "--encrypt", "--key-file", nk, na, "tree"], cwd=d)
+            check("no device: create fails closed, writes nothing, and says how to continue", rc == 1 and "--entropy-file" in err and not os.path.exists(na), "%d %s" % (rc, err[:140]))
+            rc, out, err = run(nodev, ["create", "--encrypt", "--key-file", nk, "--entropy-file", rnd, na, "tree"], cwd=d)
+            check("no device: create with an entropy file", rc == 0, "%d %s" % (rc, err[:140]))
+            rc, out, err = run(full, ["test", "--key-file", nk, na])
+            check("no device: the full program tests that archive", rc == 0 and "OK" in out, "%d %s" % (rc, err[:100]))
+            before = open(na, "rb").read()
+            rc, out, err = run(nodev, ["add", "--key-file", nk, na, "more.txt"], cwd=d)
+            check("no device: add fails closed and leaves the archive alone", rc == 1 and "--entropy-file" in err and open(na, "rb").read() == before, "%d %s" % (rc, err[:140]))
+            rc, out, err = run(nodev, ["add", "--key-file", nk, "--entropy-file", rnd, na, "more.txt"], cwd=d)
+            check("no device: add with an entropy file", rc == 0 and "1 file added" in out, "%d %s" % (rc, err[:140]))
+            rc, out, err = run(nodev, ["test", "--key-file", nk, na])
+            check("no device: reading needs no random source", rc == 0 and "OK" in out, "%d %s" % (rc, err[:100]))
     print("check_enc_cli_s2only: %d checks, %d failed" % (total, fails))
     print("check_enc_cli_s2only: %s" % ("passed" if fails == 0 else "FAILED"))
     return 1 if fails else 0
