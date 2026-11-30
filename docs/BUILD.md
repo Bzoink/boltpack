@@ -30,7 +30,7 @@ make arm64
 make win32
 make win64
 make linux-gui                          # add ENABLE_ENCRYPTION=1 for encrypted archives (experimental, docs/encryption.md)
-make win32-fltk-gui
+make win32-fltk-gui                      # add ENABLE_ENCRYPTION=1 for encrypted archives (experimental, docs/encryption.md)
 make win64-fltk-gui
 make haiku-gui
 make macosx-gui
