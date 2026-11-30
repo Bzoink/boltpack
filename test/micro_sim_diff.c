@@ -21,10 +21,10 @@ static mu_u8 a[64], o1[260], o2[260];
 static mu_u8 d[2048], c[2048], r1[2048], r2[2048];
 
 /* builds a valid BoltLite stream symbol by symbol; returns its length, *outlen = decoded length */
-static unsigned gen_valid(mu_u8 *st, unsigned *outlen, unsigned maxout)
+static unsigned gen_valid(mu_u8 *st, unsigned *outlen, unsigned maxout, unsigned maxsym)
 {
     unsigned o = 0, out = 0, fo = 0, nsym = 0, last = 0, sym, k, dist, len, t;
-    sym = 4U + rnd() % 120U;
+    sym = 4U + rnd() % maxsym;
     for (t = 0; t < sym && out < maxout - 70U; t++) {
         if ((nsym & 7U) == 0U) { fo = o++; st[fo] = 0; }
         k = rnd() % 10U;
@@ -44,7 +44,7 @@ static unsigned gen_valid(mu_u8 *st, unsigned *outlen, unsigned maxout)
     *outlen = out;
     return o;
 }
-static mu_u8 gs[1200], g1[9000], g2[9000];
+static mu_u8 gs[6000], g1[9000], g2[9000];
 int main(void)
 {
     unsigned it, n, dl, i, bad = 0, okc = 0;
@@ -77,8 +77,8 @@ int main(void)
         else if (e1 == 0 && memcmp(r1, r2, n) != 0) bad++;
     }
     okc = 0;
-    for (it = 0; it < 600U; it++) {
-        unsigned ol, sl = gen_valid(gs, &ol, 8000U);
+    for (it = 0; it < 400U; it++) {
+        unsigned ol, sl = gen_valid(gs, &ol, 8000U, (it & 1U) ? 120U : 2500U);
         if (ol == 0U || ol > 8192U) continue;
         memset(g1, 0, ol + 4U); memset(g2, 0, ol + 4U);
         e1 = mu_lite_decode(gs, sl, g1, ol); e2 = mu_lite_decode_c(gs, sl, g2, ol);
@@ -91,6 +91,21 @@ int main(void)
         if (sl > 1U) { e1 = mu_lite_decode(gs, sl - 1U, g1, ol); e2 = mu_lite_decode_c(gs, sl - 1U, g2, ol); if ((e1 == 0) != (e2 == 0)) bad++; }
         gs[sl] = 0; e1 = mu_lite_decode(gs, sl + 1U, g1, ol); e2 = mu_lite_decode_c(gs, sl + 1U, g2, ol);
         if ((e1 == 0) != (e2 == 0)) bad++;
+        if (it & 1U) {
+            /* move the output length and input length across the fast/slow thresholds (528 out, 17 in) */
+            int dd;
+            for (dd = -4; dd <= 4; dd++) {
+                if ((int)ol + dd < 1) continue;
+                memset(g1, 0, ol + 8U); memset(g2, 0, ol + 8U);
+                e1 = mu_lite_decode(gs, sl, g1, (unsigned)((int)ol + dd)); e2 = mu_lite_decode_c(gs, sl, g2, (unsigned)((int)ol + dd));
+                if ((e1 == 0) != (e2 == 0)) bad++;
+                else if (e1 == 0 && memcmp(g1, g2, ol + dd) != 0) bad++;
+                if ((int)sl + dd >= 1) {
+                    e1 = mu_lite_decode(gs, (unsigned)((int)sl + dd), g1, ol); e2 = mu_lite_decode_c(gs, (unsigned)((int)sl + dd), g2, ol);
+                    if ((e1 == 0) != (e2 == 0)) bad++;
+                }
+            }
+        }
     }
     printf("constructed valid streams: %u decoded identically\n", okc);
     printf("encoder blocks done, total mismatches: %u\n", bad);

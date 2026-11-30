@@ -44,120 +44,70 @@ tok     = tmp4                  ; token / scratch
         .bss
 dist:   .res 2                  ; previous match distance (0 = unset)
 dbase:  .res 2                  ; start of the output buffer
+ofast:  .res 2                  ; the fast loop runs while op < ofast (oe - 527) ...
+ifast:  .res 2                  ; ... and ip < ifast (ie - 16); 0 disables it
 
         .code
 
 ; ----------------------------------------------------------------- decoder
+;
+; Two loops share one set of variables. The fast loop handles a whole group of
+; eight symbols without any bounds check, and is used while at least 17 input
+; bytes (8 symbols x 2 bytes + the flag byte) and 528 output bytes (8 x 66) are
+; left, so no check could fail. It reads the flag bits with a sentinel bit
+; (lsr until zero). The slow loop checks every symbol exactly and finishes the
+; block. Both accept and reject exactly the same streams. Y is 0 between symbols.
 
-_mu_lite_decode_core:
-        lda _mu_a_src
+        .macro incptr p
+        inc p
+        bne :+
+        inc p+1
+:
+        .endmacro
+
+        ; Add the shared literal index y to both pointers and clear it.
+        .macro sync
+        .local s0
+        tya
+        beq s0
+        clc
+        adc ip
         sta ip
-        clc
-        adc _mu_a_srclen
-        sta ie
-        lda _mu_a_src+1
-        sta ip+1
-        adc _mu_a_srclen+1
-        sta ie+1
         bcc :+
-        jmp err
-:
-        lda _mu_a_dst
+        inc ip+1
+:       tya
+        clc
+        adc op
         sta op
-        sta dbase
-        clc
-        adc _mu_a_dstlen
-        sta oe
-        lda _mu_a_dst+1
-        sta op+1
-        sta dbase+1
-        adc _mu_a_dstlen+1
-        sta oe+1
         bcc :+
-        jmp err
-:
-        lda #0
-        sta count
-        sta dist
-        sta dist+1
-        ldy #0
-        jmp loop
-
-done:   lda ip                  ; all input must be used
-        cmp ie
-        bne err
-        lda ip+1
-        cmp ie+1
-        bne err
-        lda #0
-        tax
-        rts
-err:    lda #1
-        ldx #0
-        rts
-
-loop:   lda op                  ; done when op >= oe
-        cmp oe
-        lda op+1
-        sbc oe+1
-        bcs done
-        lda count
-        bne have
-        lda ip                  ; need a flag byte: ip < ie ?
-        cmp ie
-        lda ip+1
-        sbc ie+1
-        bcs err
-        lda (ip),y
-        sta flags
-        inc ip
-        bne :+
-        inc ip+1
-:       lda #8
-        sta count
-have:   dec count
-        lda ip                  ; every symbol needs one more input byte
-        cmp ie
-        lda ip+1
-        sbc ie+1
-        bcs err
-        lsr flags
-        bcc token
-literal:
-        lda (ip),y
-        sta (op),y
-        inc ip
-        bne :+
-        inc ip+1
-:       inc op
-        bne :+
         inc op+1
-:       jmp loop
-token:
+:       ldy #0
+s0:
+        .endmacro
+
+        ; Decode one match token. fast = 1: no input or output room checks.
+        ; The last instruction jumps to `next`.
+        .macro token fast, next
+        .local short, rep, copy, cloop, cdone, tr, noroom
         lda (ip),y              ; token
-        inc ip
-        bne :+
-        inc ip+1
-:       sta tok
+        incptr ip
+        sta tok
         and #$C0
         beq short
         cmp #$40
         beq rep
-        ; explicit: 15-bit payload = (tok & $7F) << 8 | next byte
+        .if fast = 0            ; explicit: one more input byte
         lda ip
         cmp ie
         lda ip+1
         sbc ie+1
-        bcs ta
+        bcs tr
+        .endif
         lda (ip),y
-        inc ip
-        bne :+
-        inc ip+1
-:       sta dist                ; low byte of the payload
+        incptr ip
+        sta dist                ; low byte of the 15-bit payload
         and #7
-        clc
-        adc #3
-        sta mlen
+        sta mlen                ; length - 3
         lda tok
         and #$7F
         sta dist+1
@@ -171,7 +121,7 @@ token:
         bne copy
         inc dist+1
         jmp copy
-ta:     jmp err
+tr:     jmp err
 short:  lda tok                 ; distance (tok >> 3 & 7) + 1, length (tok & 7) + 3
         lsr
         lsr
@@ -184,18 +134,14 @@ short:  lda tok                 ; distance (tok >> 3 & 7) + 1, length (tok & 7) 
         sta dist+1
         lda tok
         and #7
-        clc
-        adc #3
-        sta mlen
-        bne copy                ; (always)
+        sta mlen                ; length - 3
+        jmp copy
 rep:    lda dist
         ora dist+1
-        beq ta                  ; repeat before any match
+        beq tr                  ; repeat before any match
         lda tok
         and #$3F
-        clc
-        adc #3
-        sta mlen
+        sta mlen                ; length - 3
 copy:   sec                     ; cp = op - dist, and it must lie inside the output
         lda op
         sbc dist
@@ -203,37 +149,194 @@ copy:   sec                     ; cp = op - dist, and it must lie inside the out
         lda op+1
         sbc dist+1
         sta cp+1
-        bcc tb
+        bcc tr
         lda cp
         cmp dbase
         lda cp+1
         sbc dbase+1
-        bcc tb
-        sec                     ; the match must fit: oe - op >= mlen
+        bcc tr
+        .if fast = 0            ; the match must fit: oe - op >= mlen
+        sec
         lda oe
         sbc op
         sta tok
         lda oe+1
         sbc op+1
-        bne room
+        bne noroom
         lda tok
+        sec
+        sbc #3
+        bcc tr
         cmp mlen
-        bcc tb
-room:   ldx mlen
-:       lda (cp),y
+        bcc tr
+noroom:
+        .endif
+        lda (cp),y              ; the first three bytes (a match has at least 3)
+        sta (op),y
+        iny
+        lda (cp),y
+        sta (op),y
+        iny
+        lda (cp),y
+        sta (op),y
+        iny
+        ldx mlen                ; the rest of the match
+        beq cdone
+cloop:  lda (cp),y
         sta (op),y
         iny
         dex
-        bne :-
+        bne cloop
+cdone:  tya                     ; y = length
         ldy #0
         clc
-        lda op
-        adc mlen
+        adc op
         sta op
         bcc :+
         inc op+1
-:       jmp loop
-tb:     jmp err
+:       jmp next
+        .endmacro
+
+_mu_lite_decode_core:
+        lda _mu_a_src
+        sta ip
+        clc
+        adc _mu_a_srclen
+        sta ie
+        lda _mu_a_src+1
+        sta ip+1
+        adc _mu_a_srclen+1
+        sta ie+1
+        bcc :+
+        jmp err
+:       lda _mu_a_dst
+        sta op
+        sta dbase
+        clc
+        adc _mu_a_dstlen
+        sta oe
+        lda _mu_a_dst+1
+        sta op+1
+        sta dbase+1
+        adc _mu_a_dstlen+1
+        sta oe+1
+        bcc :+
+        jmp err
+:       sec                     ; ofast = oe - 527, or 0 when that would be negative
+        lda oe
+        sbc #<527
+        sta ofast
+        lda oe+1
+        sbc #>527
+        sta ofast+1
+        bcs :+
+        lda #0
+        sta ofast
+        sta ofast+1
+:       sec                     ; ifast = ie - 16, or 0
+        lda ie
+        sbc #16
+        sta ifast
+        lda ie+1
+        sbc #0
+        sta ifast+1
+        bcs :+
+        lda #0
+        sta ifast
+        sta ifast+1
+:       lda #0
+        sta count
+        sta flags
+        sta dist
+        sta dist+1
+        ldy #0
+        jmp group
+
+done:   lda ip                  ; all input must be used
+        cmp ie
+        bne err
+        lda ip+1
+        cmp ie+1
+        bne err
+        lda #0
+        tax
+        rts
+err:    lda #1
+        ldx #0
+        rts
+toslow: jmp slow
+
+; ---- fast loop: entered at a group boundary (the flag bits are used up)
+
+group:  lda op                  ; room for 8 symbols: op < ofast and ip < ifast
+        cmp ofast
+        lda op+1
+        sbc ofast+1
+        bcs toslow
+        lda ip
+        cmp ifast
+        lda ip+1
+        sbc ifast+1
+        bcs toslow
+fgo:    lda (ip),y              ; the flag byte; the sentinel goes in at the top
+        incptr ip
+        sec
+        ror
+        sta flags               ; carry = first flag bit
+        bcc ftoken
+        bcs flit                ; (always)
+fend:   sync
+        jmp group
+flit:   lda (ip),y              ; literal run: y indexes both pointers
+        sta (op),y
+        iny
+        bne fnext
+        inc ip+1
+        inc op+1
+fnext:  lsr flags
+        beq fend                ; eight symbols done
+        bcs flit
+ftoken: sync                    ; a match: bring the pointers up to date
+        token 1, fnext
+
+; ---- slow loop: every symbol is checked, used at the end of the block
+
+slow:   lda #0                  ; flag bits used up, counted
+        sta count
+loop:   lda op                  ; done when op >= oe
+        cmp oe
+        lda op+1
+        sbc oe+1
+        bcc :+
+        jmp done
+:       lda count
+        bne have
+        lda ip                  ; need a flag byte: ip < ie ?
+        cmp ie
+        lda ip+1
+        sbc ie+1
+        bcs serr
+        lda (ip),y
+        sta flags
+        incptr ip
+        lda #8
+        sta count
+have:   dec count
+        lda ip                  ; every symbol needs one more input byte
+        cmp ie
+        lda ip+1
+        sbc ie+1
+        bcs serr
+        lsr flags
+        bcc stoken
+        lda (ip),y              ; literal
+        sta (op),y
+        incptr ip
+        incptr op
+        jmp loop
+serr:   jmp err
+stoken: token 0, loop
+
 ; --------------------------------------------------------------------- CRC
 
 crcl    = ptr2                  ; running CRC, low and high byte
