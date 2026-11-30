@@ -338,7 +338,7 @@ the placement rule (§2.1), set IDs, volume naming (§2.5), the volume trailer
 (§2.4) and the end record location rule (§5.2). A format 8 archive differs in
 these ways:
 
-1. The volume header has `format_version` 8; `flags` stay 0 as in format 7 (version 8 itself says "encrypted"; a flag bit would be redundant).
+1. The volume header has `format_version` `0x0008` (variant 0, version 8, see "Format versions and variants" below); `flags` stay 0 as in format 7 (version 8 itself says "encrypted"; a flag bit would be redundant).
 2. The body of every volume starts with a **key header** (section 3).
 3. Entry headers, blocks, entry trailers and the file table are **frames**
    (section 4): authenticated-encrypted, with a small plaintext envelope.
@@ -347,6 +347,26 @@ these ways:
 Unencrypted archives remain format 7 and are unchanged. A reader that does not
 implement format 8 reports `BP_ERR_VERSION` (§10.2), which every shipped
 format 7 reader already does.
+
+**Format versions and variants.** `format_version` is a 16-bit value that
+readers compare as a whole. Its low byte is the version number within a
+variant and its high byte names the variant. High byte `00` is the standard
+variant, which holds format 7 (`0x0007`) and this format (`0x0008`). Other
+high-byte values are reserved for variants that other documents define; high
+byte `01` is reserved for a compact variant for small 8-bit machines
+("Micro", `0x0101` and later), whose layout is not defined here. This part
+fixes only what a format 8 reader does:
+
+- It accepts `format_version` `0x0008` and no other value.
+- Any other value, including every nonzero high byte, is `BP_ERR_VERSION`.
+  A format 8 reader MUST NOT read a variant's volume header or body as
+  format 8, and a format 8 writer MUST write a zero high byte.
+- Variant values do not use up numbers in the standard sequence, and a change
+  to how format 8 is numbered does not move them.
+
+A reader that dispatches on the version (the `archive_any` layer) therefore sends
+`0x0008` to the format 8 reader, and everything it does not know to the
+format 7 reader, which reports `BP_ERR_VERSION`.
 
 ## 2. Suites and profiles
 
