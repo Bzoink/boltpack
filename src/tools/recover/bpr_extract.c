@@ -70,6 +70,30 @@ const char *bpr_decode_entry(const bpr_ctx *c, const bpr_entry *e,
         bpr_dec_end(&d);
         return "unsupported-method";
     }
+#ifdef BPR_ENCRYPTION
+    if (e->enc != NULL) {
+        for (size_t i = 0; remaining > 0; i++) {
+            uint64_t pos;
+            uint32_t comp, orig;
+            if (!bpr_enc_block_pos(e, i, &pos, &orig) ||
+                pos != e->original_size - remaining || orig > remaining) {
+                why = "encrypted-block-missing";
+                goto done;
+            }
+            why = bpr_enc_block(c, e, i, &d, &comp, &orig);
+            if (why == NULL) why = bpr_dec_block(&d, comp, orig);
+            if (why != NULL) goto done;
+            crc = bpr_crc32(crc, d.out, orig);
+            if (sink != NULL && sink(user, d.out, orig) != 0) {
+                why = "write-error";
+                goto done;
+            }
+            remaining -= orig;
+        }
+        *crc_out = crc;
+        goto done;
+    }
+#endif
     bpr_norm_pos(c, &v, &off);
     while (remaining > 0) {
         uint8_t h[BPR_BLOCK_HDR];
@@ -181,6 +205,11 @@ int bpr_expected_checksum(const bpr_ctx *c, const bpr_entry *e,
         *by_table = 0;
         return 1;
     }
+#ifdef BPR_ENCRYPTION
+    /* Without the trailer tag the authenticated table's entry commit
+     * cannot establish which block frames belong to the complete entry. */
+    if (e->enc != NULL) return 0;
+#endif
     if (c->table.status == BPR_TBL_TRUSTED && e->table_index >= 0 &&
         (uint32_t)e->table_index < c->table.nrec) {
         const bpr_entry *r = &c->table.rec[e->table_index];
@@ -431,7 +460,7 @@ int bpr_plan(bpr_ctx *c, bpr_xlist *x, int include_supplementary)
 
     memset(x, 0, sizeof *x);
     fluff_init();
-    rebuild_from_table(c, x);
+    if (!c->encrypted) rebuild_from_table(c, x);
     for (k = 0; k < c->nent + x->nown; k++) {
         const bpr_entry *e = k < c->nent ? &c->ent[k] : &x->own[k - c->nent];
         bpr_xres *r;

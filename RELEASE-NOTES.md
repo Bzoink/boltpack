@@ -33,9 +33,16 @@
   experimental and the format may still change incompatibly; the number of entries, name lengths and compressed sizes
   stay visible; the Ascon suite gives 128-bit security even with a 256-bit key file; a whole set cannot be detected rolling back to an older valid version of itself; a set copied and
   then appended to in two places must be archived again; passwords outside a pinned Latin/Greek/Cyrillic subset of
-  Unicode normalisation may not open an archive on another system. Nothing else reads format 8 yet (GUIs,
-  retro and mini builds, `boltpack-recover`). Vendored code: Monocypher 4.0.3 (BSD-2-Clause or CC0-1.0) and
+  Unicode normalisation may not open an archive on another system. See the
+  [format 8 platform list](docs/encryption.md#a2-building) for frontend coverage.
+  Vendored code: Monocypher 4.0.3 (BSD-2-Clause or CC0-1.0) and
   the ascon-c reference (CC0-1.0).
+- `boltpack-recover` supports format 8 with `ENABLE_ENCRYPTION=1` on Linux
+  and 32- and 64-bit Windows. Recovery files protect encrypted volume bytes
+  without the key. Analyze can report frame damage without exposing entry
+  names. With the secret, extract can salvage authenticated blocks and
+  rebuild can seal verified entries into a fresh encrypted set.
+  [Recovery guide](docs/recovery.md#format-8-encrypted-archives)
 - BoltLZ on the 68000 and 68008 uses a shift-and-add hash in the encoder.
   In Hatari at 8 MHz, the assembly encoder's throughput rose from 40.2 to
   42.6 KiB/s in Fast mode and from 18.0 to 18.6 KiB/s in Balanced mode

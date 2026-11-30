@@ -11,6 +11,23 @@
 
 #include <stdlib.h>
 #include <string.h>
+#ifdef BPR_ENCRYPTION
+#include <errno.h>
+#include <fcntl.h>
+#include <time.h>
+#include <sys/stat.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+#endif
+#include "../../frontend/common/enc_cli.h"
+
+void bpr_unknown_option(const char *arg)
+{
+    char label[80];
+    fprintf(stderr, "boltpack-recover: unknown option '%s'\n",
+            cli_option_label(arg, label, sizeof label));
+}
 
 static void usage(FILE *o)
 {
@@ -21,8 +38,14 @@ static void usage(FILE *o)
           "       boltpack-recover check [options] SET.bpr [VOLUME...]\n"
           "       boltpack-recover repair [options] -o DIR SET.bpr VOLUME...\n"
           "\n"
-          "analyze reads damaged BoltPack format 7 archives or volume sets and\n"
-          "reports what is found, without changing anything.\n"
+#ifdef BPR_ENCRYPTION
+          "analyze reads damaged BoltPack archives or volume sets and reports what\n"
+          "is found, without changing anything.\n"
+          "Format 8 analyze reports frame CRCs without a secret. With a secret it\n"
+          "reports entries. Format 8 extract and rebuild require the secret.\n"
+#else
+          "analyze reports damage in format 7 archives and volume sets.\n"
+#endif
           "\n"
           "extract also writes the entries that can be recovered whole into DIR,\n"
           "which must not exist or must be empty.  Files are written under their\n"
@@ -33,9 +56,12 @@ static void usage(FILE *o)
           "\n"
           "rebuild writes a new, valid archive (a volume set if --volume-size is\n"
           "given) from the entries that verified, including resource-fork and\n"
-          "metadata entries, which extract cannot restore.  Blocks are copied, not\n"
-          "recompressed, except where a volume boundary splits one.  Entries that\n"
-          "are not whole are left out and listed in the report.  OUT must not exist.\n"
+          "metadata entries, which extract cannot restore. Format 7 blocks are copied\n"
+          "unless a volume boundary splits one.\n"
+#ifdef BPR_ENCRYPTION
+          "Format 8 entries are sealed anew.\n"
+#endif
+          "Entries that are not whole are left out. OUT must not exist.\n"
           "\n"
           "protect writes a recovery file (.bpr) with parity for an intact archive;\n"
           "check compares volumes with it and repair rebuilds damaged or missing\n"
@@ -50,6 +76,11 @@ static void usage(FILE *o)
           "  --taint-min-run N    Fluff: after a lost block, report an ok run shorter\n"
           "                       than N bytes between tainted runs as tainted (64;\n"
           "                       1 reports every run, which can mean millions)\n"
+#ifdef BPR_ENCRYPTION
+          "  --key-file FILE | --key-fd FD\n"
+          "  --password-file FILE | --password-fd FD | --password-env VAR\n"
+          "  --allow-plaintext    allow format 7 with a secret option\n"
+#endif
           "  -h, --help           this help\n"
           "\n"
           "VOLUME... is every file of the set, in any order; files are identified\n"
@@ -66,6 +97,9 @@ static long analysis_score(const bpr_ctx *c)
     for (k = 0; k < c->nent; k++)
         if (c->ent[k].status == BPR_ST_OK && c->ent[k].confidence != BPR_CONF_SUSPECT)
             n++;
+#ifdef BPR_ENCRYPTION
+    if (c->encrypted && bpr_enc_public_intact(c)) n++;
+#endif
     return n + (c->table.status == BPR_TBL_TRUSTED ? 1000000L : 0);
 }
 
@@ -83,6 +117,9 @@ static bpr_ctx *choose_ties(bpr_ctx *c, int nfiles, char **files)
             memcpy(t->prefer, c->prefer, sizeof t->prefer);
             t->prefer[n] = k;
             t->taint_min_ok = c->taint_min_ok;
+#ifdef BPR_ENCRYPTION
+            t->secret = c->secret;
+#endif
             t->fixed_set_id_given = c->fixed_set_id_given;
             t->fixed_set_id = c->fixed_set_id;
             if (bpr_load_files(t, nfiles, files) != 0 || t->nfiles == 0) {
@@ -104,6 +141,38 @@ static bpr_ctx *choose_ties(bpr_ctx *c, int nfiles, char **files)
     return c;
 }
 
+#ifdef BPR_ENCRYPTION
+/* The shared parser advances to the next option; this loop advances once. */
+static int secret_option(int *i, int argc, char **argv)
+{
+    const char *arg = argv[*i];
+    if (strcmp(arg, "--key-file") != 0 && strcmp(arg, "--key-fd") != 0 &&
+        strcmp(arg, "--password-file") != 0 && strcmp(arg, "--password-fd") != 0 &&
+        strcmp(arg, "--password-env") != 0 && strcmp(arg, "--allow-plaintext") != 0)
+        return 0;
+    int rc = enc_cli_take_option(i, argc, argv);
+    if (rc > 0) (*i)--;
+    return rc;
+}
+
+static int load_secret(bpr_ctx *c, int extract)
+{
+    int have = enc_load_explicit();
+    if (have < 0) return -1;
+    if (!c->encrypted && have && !g_enc_allow_plain) {
+        fputs("boltpack-recover: format 7 input with a secret requires --allow-plaintext\n", stderr);
+        return -1;
+    }
+    if (c->encrypted && !have && extract && bpr_enc_kdf(c) == BP_KDF_ARGON2ID)
+        have = enc_prompt_secret(0) == 0;
+    if (c->encrypted && have) {
+        c->secret.secret = g_enc_secret;
+        c->secret.secret_len = g_enc_secret_len;
+    }
+    return 0;
+}
+#endif
+
 int bpr_main(int argc, char **argv)
 {
     const char *format = "text", *report = NULL;
@@ -113,7 +182,7 @@ int bpr_main(int argc, char **argv)
     FILE *out;
     unsigned ok = 0, found = 0;
     size_t k;
-    int extract = 0, have_x = 0, rebuild = 0, have_ri = 0;
+    int extract = 0, have_x = 0, rebuild = 0, have_ri = 0, intact;
     const char *outdir = NULL;
     uint64_t volume_size = 0;
     bpr_xlist xl;
@@ -131,7 +200,9 @@ int bpr_main(int argc, char **argv)
     else if (strcmp(argv[1], "extract") == 0) extract = 1;
     else if (strcmp(argv[1], "rebuild") == 0) extract = rebuild = 1;
     else {
-        fprintf(stderr, "boltpack-recover: unknown command '%s'\n", argv[1]);
+        char label[80];
+        fprintf(stderr, "boltpack-recover: unknown command '%s'\n",
+                cli_option_label(argv[1], label, sizeof label));
         usage(stderr);
         return 3;
     }
@@ -140,6 +211,11 @@ int bpr_main(int argc, char **argv)
     if (files == NULL || c == NULL) { free(files); free(c); return 3; }
     c->taint_min_ok = 64;
     for (i = 2; i < argc; i++) {
+#ifdef BPR_ENCRYPTION
+        int enc_opt = secret_option(&i, argc, argv);
+        if (enc_opt < 0) { rc = 3; goto done; }
+        if (enc_opt > 0) continue;
+#endif
         if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
             format = argv[++i];
         } else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
@@ -186,7 +262,7 @@ int bpr_main(int argc, char **argv)
             rc = 0;
             goto done;
         } else if (argv[i][0] == '-' && argv[i][1] != '\0') {
-            fprintf(stderr, "boltpack-recover: unknown option '%s'\n", argv[i]);
+            bpr_unknown_option(argv[i]);
             rc = 3;
             goto done;
         } else {
@@ -206,12 +282,28 @@ int bpr_main(int argc, char **argv)
         goto done;
     }
     bpr_identify(c);
+#ifdef BPR_ENCRYPTION
+    if (load_secret(c, extract) != 0) { rc = 3; goto done; }
+#endif
     if (bpr_analyze(c) != 0) {
         fprintf(stderr, "boltpack-recover: out of memory\n");
         rc = 3;
         goto done;
     }
     c = choose_ties(c, nfiles, files);
+#ifdef BPR_ENCRYPTION
+    if (c->encrypted && !bpr_enc_unlocked(c) && (extract || c->secret.secret)) {
+        int kdf = bpr_enc_kdf(c);
+        fprintf(stderr, "boltpack-recover: %s\n", kdf < 0
+                ? "no usable format 8 key header; repair the volume bytes first"
+                : c->secret.secret ? "the archive rejected the key or password"
+                : kdf == BP_KDF_ARGON2ID
+                ? "the archive requires a password (--password-file, --password-fd or --password-env)"
+                : "the archive requires a key (--key-file or --key-fd)");
+        rc = 3;
+        goto done;
+    }
+#endif
     if (rebuild) {
         if (bpr_plan(c, &xl, 1) != 0) {
             fprintf(stderr, "boltpack-recover: out of memory\n");
@@ -258,25 +350,39 @@ int bpr_main(int argc, char **argv)
 
     for (k = 0; k < c->nent; k++) {
         found++;
-        if (c->ent[k].status == BPR_ST_OK) ok++;
+        if (c->ent[k].status == BPR_ST_OK &&
+            (!c->encrypted || c->ent[k].confidence != BPR_CONF_SUSPECT)) ok++;
     }
+    intact = c->complete && c->table.status == BPR_TBL_TRUSTED &&
+             ok == found && c->nspan == 0;
+#ifdef BPR_ENCRYPTION
+    if (c->encrypted)
+        intact = intact && c->table.nrec == ok && c->chain_reached_table &&
+                 bpr_enc_public_intact(c);
+#endif
     if (have_x) {
         unsigned got = xl.counts[BPR_X_VERIFIED] + xl.counts[BPR_X_VERIFIED_TABLE] +
                        xl.counts[BPR_X_UNVERIFIED] + xl.counts[BPR_X_CREATED];
-        unsigned bad = (unsigned)xl.n - got;
         if (got == 0 && xl.counts[BPR_X_PARTIAL] == 0) rc = 2;
-        else if (bad == 0 && c->complete && c->table.status == BPR_TBL_TRUSTED &&
-                 ok == found && c->nspan == 0)
-            rc = 0;             /* intact: nothing needed repairing or rebuilding */
-        else rc = 1;
-    } else if (found == 0 && c->table.nrec == 0) rc = 2;
-    else if (c->complete && ok == found && c->table.status == BPR_TBL_TRUSTED &&
-             c->nspan == 0) rc = 0;
-    else rc = 1;
+        else rc = got == xl.n && intact ? 0 : 1;
+#ifdef BPR_ENCRYPTION
+    } else if (c->encrypted && !bpr_enc_unlocked(c)) {
+        rc = bpr_enc_public_intact(c) ? 0 : 1;
+    } else if (c->encrypted && intact) {
+        rc = 0; /* includes an intact empty encrypted set */
+#endif
+    } else if (found == 0 && c->table.nrec == 0) {
+        rc = 2;
+    } else {
+        rc = intact ? 0 : 1;
+    }
 done:
     if (have_ri) bpr_rebuild_info_free(&ri);
     if (have_x) bpr_xlist_free(&xl);
     bpr_ctx_free(c);
+#ifdef BPR_ENCRYPTION
+    enc_forget_secret();
+#endif
     free(c);
     free(files);
     return rc;

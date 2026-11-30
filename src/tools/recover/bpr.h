@@ -1,7 +1,7 @@
 /*
  * bpr.h -- shared declarations for boltpack-recover
  *
- * boltpack-recover reads damaged BoltPack format 7 archives and volume sets.
+ * boltpack-recover reads damaged BoltPack archives and volume sets.
  * It is a separate tool from the BoltPack CLI: the CLI refuses to produce
  * output from an archive that fails validation, this tool reports what can be
  * found in one.  Phase 1 (this file set) is read-only: volume identification,
@@ -18,6 +18,12 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+
+#ifdef BPR_ENCRYPTION
+#include "archiver_enc.h"
+#define BPR_KEY_HDR 52u
+#define BPR_ENC_BODY (BPR_VOL_HDR + BPR_KEY_HDR)
+#endif
 
 #define BPR_VOL_HDR     32u
 #define BPR_VOL_TRL     32u
@@ -111,6 +117,7 @@ int       bpr_fs_symlinks_supported(void);
 FILE     *bpr_fopen_write(const char *path);
 /* Entry point shared by the platform mains. */
 int       bpr_main(int argc, char **argv);
+void      bpr_unknown_option(const char *arg);
 /* Rename from to to unless to exists.  0 ok. */
 int       bpr_path_rename_new(const char *from, const char *to);
 int       bpr_path_remove(const char *path);
@@ -127,6 +134,7 @@ typedef struct {
     uint64_t  size;
     int       hdr_ok, trl_ok;
     int       hdr_version;          /* version field when the magic matched */
+    int       key_ok;               /* CRC-valid format 8 key header */
     int       size_ok;              /* trailer volume_size == file size */
     int       trl_last;             /* trailer BP_VOLUME_LAST flag */
     int       conflict;             /* header and trailer disagree */
@@ -181,7 +189,7 @@ enum { BPR_CONF_CHAINED = 0, BPR_CONF_ISOLATED, BPR_CONF_SUSPECT };
 typedef struct {
     int      vol;
     uint64_t off;
-    uint16_t header_size;
+    uint32_t header_size;
     uint8_t *name;
     uint16_t name_len;
     uint64_t original_size, comp_size;
@@ -204,6 +212,10 @@ typedef struct {
     int      in_table;              /* -1 unknown, 0 no, 1 yes */
     int      table_index;
     const char *table_conflict;
+#ifdef BPR_ENCRYPTION
+    struct bpr_enc_entry *enc;
+    uint8_t commit[16];             /* authenticated table record */
+#endif
     int      pure;                  /* chained from the start of the set through
                                        verified structures only, never restarted
                                        at an isolated hit */
@@ -230,6 +242,11 @@ typedef struct {
     int       max_number;           /* highest identified number, -1 none */
     uint64_t  set_id;
     int       have_set;
+    int       encrypted;
+#ifdef BPR_ENCRYPTION
+    bp_enc_params_t secret;
+    struct bpr_enc *enc;
+#endif
     int       volume_count;         /* -1 unknown */
     const char *count_source;       /* "end-record", "trailer", "inferred" */
     int       last_found;
@@ -298,6 +315,16 @@ int  bpr_parse_entry_header(const uint8_t *p, size_t avail, bpr_cand *out);
 /* bpr_analyze.c */
 typedef struct { const char *reason; int need_volume; } bpr_fail;
 int  bpr_analyze(bpr_ctx *c);
+#ifdef BPR_ENCRYPTION
+int  bpr_enc_analyze(bpr_ctx *c);
+void bpr_enc_free(bpr_ctx *c);
+int  bpr_enc_kdf(const bpr_ctx *c);
+int  bpr_enc_unlocked(const bpr_ctx *c);
+int  bpr_enc_public_intact(const bpr_ctx *c);
+int  bpr_enc_public_end(const bpr_ctx *c);
+void bpr_enc_report(const bpr_ctx *c, FILE *o, int json);
+void bpr_enc_create_params(const bpr_ctx *c, bp_enc_create_t *p);
+#endif
 const bpr_vol *bpr_vol_at(const bpr_ctx *c, int v);
 uint64_t bpr_read_limit(const bpr_vol *x);
 void bpr_norm_pos(const bpr_ctx *c, int *v, uint64_t *off);
@@ -314,8 +341,18 @@ typedef struct {
     void    *fctx;                  /* Fluff history context, else NULL */
     uint8_t *in, *out;
     size_t   in_cap, out_cap;
+#ifdef BPR_ENCRYPTION
+    uint8_t *wire;
+    size_t   wire_cap;
+#endif
 } bpr_decoder;
 int         bpr_grow(uint8_t **p, size_t *cap, size_t need);
+#ifdef BPR_ENCRYPTION
+const char *bpr_enc_block(const bpr_ctx *c, const bpr_entry *e, size_t index,
+                          bpr_decoder *d, uint32_t *comp, uint32_t *orig);
+int bpr_enc_block_pos(const bpr_entry *e, size_t index, uint64_t *pos, uint32_t *orig);
+const char *bpr_enc_hole(const bpr_entry *e, size_t index);
+#endif
 int         bpr_dec_begin(bpr_decoder *d, int method);
 void        bpr_dec_end(bpr_decoder *d);
 /* Decode d->in[0..comp) into d->out[0..orig).  NULL on success. */

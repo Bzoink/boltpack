@@ -4,9 +4,8 @@
 > **Linux command-line program**, the POSIX command lines that wrap it (FreeBSD, NetBSD, OpenBSD, Solaris, illumos,
 > Hurd, AIX, z/OS, QNX; HP-UX, IRIX, NeXTSTEP, SCO and Tru64 with key files only), the **macOS command line**, the **Windows command line** (32 and 64 bit), the **Total Commander plugin**, the **Linux FLTK GUI**, the **Windows FLTK GUI**, the **macOS Cocoa GUI** and, with key files only, the **Amiga** and **Atari command lines and GUIs** read and write
 > encrypted archives. None of the others has been run on its own system: the POSIX ones and the macOS one are tested on a
-> Linux host, the Windows ones and the Total Commander plugin under Wine (see A.2); the Linux GUI is the one tested natively, with its dialogs driven under Xvfb, and the Windows GUI's worker code runs under Wine while its dialogs have never been shown. The macOS GUI and the way it is built on a Mac have **never been compiled on a Mac**. The Amiga and Atari command lines and GUIs have run in emulators (FS-UAE with Kickstart 2.04, Hatari with TOS 1.62), the GUIs with their dialogs driven; they have not run on real hardware. Every other BoltPack program (the other GUIs, the DOS and other retro command
-> lines, the mini builds, `boltpack-recover`) reads only format 7 and refuses a format 8 archive with `BP_ERR_VERSION`
-> ("unsupported archive version").
+> Linux host, the Windows ones and the Total Commander plugin under Wine (see A.2); the Linux GUI is the one tested natively, with its dialogs driven under Xvfb, and the Windows GUI's worker code runs under Wine while its dialogs have never been shown. The macOS GUI and the way it is built on a Mac have **never been compiled on a Mac**. The Amiga and Atari command lines and GUIs have run in emulators (FS-UAE with Kickstart 2.04, Hatari with TOS 1.62), the GUIs with their dialogs driven; they have not run on real hardware. The 32-bit DOS and OS/2 command lines and the Mini builds support the Ascon key-file
+> suite. The Linux and Windows recovery tools support both suites. See A.2 for platform details.
 >
 > **No qualified cryptographer has reviewed this design.** It uses established primitives (XChaCha20-Poly1305,
 > Argon2id, BLAKE2b, Ascon-AEAD128), but the way they are combined is new, and for the Ascon suite the keyed
@@ -122,6 +121,14 @@ Volume sets follow the existing Mini frontend capabilities. Mini uses its
 existing codecs and memory limits and can list an encrypted archive with a
 compression method it cannot decode. Format 8 needs enough memory to retain
 the authenticated table. See [BoltPack Mini](mini.md) for build and usage details.
+
+**BoltPack Recover.** Build with `make ENABLE_ENCRYPTION=1 recover` on Linux
+or `make ENABLE_ENCRYPTION=1 win-recover` for both MinGW Windows builds.
+`analyze` can report frame CRCs and lost ranges without a secret. With the
+archive secret it can report and extract entries, and rebuild verified
+entries under fresh encryption. `protect`, `check` and `repair` work over the
+stored volume bytes and need no secret. See [Recovering Damaged Archives](recovery.md)
+for the guarantees, limits and tests.
 
 ## A.3 Quick start
 
@@ -273,7 +280,7 @@ whole volumes (availability), and can do the following, which **no offline file 
    costs one key derivation (about 0.7 s and 256 MiB) before the program can tell the password is wrong.
 10. **Other programs.** The `ENABLE_ENCRYPTION=1` builds in A.2 read format 8. Frontends without support include the
     native Win32 and .NET GUIs, Haiku CLI and GUI, and the AmigaOS 4, AROS and MorphOS builds.
-    `boltpack-recover` also lacks format 8 support. The archive code has run on emulated big-endian
+    The archive code has run on emulated big-endian
     68000 systems under Hatari (Atari, TOS 1.62) and FS-UAE (Amiga, Kickstart 2.04).
     DOS16 and CP/M-86 Mini also exercised the archive code on emulated 8086 processors.
     The S2 crypto layer has run on an emulated 8086 under DOSBox-X (both limb widths) and on an emulated 68000

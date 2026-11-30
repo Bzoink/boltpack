@@ -72,6 +72,21 @@ bp_uint32 bp_enc_test_max_entries(bp_uint32 hi, bp_uint32 lo);   /* tests: the e
 unsigned bp_enc_test_kdf_runs(void);      /* tests: how many key derivations have really run */
 #endif
 
+#ifdef BPR_ENCRYPTION
+/* Recovery can authenticate an end record and table independently of the
+ * entry frames. A failed table read can still leave an authenticated end. */
+typedef int (*bp_enc_record_fn)(const bp_entry_t *, bp_uint32, const bp_uint8 *, void *);
+typedef struct {
+    bp_uint16 count, table_volume;
+    bp_uint64 offset, table_offset, table_size, total_original;
+    bp_uint32 table_crc, entry_count;
+} bp_enc_recovery_end;
+int bp_enc_recovery_table(const bp_volume_source_t *src, const bp_enc_params_t *par,
+                          bp_enc_record_fn fn, void *user, bp_enc_recovery_end *end);
+int bp_enc_recovery_keys(bp_keys *keys, const bp_keyparams *kp, const bp_uint8 *keyhdr,
+                         bp_uint64 set_id, const bp_enc_params_t *par);
+#endif
+
 /* ---- writing (draft sections 3 to 7, 9) ------------------------------------------------------ */
 
 /* A writer for one archive, written to a stream (one volume) or to a volume set through a bp_volume_sink_t.

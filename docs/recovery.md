@@ -1,9 +1,9 @@
 # Recovering Damaged Archives: `boltpack-recover`
 
 `boltpack-recover` is a separate program for archives and volume sets that the
-BoltPack CLI will not read. It reads format 7 only (see
-[specification-2.0.md](specification-2.0.md)); format 6 archives need an older
-release.
+BoltPack CLI cannot validate. The default build reads format 7, described in
+[specification-2.0.md](specification-2.0.md). The optional encryption build also
+handles format 8. Format 6 archives need an older release.
 
 The CLI is strict on purpose: if the file table is damaged or the last volume
 is missing it refuses the whole set, and `boltpack test` reports little more
@@ -28,11 +28,11 @@ directory that does not exist or is empty.
 ```sh
 make recover            # build/recover/boltpack-recover
 make win-recover        # build/win32/boltpack-recover.exe and build/win64/boltpack-recover.exe (MinGW)
+make ENABLE_ENCRYPTION=1 recover       # build/recover-enc/boltpack-recover
+make ENABLE_ENCRYPTION=1 win-recover   # build/win32-enc and build/win64-enc
 ```
 
-The tool is C11 with no dependencies beyond the repository's own core. All
-operating system access is in one small platform file per OS
-(`src/tools/recover/bpr_platform_posix.c`, `bpr_platform_win.c`).
+The tool is C11 and builds with the repository's core and vendored sources.
 
 ## Quick start
 
@@ -228,17 +228,67 @@ build with the Windows rules of the CLI:
 - symlink entries are not extracted (as in the CLI): `skipped-symlink`;
 - Unix mode bits are not restored; modification times are.
 
+## Format 8 encrypted archives
+
+The encryption build supports XChaCha20-Poly1305 (S1) and Ascon-AEAD128 (S2).
+`protect`, `check` and `repair` work on volume bytes. The same `.bpr` format
+protects both archive formats, and all three commands work without the archive
+secret.
+
+```sh
+boltpack-recover analyze broken.bolt
+boltpack-recover analyze --key-file key.bin broken.bolt
+boltpack-recover extract --password-file password.txt -o rescued broken.bolt
+boltpack-recover rebuild --key-file key.bin -o clean.bolt broken.bolt
+```
+
+`analyze` without a secret reports volume geometry, CRC-valid frame counts and
+stored sizes by kind, frame CRC failures and unaccounted byte ranges. It keeps
+entry names private. Exit status 0 means the public checks passed. Exit status 1
+means the public scan found damage or an incomplete set. With a secret the
+report also covers entries and authentication failures. The JSON report adds
+an `encryption` object and a `key_header_ok` field for each selected volume.
+
+Use `--key-file`, `--key-fd`, `--password-file`, `--password-fd` or
+`--password-env` to supply a secret. For a password archive, `extract` and
+`rebuild` can ask on a terminal with echo off. They return status 3 when a
+secret is required or rejected. Format 7 input with a secret option requires
+`--allow-plaintext`.
+
+- A valid copy of the key header in a surviving volume can unlock the whole
+  set. If every copy is damaged, use a recovery file to repair the volume bytes.
+- Payload recovery requires an authenticated entry header. A trusted table
+  may still report a lost header's name and size. Losing the header makes its
+  block tags unverifiable because the header supplies the entry ID.
+- A CRC failure and a tag failure are distinct. After a gap the tool tries up
+  to 64 possible block ordinals for each frame. For a skipped ordinal it can
+  place later blocks if the missing blocks are bracketed within one volume and
+  their full sizes fit. A gap that may include a short volume-boundary block
+  leaves the later blocks unplaced.
+- `extract` writes only decoded bytes from authenticated blocks with known
+  placement. A partial file has the suffix `.damaged`, with zeros and
+  reported ranges for the lost bytes. Fluff uses the existing history-taint
+  checks after a hole. When all payload blocks are present and the trailer
+  cannot be verified, a complete file may be recovered as
+  `complete-unverified`.
+- `rebuild` keeps entries whose header, blocks, trailer and payload checksum
+  verify. When the authenticated table is available, the entry frames must
+  also match its commitment. Each rebuilt set uses the source cipher suite
+  and secret, with a fresh salt, set ID and nonces. The tool streams the
+  decoded payload into the encrypted writer.
+
 ## Limits
 
-- **Format 7 only.** Archives with a wrong `format_version` are not repaired.
+- **Archive versions.** Structural recovery supports format 7 and, in the
+  encryption build, format 8.
 - **Headerless entries.** An entry whose header is in a lost volume is not
   recovered by name.
-- **Nested archives.** If an archive stored inside another loses both its
+- **Nested format 7 archives.** If an archive stored inside another loses both its
   holding entry's header and the file table, the inner archive's entries can be
   reported (and extracted) as real files of the outer one.
 - **Fluff.** A lost block taints most of what follows in the same entry (see
   above); a Fluff entry whose first block is lost yields little.
-- **Two faults in one entry.** A block-size field overwritten with exactly the
+- **Two faults in a format 7 entry.** A block-size field overwritten with exactly the
   block size, together with a second unknown size in the same entry, can make
   wrong bytes be reported `ok`. Random damage does not produce this.
 - **Recovery files** protect against the damage they were sized for; they are no
@@ -253,6 +303,8 @@ build with the Windows rules of the CLI:
 make recover-test            # ~1.5 min: the recovery tool against generated, damaged archives
 make recover-sidecar-test    # seconds: protect, check, repair
 make win-recover-test        # ~11 min: both Windows builds under Wine, the same suites
+make recover-enc-test        # format 8 on Linux
+make win-recover-enc-test    # format 8 on 32- and 64-bit Windows builds under Wine
 ```
 
 The tests generate their own archives, damage them in planned ways and compare
@@ -260,3 +312,11 @@ the result with ground truth that comes from independent code
 (`test/bp_set_bytes.py`, `test/sidecar_model.py`, `test/fluff_oracle.py`), never
 from the tool under test. Sanitizer builds (AddressSanitizer, UBSan) were run
 on the same suites. See `test/check_recover.py` and `test/check_sidecar.py`.
+
+The format 8 suite uses independently generated S1 and S2 archives and
+exercises keyless scans, wrong and missing secrets, CRC versus tag failure,
+lost headers and trailers, corrupted tables, entry commitment mismatches,
+missing volumes, replicated key headers, parity repair, rebuilt sets and
+Fluff taint. It checks rebuilt output with the format oracle and the regular
+BoltPack CLI. The suite ran on Linux and on both Windows builds under Wine.
+The no-echo prompt was exercised on Linux.

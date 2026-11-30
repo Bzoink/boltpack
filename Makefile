@@ -4754,16 +4754,23 @@ boltlz-fuzz: $(BOLTLZ_BUILD_DIR)/fuzz_boltlz
 # $(TARGET)/$(BUILDDIR) rules above, so it cannot overwrite build/linux/boltpack.
 # It reads with its own CRC-32 and parsers plus the core decoders, and links the
 # core archiver only to write the archives that "rebuild" produces.
-RECOVER_DIR    = build/recover
+RECOVER_ENC_SUFFIX = $(if $(filter 1,$(ENABLE_ENCRYPTION)),-enc)
+RECOVER_DIR    = build/recover$(RECOVER_ENC_SUFFIX)
+RECOVER_WIN32_DIR = $(WIN32_BUILDDIR)$(RECOVER_ENC_SUFFIX)
+RECOVER_WIN64_DIR = $(WIN64_BUILDDIR)$(RECOVER_ENC_SUFFIX)
+RECOVER_ENC_FLAGS = $(if $(RECOVER_ENC_SUFFIX),-DBPR_ENCRYPTION $(WIN_ENC_CPPFLAGS))
+RECOVER_ENC_SRCS = $(subst bp_entropy_os_win.c,bp_entropy_os_posix.c,$(WIN_ENC_SRCS))
+RECOVER_ENC_OBJS = $(patsubst src/core/%.c,$(RECOVER_DIR)/core/%.o,$(RECOVER_ENC_SRCS))
 RECOVER_PLATFORM_SRCS = src/tools/recover/bpr_platform_posix.c src/tools/recover/bpr_platform_win.c
 RECOVER_COMMON_SRCS   = $(filter-out $(RECOVER_PLATFORM_SRCS),$(wildcard src/tools/recover/*.c))
 RECOVER_SRCS   = $(RECOVER_COMMON_SRCS) src/tools/recover/bpr_platform_posix.c
-RECOVER_HDRS   = $(wildcard src/tools/recover/*.h $(COREDIR)/*.h)
+RECOVER_HDRS   = $(wildcard src/tools/recover/*.h $(COREDIR)/*.h) src/frontend/common/enc_cli.h \
+                 $(if $(RECOVER_ENC_SUFFIX),$(wildcard $(CRYPTODIR)/*.h))
 RECOVER_CFLAGS ?= -std=c11 -O2 -Wall -Wextra -pedantic -Wno-unused-function
 RECOVER_OBJS   = $(patsubst src/tools/recover/%.c,$(RECOVER_DIR)/obj/%.o,$(RECOVER_SRCS)) \
                  $(RECOVER_DIR)/core/fluff.o $(RECOVER_DIR)/core/boltlite.o \
                  $(RECOVER_DIR)/core/boltlz.o $(RECOVER_DIR)/core/compress.o \
-                 $(RECOVER_DIR)/core/archiver.o $(RECOVER_DIR)/core/bp_codepage.o
+                 $(RECOVER_DIR)/core/archiver.o $(RECOVER_DIR)/core/bp_codepage.o $(RECOVER_ENC_OBJS)
 
 # Phase 1 of the encryption plan: the cryptographic layer (src/core/crypto).  Not part of `all`.
 .PHONY: crypto-test
@@ -4786,19 +4793,19 @@ crypto-hatari-test:
 recover: $(RECOVER_DIR)/boltpack-recover
 
 $(RECOVER_DIR)/boltpack-recover: $(RECOVER_OBJS)
-	$(CC) -o $@ $(RECOVER_OBJS)
+	$(CC) $(LDFLAGS) -o $@ $(RECOVER_OBJS)
 
 $(RECOVER_DIR)/obj/%.o: src/tools/recover/%.c $(RECOVER_HDRS)
 	@mkdir -p $(RECOVER_DIR)/obj
-	$(CC) $(RECOVER_CFLAGS) -I$(COREDIR) -c -o $@ $<
+	$(CC) $(RECOVER_CFLAGS) $(RECOVER_ENC_FLAGS) -I$(COREDIR) -c -o $@ $<
 
 $(RECOVER_DIR)/core/%.o: $(COREDIR)/%.c $(RECOVER_HDRS)
-	@mkdir -p $(RECOVER_DIR)/core
-	$(CC) -std=c11 -O2 -Wall -Wextra -Wno-unused-function -I$(COREDIR) -c -o $@ $<
+	@mkdir -p $(@D)
+	$(CC) $(RECOVER_CFLAGS) $(RECOVER_ENC_FLAGS) -I$(COREDIR) -c -o $@ $<
 
 $(RECOVER_DIR)/core/fluff.o: $(COREDIR)/fluff.c $(RECOVER_HDRS)
-	@mkdir -p $(RECOVER_DIR)/core
-	$(CC) -std=c11 -O3 -Wall -Wextra -Wno-unused-function -I$(COREDIR) -c -o $@ $<
+	@mkdir -p $(@D)
+	$(CC) $(RECOVER_CFLAGS) -O3 -I$(COREDIR) -c -o $@ $<
 
 # The tests make their archives with the Linux CLI: build it first if it is missing
 # (an existing build/linux/boltpack is used as it is).
@@ -4830,16 +4837,16 @@ win-recover-test:
 	$(MAKE) win32-recover-sidecar-test
 
 win32-recover:
-	mkdir -p $(WIN32_BUILDDIR)
-	i686-w64-mingw32-gcc $(RECOVER_WIN_FLAGS) -m32 $(RECOVER_WIN_SRCS) \
-	    -lshell32 -static -o $(WIN32_BUILDDIR)/boltpack-recover.exe
-	@echo "  OK    $(WIN32_BUILDDIR)/boltpack-recover.exe"
+	mkdir -p $(RECOVER_WIN32_DIR)
+	i686-w64-mingw32-gcc $(RECOVER_WIN_FLAGS) $(RECOVER_ENC_FLAGS) -m32 $(RECOVER_WIN_SRCS) $(WIN_ENC_SRCS) \
+	    -lshell32 $(WIN_ENC_LIBS) -static -o $(RECOVER_WIN32_DIR)/boltpack-recover.exe
+	@echo "  OK    $(RECOVER_WIN32_DIR)/boltpack-recover.exe"
 
 win64-recover:
-	mkdir -p $(WIN64_BUILDDIR)
-	x86_64-w64-mingw32-gcc $(RECOVER_WIN_FLAGS) $(RECOVER_WIN_SRCS) \
-	    -lshell32 -static -o $(WIN64_BUILDDIR)/boltpack-recover.exe
-	@echo "  OK    $(WIN64_BUILDDIR)/boltpack-recover.exe"
+	mkdir -p $(RECOVER_WIN64_DIR)
+	x86_64-w64-mingw32-gcc $(RECOVER_WIN_FLAGS) $(RECOVER_ENC_FLAGS) $(RECOVER_WIN_SRCS) $(WIN_ENC_SRCS) \
+	    -lshell32 $(WIN_ENC_LIBS) -static -o $(RECOVER_WIN64_DIR)/boltpack-recover.exe
+	@echo "  OK    $(RECOVER_WIN64_DIR)/boltpack-recover.exe"
 
 # Runs the recovery test suite against the Windows build under Wine, with its own
 # prefix and a persistent wineserver (about 40 ms per launch instead of seconds).
@@ -4855,7 +4862,7 @@ define recover_wine_run
 	(nohup wineserver -p >/dev/null 2>&1 &); sleep 1; \
 	$(or $(WINE),wine) wineboot -i >/dev/null 2>&1 || true; \
 	rc=0; python3 -u $(1) --recover $(2) \
-	    --boltpack build/linux/boltpack --windows-runner "$(or $(WINE),wine)" \
+	    --boltpack $(or $(4),build/linux/boltpack) --windows-runner "$(or $(WINE),wine)" \
 	    $(3) || rc=$$?; \
 	wineserver -k >/dev/null 2>&1 || true; exit $$rc
 endef
@@ -4864,10 +4871,10 @@ define recover_wine_test
 endef
 
 win64-recover-test: win64-recover recover-cli
-	$(call recover_wine_test,$(WIN64_BUILDDIR)/boltpack-recover.exe)
+	$(call recover_wine_test,$(RECOVER_WIN64_DIR)/boltpack-recover.exe)
 
 win32-recover-test: win32-recover recover-cli
-	$(call recover_wine_test,$(WIN32_BUILDDIR)/boltpack-recover.exe)
+	$(call recover_wine_test,$(RECOVER_WIN32_DIR)/boltpack-recover.exe)
 
 # The recovery-file commands (protect, check, repair): seconds on Linux, about a minute under Wine.
 .PHONY: recover-sidecar-test win64-recover-sidecar-test win32-recover-sidecar-test
@@ -4876,7 +4883,29 @@ recover-sidecar-test: $(RECOVER_DIR)/boltpack-recover recover-cli
 	    --boltpack build/linux/boltpack
 
 win64-recover-sidecar-test: win64-recover recover-cli
-	$(call recover_wine_run,test/check_sidecar.py,$(WIN64_BUILDDIR)/boltpack-recover.exe,)
+	$(call recover_wine_run,test/check_sidecar.py,$(RECOVER_WIN64_DIR)/boltpack-recover.exe,)
 
 win32-recover-sidecar-test: win32-recover recover-cli
-	$(call recover_wine_run,test/check_sidecar.py,$(WIN32_BUILDDIR)/boltpack-recover.exe,)
+	$(call recover_wine_run,test/check_sidecar.py,$(RECOVER_WIN32_DIR)/boltpack-recover.exe,)
+
+# Independent format 8 fixtures, authenticated salvage and parity over ciphertext.
+.PHONY: recover-enc-cli recover-enc-test win-recover-enc-test win32-recover-enc-test win64-recover-enc-test
+recover-enc-cli:
+	$(MAKE) ENABLE_ENCRYPTION=1 BUILDDIR=build/linux-enc TARGET=build/linux-enc/boltpack all
+
+recover-enc-test: recover-enc-cli
+	$(MAKE) ENABLE_ENCRYPTION=1 recover
+	python3 test/check_recover_enc.py --recover build/recover-enc/boltpack-recover \
+	    --boltpack build/linux-enc/boltpack
+
+win-recover-enc-test:
+	$(MAKE) win64-recover-enc-test
+	$(MAKE) win32-recover-enc-test
+
+win32-recover-enc-test: recover-enc-cli
+	$(MAKE) ENABLE_ENCRYPTION=1 win32-recover
+	$(call recover_wine_run,test/check_recover_enc.py,$(WIN32_BUILDDIR)-enc/boltpack-recover.exe,,build/linux-enc/boltpack)
+
+win64-recover-enc-test: recover-enc-cli
+	$(MAKE) ENABLE_ENCRYPTION=1 win64-recover
+	$(call recover_wine_run,test/check_recover_enc.py,$(WIN64_BUILDDIR)-enc/boltpack-recover.exe,,build/linux-enc/boltpack)

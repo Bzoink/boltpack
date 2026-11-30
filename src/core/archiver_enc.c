@@ -1060,6 +1060,46 @@ static int enc_check_follow(encr_t *r, bp_uint32 i, bp_uint16 ev, bp_uint64 eo)
 
 /* ---- the public functions --------------------------------------------------- */
 
+#ifdef BPR_ENCRYPTION
+int bp_enc_recovery_keys(bp_keys *keys, const bp_keyparams *kp, const bp_uint8 *keyhdr,
+                         bp_uint64 set_id, const bp_enc_params_t *par)
+{
+    bp_uint8 set8[8], verifier[16];
+    int rc;
+    bp_write_le64(set8, set_id);
+    rc = enc_derive(keys, verifier, kp, keyhdr, set8, par->secret, par->secret_len, par->limits);
+    if (rc != BP_CRYPTO_OK) return enc_map_crypto(rc);
+    return bp_ct_equal(verifier, keyhdr + 32, 16) ? BP_OK : BP_ERR_PASSWORD;
+}
+
+int bp_enc_recovery_table(const bp_volume_source_t *src, const bp_enc_params_t *par,
+                          bp_enc_record_fn fn, void *user, bp_enc_recovery_end *end)
+{
+    encr_t r;
+    bp_uint32 i;
+    int rc;
+    memset(end, 0, sizeof *end);
+    enc_init(&r, src, par);
+    rc = enc_open_set(&r);
+    if (rc == BP_OK) {
+        end->count = r.count;
+        end->offset = r.es_off;
+        end->table_volume = r.table_volume;
+        end->table_offset = r.table_offset;
+        end->table_size = r.table_size;
+        end->table_crc = r.table_crc;
+        end->entry_count = r.entry_count;
+        rc = enc_read_table(&r);
+        end->total_original = r.total_orig;
+        for (i = 0; rc == BP_OK && i < r.entry_count; i++)
+            if (fn(&r.recs[i].e, r.recs[i].frame_size, r.recs[i].commit, user) != 0)
+                rc = BP_ERR_NOMEM;
+    }
+    enc_free(&r);
+    return rc;
+}
+#endif
+
 int bp_enc_list_volumes(const bp_volume_source_t *src, const bp_enc_params_t *par, bp_list_fn fn, void *user_data)
 {
     encr_t r;

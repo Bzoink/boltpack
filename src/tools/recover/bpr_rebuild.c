@@ -47,6 +47,7 @@ static const char *bp_strerror(int code)
     case BP_ERR_UNSUPPORTED_METHOD: return "unsupported compression method";
     case BP_ERR_COMPRESS:           return "compression failed";
     case BP_ERR_INVALID_ARG:        return "invalid argument";
+    case BP_ERR_ENTROPY:            return "secure randomness is unavailable";
     case BP_ERR_VOLUME:             return "volume error";
     default:                        return "error";
     }
@@ -440,6 +441,9 @@ typedef struct {
     int              v;
     uint64_t         off, remaining;
     size_t           n, pos;
+#ifdef BPR_ENCRYPTION
+    size_t           index;
+#endif
 } dread;
 
 static void dr_reset(dread *r)
@@ -451,6 +455,9 @@ static void dr_reset(dread *r)
     bpr_norm_pos(r->c, &r->v, &r->off);
     r->remaining = r->e->original_size;
     r->n = r->pos = 0;
+#ifdef BPR_ENCRYPTION
+    r->index = 0;
+#endif
 }
 
 static int dr_next(dread *r)
@@ -460,6 +467,20 @@ static int dr_next(dread *r)
     uint32_t comp, orig;
     const bpr_vol *x;
     if (!r->have_d) return -1;
+#ifdef BPR_ENCRYPTION
+    if (r->e->enc != NULL) {
+        uint64_t pos;
+        if (!bpr_enc_block_pos(r->e, r->index, &pos, &orig) ||
+            pos != r->e->original_size - r->remaining || orig > r->remaining ||
+            bpr_enc_block(r->c, r->e, r->index, &r->d, &comp, &orig) != NULL ||
+            bpr_dec_block(&r->d, comp, orig) != NULL) return -1;
+        r->index++;
+        r->n = orig;
+        r->pos = 0;
+        r->remaining -= orig;
+        return 0;
+    }
+#endif
     if (bpr_read_struct(r->c, r->v, r->off, h, sizeof h, &f, "x") != 0) return -1;
     comp = bpr_le32(h);
     orig = bpr_le32(h + 4);
@@ -545,6 +566,48 @@ void bpr_rebuild_info_free(bpr_rebuild_info *i)
     memset(i, 0, sizeof *i);
 }
 
+#ifdef BPR_ENCRYPTION
+static int rebuild_encrypted(bpr_ctx *c, bpr_xres **sel, size_t nsel,
+                             const bp_volume_sink_t *vs, uint64_t volume_size,
+                             bpr_rebuild_info *info)
+{
+    bp_enc_writer_t *writer = NULL;
+    bp_enc_create_t p;
+    bpr_enc_create_params(c, &p);
+    p.sink = vs;
+    p.volume_size = u64c(volume_size);
+    int rc = bp_enc_create(&writer, NULL, &p);
+    for (size_t i = 0; rc == BP_OK && i < nsel; i++) {
+        bpr_xres *r = sel[i];
+        const bpr_entry *e = r->e;
+        dread rd = { .c = c, .e = e };
+        bp_io_t io = { .read = dr_read, .write = er_write, .seek = dr_seek,
+                       .tell = er_tell, .handle = &rd };
+        dr_reset(&rd);
+        rc = bp_enc_set_method(writer, e->method, 0);
+        if (rc == BP_OK)
+            rc = bp_enc_add_entry(writer, (const char *)e->name, e->entry_type,
+                                  e->platform, &io, u64c(e->original_size),
+                                  u64c(e->mtime), e->flags);
+        if (rd.have_d) bpr_dec_end(&rd.d);
+        if (rc == BP_OK) {
+            bp_uint32 crc;
+            rc = bp_enc_last_crc(writer, &crc);
+            if (rc == BP_OK && crc != e->checksum) rc = BP_ERR_CHECKSUM;
+        }
+        if (rc == BP_OK) {
+            r->reencoded = 1;
+            info->entries++;
+        }
+    }
+    if (rc == BP_OK) rc = bp_enc_finalize(writer);
+    bp_enc_close(writer);
+    if (rc != BP_OK && info->problem[0] == '\0')
+        problem(info, "writing the encrypted archive failed: %s", bp_strerror(rc));
+    return rc;
+}
+#endif
+
 int bpr_rebuild(bpr_ctx *c, bpr_xlist *x, const char *out, uint64_t volume_size,
                 bpr_rebuild_info *info)
 {
@@ -574,6 +637,13 @@ int bpr_rebuild(bpr_ctx *c, bpr_xlist *x, const char *out, uint64_t volume_size,
         int have_want = 0, by_table = 0;
         const char *why;
         if (r->outcome != BPR_X_CREATED) continue;
+#ifdef BPR_ENCRYPTION
+        if (e->enc != NULL && e->status != BPR_ST_OK) {
+            r->outcome = BPR_X_SKIP_PARTIAL;
+            r->detail = e->reason;
+            continue;
+        }
+#endif
         if (e->entry_type != BP_TYPE_DIR) {
             why = bpr_decode_entry(c, e, NULL, NULL, &crc);
             have_want = bpr_expected_checksum(c, e, &want, &by_table);
@@ -587,7 +657,7 @@ int bpr_rebuild(bpr_ctx *c, bpr_xlist *x, const char *out, uint64_t volume_size,
                        : by_table ? BPR_X_VERIFIED_TABLE : BPR_X_VERIFIED;
             r->crc = crc;
         }
-        if (e->original_size > 0 && e->entry_type != BP_TYPE_DIR) {
+        if (!c->encrypted && e->original_size > 0 && e->entry_type != BP_TYPE_DIR) {
             uint32_t bs = e->from_table ? bpr_infer_block_size(c, e) : 0;
             if (!e->from_table) {
                 uint8_t b4[4];
@@ -622,6 +692,13 @@ int bpr_rebuild(bpr_ctx *c, bpr_xlist *x, const char *out, uint64_t volume_size,
     vs.create = sink_create;
     vs.finish = sink_finish;
     vs.user = &sk;
+#ifdef BPR_ENCRYPTION
+    if (c->encrypted) {
+        if (rebuild_encrypted(c, sel, nsel, &vs, volume_size, info) != BP_OK) goto fail;
+        free(sel);
+        return 0;
+    }
+#endif
     bpm = (bp_uint8)method;
     rc = bp_archive_create_volumes(&ar, &vs, u64c(volume_size), block_size, bpm);
     if (rc != BP_OK) {

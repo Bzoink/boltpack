@@ -573,6 +573,30 @@ static void compute_spans(bpr_ctx *c)
     }
 }
 
+static void volume_geometry(bpr_ctx *c)
+{
+    int i;
+    if (c->have_end) {
+        c->volume_count = c->end.volume_count;
+        c->count_source = "end-record";
+    } else {
+        for (i = 0; i <= c->max_number; i++)
+            if (c->slot[i] != NULL && c->slot[i]->trl_ok &&
+                c->slot[i]->trl_last) {
+                c->volume_count = i + 1;
+                c->count_source = "trailer";
+            }
+    }
+    c->last_found = c->have_end || c->volume_count >= 0;
+    c->nmissing = 0;
+    {
+        int top = c->volume_count >= 0 ? c->volume_count - 1 : c->max_number;
+        for (i = 0; i <= top && i < BPR_MAX_VOLUMES; i++)
+            if (c->slot[i] == NULL) c->missing[c->nmissing++] = i;
+        c->complete = c->volume_count >= 0 && c->nmissing == 0;
+    }
+}
+
 int bpr_analyze(bpr_ctx *c)
 {
     static uint64_t sus_from[BPR_MAX_VOLUMES], sus_end[BPR_MAX_VOLUMES];
@@ -585,6 +609,14 @@ int bpr_analyze(bpr_ctx *c)
     for (i = 0; i <= c->max_number; i++)
         if (c->slot[i] != NULL) c->nvolumes_present++;
 
+#ifdef BPR_ENCRYPTION
+    if (c->encrypted) {
+        volume_geometry(c);
+        if (bpr_enc_analyze(c) != 0) return -1;
+        compute_spans(c);
+        return 0;
+    }
+#endif
     if (bpr_scan_all(c) != 0) return -1;
 
     if (bpr_vol_at(c, 0) != NULL) {
@@ -671,25 +703,7 @@ int bpr_analyze(bpr_ctx *c)
     }
 
     choose_end_record(c);
-    if (c->have_end) {
-        c->volume_count = c->end.volume_count;
-        c->count_source = "end-record";
-    } else {
-        for (i = 0; i <= c->max_number; i++)
-            if (c->slot[i] != NULL && c->slot[i]->trl_ok &&
-                c->slot[i]->trl_last) {
-                c->volume_count = i + 1;
-                c->count_source = "trailer";
-            }
-    }
-    c->last_found = c->have_end || c->volume_count >= 0;
-    c->nmissing = 0;
-    {
-        int top = c->volume_count >= 0 ? c->volume_count - 1 : c->max_number;
-        for (i = 0; i <= top && i < BPR_MAX_VOLUMES; i++)
-            if (c->slot[i] == NULL) c->missing[c->nmissing++] = i;
-        c->complete = c->volume_count >= 0 && c->nmissing == 0;
-    }
+    volume_geometry(c);
 
     read_table(c);
     if (c->table.status == BPR_TBL_TRUSTED)

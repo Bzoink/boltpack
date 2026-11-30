@@ -42,6 +42,9 @@ int bpr_dec_begin(bpr_decoder *d, int method)
 void bpr_dec_end(bpr_decoder *d)
 {
     if (d->fctx != NULL) fluff_ctx_free((fluff_ctx_t *)d->fctx);
+#ifdef BPR_ENCRYPTION
+    free(d->wire);
+#endif
     free(d->in);
     free(d->out);
 }

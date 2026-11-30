@@ -154,7 +154,7 @@ int bpr_cmd_protect(int argc, char **argv)
             rc = 0;
             goto done;
         } else if (argv[i][0] == '-' && argv[i][1] != '\0') {
-            fprintf(stderr, "boltpack-recover: unknown option %s\n", argv[i]);
+            bpr_unknown_option(argv[i]);
             goto done;
         } else files[nfiles++] = argv[i];
     }
@@ -190,6 +190,13 @@ int bpr_cmd_protect(int argc, char **argv)
             goto done;
         }
 
+#ifdef BPR_ENCRYPTION
+    if (c->encrypted) {
+        if (!bpr_enc_public_intact(c))
+            fputs("boltpack-recover: warning: format 8 frame or volume damage; "
+                  "the recovery file protects the bytes as they are\n", stderr);
+    } else
+#endif
     {
         size_t e;
         unsigned okc = 0;
@@ -667,7 +674,7 @@ int bpr_cmd_check(int argc, char **argv)
         if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) format = argv[++i];
         else if (strcmp(argv[i], "--report") == 0 && i + 1 < argc) report = argv[++i];
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) { check_usage(stdout); free(files); return 0; }
-        else if (argv[i][0] == '-' && argv[i][1] != '\0') { fprintf(stderr, "boltpack-recover: unknown option %s\n", argv[i]); free(files); return 3; }
+        else if (argv[i][0] == '-' && argv[i][1] != '\0') { bpr_unknown_option(argv[i]); free(files); return 3; }
         else if (scpath == NULL) scpath = argv[i];
         else files[nfiles++] = argv[i];
     }
@@ -742,6 +749,7 @@ typedef struct {
     int      written_ok;
     uint32_t repaired, unverified;
     int      archive_checked, archive_complete, archive_table, archive_ok_entries, archive_entries;
+    int      archive_encrypted, archive_frames_ok;
 } repair_t;
 
 /* Decode one group; sectors go to the spool at ordinal * ss. */
@@ -841,7 +849,7 @@ int bpr_cmd_repair(int argc, char **argv)
         else if (strcmp(argv[i], "--report") == 0 && i + 1 < argc) report = argv[++i];
         else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) outdir = argv[++i];
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) { repair_usage(stdout); free(files); return 0; }
-        else if (argv[i][0] == '-' && argv[i][1] != '\0') { fprintf(stderr, "boltpack-recover: unknown option %s\n", argv[i]); free(files); return 3; }
+        else if (argv[i][0] == '-' && argv[i][1] != '\0') { bpr_unknown_option(argv[i]); free(files); return 3; }
         else if (scpath == NULL) scpath = argv[i];
         else files[nfiles++] = argv[i];
     }
@@ -976,6 +984,10 @@ int bpr_cmd_repair(int argc, char **argv)
                 rp.archive_checked = 1;
                 rp.archive_complete = c->complete;
                 rp.archive_table = c->table.status == BPR_TBL_TRUSTED;
+#ifdef BPR_ENCRYPTION
+                rp.archive_encrypted = c->encrypted;
+                if (c->encrypted) rp.archive_frames_ok = bpr_enc_public_intact(c);
+#endif
                 rp.archive_entries = (int)c->nent;
                 for (e = 0; e < c->nent; e++) if (c->ent[e].status == BPR_ST_OK) rp.archive_ok_entries++;
             }
@@ -983,7 +995,10 @@ int bpr_cmd_repair(int argc, char **argv)
         if (c != NULL) { bpr_ctx_free(c); free(c); }
     }
     rp.written_ok = 1;
-    if (rp.archive_checked && rp.archive_complete && rp.archive_table &&
+    if (rp.archive_encrypted && rp.archive_frames_ok) {
+        verdict = "Repaired. Every sector verifies and the format 8 frame CRCs check out.";
+        rc = 0;
+    } else if (rp.archive_checked && rp.archive_complete && rp.archive_table &&
         rp.archive_ok_entries == rp.archive_entries) {
         verdict = "Repaired. Every sector verifies and the archive checks out.";
         rc = 0;
@@ -1015,7 +1030,10 @@ report:
             if (rp.written_ok)
                 fprintf(o, "  repaired %u sector(s) into %s%s\n", rp.repaired, outdir,
                         rp.unverified ? " (some could not be checked against the table)" : "");
-            if (rp.archive_checked)
+            if (rp.archive_encrypted)
+                fprintf(o, "  format 8 frame checks: %s (keyless)\n",
+                        rp.archive_frames_ok ? "ok" : "damaged");
+            else if (rp.archive_checked)
                 fprintf(o, "  repaired archive: %s, table %s, %d of %d entries verify\n",
                         rp.archive_complete ? "complete" : "incomplete",
                         rp.archive_table ? "trusted" : "not trusted", rp.archive_ok_entries, rp.archive_entries);
@@ -1024,9 +1042,12 @@ report:
             if (rp.written_ok) {
                 snprintf(ex, sizeof ex,
                          "\"repair\":{\"repaired_sectors\":%u,\"unverified_sectors\":%u,"
-                         "\"archive\":{\"checked\":%d,\"complete\":%d,\"table_trusted\":%d,\"entries\":%d,\"entries_ok\":%d}}",
+                         "\"archive\":{\"checked\":%d,\"complete\":%d,\"table_trusted\":%d,\"entries\":%d,\"entries_ok\":%d}}%s",
                          rp.repaired, rp.unverified, rp.archive_checked, rp.archive_complete,
-                         rp.archive_table, rp.archive_entries, rp.archive_ok_entries);
+                         rp.archive_table, rp.archive_entries, rp.archive_ok_entries,
+                         !rp.archive_encrypted ? "" : rp.archive_frames_ok
+                         ? ",\"archive_encrypted\":true,\"archive_frames_ok\":true"
+                         : ",\"archive_encrypted\":true,\"archive_frames_ok\":false");
                 print_scan(o, 1, &s, scpath, verdict, ex);
             } else print_scan(o, 1, &s, scpath, verdict, NULL);
         }

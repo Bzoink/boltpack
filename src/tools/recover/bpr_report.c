@@ -17,6 +17,9 @@
  *               status (ok|damaged|table-only), reason, need_volume,
  *               confidence (chained|isolated|suspect), inside, in_table,
  *               table_index, table_conflict
+ *   encryption  (format 8 only) suite, secret status, frame counts and
+ *               stored bytes by kind, CRC failures, authentication failures,
+ *               unattributed frames and unplaced blocks
  *   unaccounted[]  volume, start, end
  *   ignored_inside_blocks
  *   summary     counts
@@ -160,6 +163,10 @@ void bpr_report_json(const bpr_ctx *c, const bpr_xlist *x, FILE *o)
         if (v->number >= 0 && v->role == BPR_ROLE_USED) fprintf(o, "%d", v->number);
         else if (v->number >= 0) fprintf(o, "%d", v->number);
         else fputs("null", o);
+#ifdef BPR_ENCRYPTION
+        if (c->encrypted && v->role == BPR_ROLE_USED)
+            fprintf(o, ", \"key_header_ok\": %s", v->key_ok ? "true" : "false");
+#endif
         fprintf(o, ", \"set_id\": \"%016" PRIx64 "\", \"header_ok\": %s, "
                 "\"trailer_ok\": %s, \"size_ok\": %s, \"last\": %s, "
                 "\"conflict\": %s}",
@@ -178,6 +185,9 @@ void bpr_report_json(const bpr_ctx *c, const bpr_xlist *x, FILE *o)
     for (i = 0; i < c->nmissing; i++) fprintf(o, "%s%d", i ? ", " : "", c->missing[i]);
     fprintf(o, "], \"complete\": %s},\n", c->complete ? "true" : "false");
 
+#ifdef BPR_ENCRYPTION
+    if (c->encrypted) bpr_enc_report(c, o, 1);
+#endif
     if (c->have_end)
         fprintf(o, "  \"end_record\": {\"status\": \"ok\", \"volume\": %d, "
                 "\"offset\": %" PRIu64 ", \"at_expected_location\": %s, "
@@ -186,6 +196,10 @@ void bpr_report_json(const bpr_ctx *c, const bpr_xlist *x, FILE *o)
                 c->end.vol, c->end.off, c->end_at_expected ? "true" : "false",
                 c->end.table_volume, c->end.table_offset, c->end.table_size,
                 c->end.entry_count);
+#ifdef BPR_ENCRYPTION
+    else if (c->encrypted && bpr_enc_public_end(c))
+        fputs("  \"end_record\": {\"status\": \"crc-only\"},\n", o);
+#endif
     else
         fputs("  \"end_record\": {\"status\": \"missing\"},\n", o);
     fprintf(o, "  \"table\": {\"status\": \"%s\", \"why\": ", table_name(t->status));
@@ -285,6 +299,9 @@ void bpr_report_text(const bpr_ctx *c, const bpr_xlist *x, FILE *o)
     unsigned ok = 0, dam = 0, tonly = 0, susp = 0;
     const bpr_table *t = &c->table;
 
+#ifdef BPR_ENCRYPTION
+    if (c->encrypted) bpr_enc_report(c, o, 0);
+#endif
     fprintf(o, "Volumes (%d file%s):\n", c->nfiles, c->nfiles == 1 ? "" : "s");
     for (i = 0; i < c->nfiles; i++) {
         const bpr_vol *v = &c->files[i];
@@ -310,7 +327,12 @@ void bpr_report_text(const bpr_ctx *c, const bpr_xlist *x, FILE *o)
         for (i = 0; i < c->nmissing; i++) fprintf(o, " %d", c->missing[i]);
     }
     fputs(c->complete ? "; complete\n" : "; INCOMPLETE\n", o);
-    fprintf(o, "End record: %s\n", c->have_end ? "found" : "not found");
+#ifdef BPR_ENCRYPTION
+    if (c->encrypted && !c->have_end && bpr_enc_public_end(c))
+        fputs("End record: CRC verified\n", o);
+    else
+#endif
+        fprintf(o, "End record: %s\n", c->have_end ? "found" : "not found");
     fprintf(o, "File table: %s", table_name(t->status));
     if (t->why) fprintf(o, " (%s)", t->why);
     fputc('\n', o);

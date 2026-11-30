@@ -91,7 +91,12 @@ static void read_identity(bpr_vol *v)
     if (v->size >= BPR_VOL_HDR && bpr_file_read(v->f, 0, h, sizeof h) == 0 &&
         bpr_le32(h) == BPR_MAGIC_VOL) {
         v->hdr_version = bpr_le16(h + 4);
-        if (bpr_crc32(0, h, 28) == bpr_le32(h + 28) && v->hdr_version == 7) {
+        if (bpr_crc32(0, h, 28) == bpr_le32(h + 28) &&
+            (v->hdr_version == 7
+#ifdef BPR_ENCRYPTION
+             || v->hdr_version == 8
+#endif
+            )) {
             v->hdr_ok = 1;
             hs = bpr_le64(h + 8);
             hn = bpr_le16(h + 16);
@@ -101,6 +106,15 @@ static void read_identity(bpr_vol *v)
             }
         }
     }
+#ifdef BPR_ENCRYPTION
+    {
+        uint8_t k[BPR_KEY_HDR];
+        if (v->size >= BPR_ENC_BODY && !(v->hdr_ok && v->hdr_version == 7) &&
+            bpr_file_read(v->f, BPR_VOL_HDR, k, sizeof k) == 0 &&
+            memcmp(k, "BKEY", 4) == 0 && bpr_crc32(0, k, 48) == bpr_le32(k + 48))
+            v->key_ok = 1;
+    }
+#endif
     if (v->size >= BPR_VOL_TRL &&
         bpr_file_read(v->f, v->size - BPR_VOL_TRL, t, sizeof t) == 0 &&
         bpr_le32(t + 28) == BPR_MAGIC_TRL &&
@@ -231,6 +245,11 @@ void bpr_identify(bpr_ctx *c)
     for (i = 0; i < BPR_MAX_VOLUMES; i++)
         if (c->slot[i] != NULL) {
             best = i + 1;
+#ifdef BPR_ENCRYPTION
+            if ((c->slot[i]->hdr_ok && c->slot[i]->hdr_version == 8) ||
+                c->slot[i]->key_ok)
+                c->encrypted = 1;
+#endif
             if (c->slot[i]->trl_ok && c->slot[i]->trl_last) c->last_found = 1;
         }
     c->max_number = best - 1;
@@ -240,6 +259,9 @@ void bpr_ctx_free(bpr_ctx *c)
 {
     int i;
     size_t k;
+#ifdef BPR_ENCRYPTION
+    bpr_enc_free(c);
+#endif
     for (i = 0; i < c->nfiles; i++) {
         bpr_file_close(c->files[i].f);
         free(c->files[i].path);

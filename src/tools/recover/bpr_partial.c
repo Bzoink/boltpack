@@ -1052,6 +1052,49 @@ static void pfree(pctx *p)
     free(p->tmp);
 }
 
+#ifdef BPR_ENCRYPTION
+static int encrypted_hole(pctx *p, uint64_t n, const char *why)
+{
+    if (write_zeros(p->out, n) != 0 ||
+        add_range(p->r, p->out_pos, p->out_pos + n, 0, why) != 0 ||
+        hole_fill(p, n) != 0) return -1;
+    p->out_pos += n;
+    return 0;
+}
+
+static int walk_encrypted(pctx *p)
+{
+    uint64_t pos;
+    uint32_t orig;
+
+    for (size_t i = 0; bpr_enc_block_pos(p->e, i, &pos, &orig); i++) {
+        uint32_t comp;
+        const char *why;
+        if (pos == UINT64_MAX) {
+            p->stop = "block-offset-unknown";
+            break;
+        }
+        if (pos > p->out_pos &&
+            encrypted_hole(p, pos - p->out_pos, bpr_enc_hole(p->e, i)) != 0)
+            return -1;
+        why = bpr_enc_block(p->c, p->e, i, &p->d, &comp, &orig);
+        if (why == NULL) {
+            why = dec_pair(p, comp, orig);
+            if (why != NULL) fluff_refresh(p);
+        }
+        if (why != NULL) {
+            if (strcmp(why, "no-memory") == 0) return -1;
+            if (encrypted_hole(p, orig, why) != 0) return -1;
+        } else {
+            if (emit_decoded(p, orig) != 0) return -1;
+            p->out_pos += orig;
+        }
+    }
+    if (p->stop == NULL) p->stop = p->e->reason;
+    return 0;
+}
+#endif
+
 void bpr_extract_partial(bpr_ctx *c, bpr_xlist *x, bpr_xres *r,
                          const bpr_entry *e)
 {
@@ -1109,29 +1152,36 @@ void bpr_extract_partial(bpr_ctx *c, bpr_xlist *x, bpr_xres *r,
         if (p.ring[0] == NULL) goto write_error;
     }
 
-    p.bs = e->block_size == BPR_MAX_BLOCK ? 0 : e->block_size;
-    if (p.bs == 0) p.bs = bpr_infer_block_size(c, e);
-    init_geometry(&p);
-    p.v = e->vol;
-    p.off = e->off + e->header_size;
-    p.remaining = e->original_size;
-    bpr_norm_pos(c, &p.v, &p.off);
-
-    /* Before decoding anything: parse the whole chain of blocks.  If it runs
-     * cleanly to the entry's trailer, the blocks must fill exactly the space the
-     * trailer says they do (its compressed_size).  Bytes that were damaged in
-     * place never change that; whole blocks removed from the stream make it too
-     * small.  Blocks that now sit
-     * where an earlier block should be pass their CRC and decode (a Fluff block
-     * even decodes against the wrong history without error), so everything
-     * placed from here would be placed one block early.  Nothing says where the
-     * missing blocks were: report nothing rather than shifted bytes. */
+#ifdef BPR_ENCRYPTION
+    if (e->enc != NULL) {
+        if (walk_encrypted(&p) != 0) goto write_error;
+    } else
+#endif
     {
-        pchain ch0;
-        survey(&p, p.v, p.off, e->original_size, 0, 0, &ch0);
-        blocks_missing = ch0.trailer && ch0.dist_ok && ch0.dist < ch0.csize;
+        p.bs = e->block_size == BPR_MAX_BLOCK ? 0 : e->block_size;
+        if (p.bs == 0) p.bs = bpr_infer_block_size(c, e);
+        init_geometry(&p);
+        p.v = e->vol;
+        p.off = e->off + e->header_size;
+        p.remaining = e->original_size;
+        bpr_norm_pos(c, &p.v, &p.off);
+
+        /* Before decoding anything: parse the whole chain of blocks.  If it runs
+         * cleanly to the entry's trailer, the blocks must fill exactly the space the
+         * trailer says they do (its compressed_size).  Bytes that were damaged in
+         * place never change that; whole blocks removed from the stream make it too
+         * small.  Blocks that now sit
+         * where an earlier block should be pass their CRC and decode (a Fluff block
+         * even decodes against the wrong history without error), so everything
+         * placed from here would be placed one block early.  Nothing says where the
+         * missing blocks were: report nothing rather than shifted bytes. */
+        {
+            pchain ch0;
+            survey(&p, p.v, p.off, e->original_size, 0, 0, &ch0);
+            blocks_missing = ch0.trailer && ch0.dist_ok && ch0.dist < ch0.csize;
+        }
+        if (!blocks_missing && walk_blocks(&p) != 0) goto write_error;
     }
-    if (!blocks_missing && walk_blocks(&p) != 0) goto write_error;
     if (!blocks_missing && p.out_pos < e->original_size) {
         uint64_t rest = e->original_size - p.out_pos;
         if (write_zeros(p.out, rest) != 0) goto write_error;
@@ -1159,13 +1209,13 @@ void bpr_extract_partial(bpr_ctx *c, bpr_xlist *x, bpr_xres *r,
         r->detail = "write-error";
         goto out;
     }
-    if (r->bytes_lost == 0 && r->bytes_ok == e->original_size) {
+    if (!c->encrypted && r->bytes_lost == 0 && r->bytes_ok == e->original_size) {
         promote_whole(&p, x, r, name);
         if (r->outcome != BPR_X_PARTIAL) goto out;
     }
     bpr_fs_commit_name(name, 0);
     r->outcome = BPR_X_PARTIAL;
-    r->detail = NULL;
+    r->detail = c->encrypted && r->bytes_lost == 0 ? e->reason : NULL;
     r->written = name;
     pfree(&p);
     return;
