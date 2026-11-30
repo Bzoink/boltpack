@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Experimental encrypted archives (archive format 8), Linux CLI, its POSIX wrappers and the Windows CLI, opt-in.** Built with `make ENABLE_ENCRYPTION=1` (also `make FRONTEND=freebsd|netbsd|openbsd|solaris|illumos|hurd|aix|zos|qnx ENABLE_ENCRYPTION=1`, which have only been built and tested on a Linux host, never on those systems, and read random bytes from `/dev/urandom`; and `make ENABLE_ENCRYPTION=1 win32-exe win64-exe` for the Windows CLI (Vista or later, random bytes from CNG), whose checks ran under Wine in both bitnesses, with archives exchanged with the Linux CLI in both directions, but never on real Windows, and whose password prompt on a real console is untested);
+- **Experimental encrypted archives (archive format 8), Linux CLI, its POSIX wrappers, the macOS CLI and the Windows CLI, opt-in.** Built with `make ENABLE_ENCRYPTION=1` (also `make FRONTEND=freebsd|netbsd|openbsd|solaris|illumos|hurd|aix|zos|qnx ENABLE_ENCRYPTION=1`, which have only been built and tested on a Linux host, never on those systems, and read random bytes from `/dev/urandom`; `make ENABLE_ENCRYPTION=1 macosx` for the macOS CLI (host-built and tested on Linux only, never on a Mac or with the cross compiler), and `make ENABLE_ENCRYPTION=1 win32-exe win64-exe` for the Windows CLI (Vista or later, random bytes from CNG), whose checks ran under Wine in both bitnesses, with archives exchanged with the Linux CLI in both directions, but never on real Windows, and whose password prompt on a real console is untested);
   the default build, and every archive it writes, is unchanged (encrypted archives are a separate version, 8, which
   every other BoltPack program rejects with an unsupported-version error). `boltpack create --encrypt` seals names,
   types, times, sizes, data and the table of entries: with a password it uses Argon2id (64 MiB, 3 passes by default;
@@ -25,7 +25,7 @@
   stay visible; the Ascon suite gives 128-bit security even with a 256-bit key file; a whole set cannot be detected rolling back to an older valid version of itself; a set copied and
   then appended to in two places must be archived again; passwords outside a pinned Latin/Greek/Cyrillic subset of
   Unicode normalisation may not open an archive on another system. Nothing else reads format 8 yet (GUIs,
-  macOS, retro and mini builds, `boltpack-recover`). Vendored code: Monocypher 4.0.3 (BSD-2-Clause or CC0-1.0) and
+  retro and mini builds, `boltpack-recover`). Vendored code: Monocypher 4.0.3 (BSD-2-Clause or CC0-1.0) and
   the ascon-c reference (CC0-1.0).
 - BoltLZ on the 68000 and 68008 uses a shift-and-add hash in the encoder.
   In Hatari at 8 MHz, the assembly encoder's throughput rose from 40.2 to

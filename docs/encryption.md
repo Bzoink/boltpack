@@ -2,10 +2,10 @@
 
 > **Status: experimental and opt-in.** Encryption is built only with `make ENABLE_ENCRYPTION=1` and only the
 > **Linux command-line program**, the POSIX command lines that wrap it (FreeBSD, NetBSD, OpenBSD, Solaris, illumos,
-> Hurd, AIX, z/OS, QNX) and the **Windows command line** (32 and 64 bit) read and write encrypted archives. None of the
-> others has been run on its own system: the POSIX ones are tested on a Linux host, the Windows ones under Wine (see
-> A.2). Every other BoltPack program (the GUIs, the macOS, DOS and retro command lines, the mini builds, the Total
-> Commander plugin, `boltpack-recover`) reads only format 7 and refuses a format 8 archive with `BP_ERR_VERSION`
+> Hurd, AIX, z/OS, QNX), the **macOS command line** and the **Windows command line** (32 and 64 bit) read and write
+> encrypted archives. None of the others has been run on its own system: the POSIX ones and the macOS one are tested on a
+> Linux host, the Windows ones under Wine (see A.2). Every other BoltPack program (the GUIs, the DOS and retro command
+> lines, the mini builds, the Total Commander plugin, `boltpack-recover`) reads only format 7 and refuses a format 8 archive with `BP_ERR_VERSION`
 > ("unsupported archive version").
 >
 > **No qualified cryptographer has reviewed this design.** It uses established primitives (XChaCha20-Poly1305,
@@ -36,6 +36,7 @@ implementation can be made from it; its section numbers (1 to 10) are the ones c
 ```sh
 make ENABLE_ENCRYPTION=1                 # the Linux CLI, build/linux/boltpack
 make FRONTEND=freebsd ENABLE_ENCRYPTION=1   # a POSIX wrapper of it: freebsd netbsd openbsd solaris illumos hurd aix zos qnx
+make ENABLE_ENCRYPTION=1 macosx          # the macOS command line (OSXCross, or natively with MACOSX_CC=cc): build/macosx/boltpack
 make ENABLE_ENCRYPTION=1 win64-exe       # the Windows command line (MinGW-w64): build/win64/boltpack.exe; win32-exe for 32 bit
 make crypto-test                         # the crypto layer, the format 8 reader and writer, the CLI (needs Python 3)
 ```
@@ -46,6 +47,14 @@ are tested **on a Linux host only**: each wrapper is built there (with its own o
 against it, and the non-Linux random source (`/dev/urandom`) has a small host test. None of them has been built or run on its own
 operating system, and they use `/dev/urandom` instead of `getrandom`/`getentropy`. The wrappers for old compilers (HP-UX, IRIX, NeXTSTEP,
 SCO, Tru64, which cannot build suite S1) and Haiku (its own `main.c`) do not take the switch yet.
+
+**macOS.** The macOS command line (`make ENABLE_ENCRYPTION=1 macosx`, macOS 11 or later) has the same options, prompts and exit
+statuses as the Linux one. It has been **built and tested on a Linux host only**: `make macosx-enc-host-test` compiles its `main.c`
+with the POSIX parts and the encryption (no Apple frameworks, no extended attributes) and runs all 161 CLI checks against it, and
+compiles the Apple-only branches once more as a syntax check. The cross build for macOS itself (OSXCross) was never run, nothing ran
+on a Mac, the password prompt on a Mac terminal is untested, and the random source is `/dev/urandom` (no `getentropy` branch was
+written, as for the BSDs). Archives made on a Mac carry the same metadata entries (permissions, Finder information, resource forks) as
+plain archives, so the entry count is higher than the number of files.
 
 **Windows.** The Windows command line is built with MinGW-w64 and needs Windows Vista or later (the random source is the system
 random number generator through CNG, `BCryptGenRandom`). `make win64-enc-test` and `make win32-enc-test` run the CLI checks of A.8
@@ -195,8 +204,8 @@ whole volumes (availability), and can do the following, which **no offline file 
 9. **Hostile key headers.** A key header is untrusted input before the password is checked. The program refuses an
    Argon2id cost above 256 MiB, 8 passes or 4 lanes before any allocation; a header just under these limits still
    costs one key derivation (about 0.7 s and 256 MiB) before the program can tell the password is wrong.
-10. **Other programs.** Only the Linux CLI, its POSIX wrappers and the Windows CLI (A.2) of an `ENABLE_ENCRYPTION=1` build read format 8. A format 8 archive is
-    opened by nothing else yet (not the GUIs, the macOS, DOS and retro command lines, Haiku, the Total Commander plugin or `boltpack-recover`). The archive code (reader, writer, CLI) has not been run on big-endian systems or on the 16-bit
+10. **Other programs.** Only the Linux CLI, its POSIX wrappers, the macOS CLI and the Windows CLI (A.2) of an `ENABLE_ENCRYPTION=1` build read format 8. A format 8 archive is
+    opened by nothing else yet (not the GUIs, the DOS and retro command lines, Haiku, the Total Commander plugin or `boltpack-recover`). The archive code (reader, writer, CLI) has not been run on big-endian systems or on the 16-bit
     builds. Only the S2 crypto layer has: on an emulated 8086 under DOSBox-X (both limb widths) and on an emulated 68000
     and 68030 (big-endian) under Hatari, where the golden key derivations, sealed frames, commitments and entropy pool,
     all computed with Ascon-Prf, pass. The 1,025 Ascon-Prf vectors themselves were run on 32-bit hosts, including builds
@@ -216,7 +225,7 @@ From a clean tree, `make crypto-test` runs, among others:
 - The C reader, writer, appender, dispatcher, password rules and the CLI, natively, under AddressSanitizer and UBSan,
   with `-m32`, with the S2-only build, with 16-bit-word variants of Ascon, in strict C89 and with an Open Watcom compile.
   `check_enc_cli.py` runs 161 checks on the real program (all secret routes, a typed password on a pseudo-terminal, wrong and
-  missing secrets, damaged archives, `add`, volume sets). The same checks (163, minus the six that need a Unix terminal,
+  missing secrets, damaged archives, `add`, volume sets). The same checks (165, minus the six that need a Unix terminal,
   descriptors or file modes, which the run lists) pass against the 32-bit and 64-bit Windows executables under Wine, with
   archives created by each program read by the other.
 

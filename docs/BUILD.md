@@ -151,6 +151,7 @@ target:
 ```sh
 make ENABLE_ENCRYPTION=1      # build/linux/boltpack with --encrypt, keygen and password/key options
 make FRONTEND=freebsd ENABLE_ENCRYPTION=1   # the same for a POSIX wrapper: freebsd netbsd openbsd solaris illumos hurd aix zos qnx (built and checked on a Linux host only)
+make ENABLE_ENCRYPTION=1 macosx             # the macOS CLI with OSXCross (never run here); make macosx-enc-host-test builds its POSIX parts on Linux and runs the CLI checks
 make ENABLE_ENCRYPTION=1 win64-exe          # the Windows CLI with MinGW-w64 (win32-exe for 32 bit); needs Windows Vista or later, links bcrypt
 make win64-enc-test                         # its CLI checks under Wine, with archives exchanged with the Linux CLI (win32-enc-test for 32 bit)
 make crypto-test              # crypto layer, format 8 reader/writer, dispatcher and CLI checks

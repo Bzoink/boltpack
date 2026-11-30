@@ -467,7 +467,7 @@ def main():
                 ok = ok and os.path.exists(p) and open(p, "rb").read() == data
             check("add (%s): everything extracts (old and added files)" % label, ok, "%d %s" % (rc, err[:100]))
             res = B.read_set([open(arc, "rb").read()], secret, compressed_ok=True)
-            check("add (%s): the oracle verifies it: revision 2, %d entries" % (label, len(res.entries)), res.revision == 2 and (WINDOWS or len(res.entries) == len(files) + len(newfiles) + 3),
+            check("add (%s): the oracle verifies it: revision 2, %d entries" % (label, len(res.entries)), res.revision == 2 and (WINDOWS or sum(1 for r in res.records if r["entry_type"] in (0, 3, 4)) == len(files) + len(newfiles) + 3),
                   "%d %d" % (res.revision, len(res.entries)))
             # nothing changes when the secret is wrong, missing, or the archive is damaged
             snap = open(arc, "rb").read()

@@ -125,7 +125,7 @@ expert tuning switches.
 
 **Experimental encryption (Linux CLI, opt-in).** `make ENABLE_ENCRYPTION=1` builds a CLI that can also write and read
 password- or key-protected archives (`boltpack create --encrypt ...`, format 8). It has not been reviewed by a
-cryptographer, the format may still change, and only the POSIX command lines that wrap it and the Windows command line read it (tested on a Linux host and under Wine, not on those systems). Read
+cryptographer, the format may still change, and only the POSIX command lines that wrap it, the macOS command line and the Windows command line read it (tested on a Linux host and under Wine, not on those systems). Read
 [docs/encryption.md](docs/encryption.md) before using it.
 
 ## Compression Methods

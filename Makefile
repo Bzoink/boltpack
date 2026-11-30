@@ -1136,10 +1136,30 @@ MACOSX_CC      = arm64-apple-macosx11-clang
 MACOSX_CFLAGS  = -ansi -pedantic -Wall -Wextra -Wno-unused-function -O2
 MACOSX_BUILDDIR = build/macosx
 
+# Encrypted archives in the macOS CLI (ENABLE_ENCRYPTION=1, experimental).  Not built here by anyone yet: the cross compiler is
+# OSXCross, which this repository's tests do not have; the host run of test/run_macosx_enc_test.sh checks the hooks.
+MACOSX_ENC_CPPFLAGS =
+MACOSX_ENC_OBJS     =
+ifeq ($(ENABLE_ENCRYPTION),1)
+MACOSX_ENC_CPPFLAGS = -DBOLTPACK_ENCRYPTION -DBP_CRYPTO_S1 -DBP_ENC_CODECS
+MACOSX_ENC_OBJS     = $(MACOSX_BUILDDIR)/enc/archive_any.o $(MACOSX_BUILDDIR)/enc/archiver_enc.o \
+                      $(addprefix $(MACOSX_BUILDDIR)/enc/,bp_cutil.o bp_crypto.o bp_entropy.o bp_entropy_os_posix.o \
+                                  bp_ascon_c89.o bp_password.o bp_s1.o monocypher.o)
+$(MACOSX_BUILDDIR)/enc/archive_any.o $(MACOSX_BUILDDIR)/enc/archiver_enc.o: $(MACOSX_BUILDDIR)/enc/%.o: $(COREDIR)/%.c
+	mkdir -p $(@D)
+	$(MACOSX_CC) $(MACOSX_CFLAGS) $(MACOSX_ENC_CPPFLAGS) -I$(COREDIR) -c -o $@ $<
+$(MACOSX_BUILDDIR)/enc/monocypher.o: $(CRYPTODIR)/vendor/monocypher/monocypher.c
+	mkdir -p $(@D)
+	$(MACOSX_CC) -std=c99 -O2 -c -o $@ $<
+$(MACOSX_BUILDDIR)/enc/%.o: $(CRYPTODIR)/%.c
+	mkdir -p $(@D)
+	$(MACOSX_CC) -std=c99 -O2 -DBP_CRYPTO_S1 -I$(CRYPTODIR) -c -o $@ $<
+endif
+
 .PHONY: macosx
-macosx:
+macosx: $(MACOSX_ENC_OBJS)
 	mkdir -p $(MACOSX_BUILDDIR)
-	$(MACOSX_CC) $(MACOSX_CFLAGS) -DBOLTPACK_NET \
+	$(MACOSX_CC) $(MACOSX_CFLAGS) -DBOLTPACK_NET $(MACOSX_ENC_CPPFLAGS) \
 	    -I$(COREDIR) -I$(BOLTLZDIR) \
 	    $(COREDIR)/archiver.c \
 	    $(COREDIR)/compress.c \
@@ -1148,9 +1168,14 @@ macosx:
 	    $(COREDIR)/bp_codepage.c \
 	    src/frontend/macosx/main.c \
 	    src/frontend/linux/bp_net.c \
-	    $(BOLTLZDIR)/boltlz.c \
+	    $(BOLTLZDIR)/boltlz.c $(MACOSX_ENC_OBJS) \
 	    -framework CoreFoundation \
 	    -o $(MACOSX_BUILDDIR)/boltpack
+
+# The macOS CLI with encryption built on this host (the POSIX parts, no Apple APIs) and run through the CLI checks.
+.PHONY: macosx-enc-host-test
+macosx-enc-host-test: enc-cli-test
+	sh test/run_macosx_enc_test.sh
 
 # Host lifecycle fixture for the POSIX parts of the macOS CLI. This does not
 # claim to exercise Apple xattrs or target filesystem behavior.
