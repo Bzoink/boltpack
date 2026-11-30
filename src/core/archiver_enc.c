@@ -1396,12 +1396,14 @@ void bp_enc_detect_creator(bp_uint8 creator[4])
     creator[0] = BP_OS_MACOS;
 #elif defined(_WIN32) || defined(_WIN64)
     creator[0] = BP_OS_WINDOWS;
+#elif defined(__OS2__) || defined(__EMX__)
+    creator[0] = BP_OS_OS2;
 #elif defined(__DJGPP__) || defined(__DOS__) || defined(MSDOS)
     creator[0] = BP_OS_DOS;
 #endif
 #if defined(__x86_64__) || defined(_M_X64) || defined(__amd64__)
     creator[1] = BP_CPU_X86_64;
-#elif defined(__i386__) || defined(_M_IX86)
+#elif defined(__i386__) || defined(_M_IX86) || defined(__386__)
     creator[1] = BP_CPU_X86;
 #elif defined(__aarch64__)
     creator[1] = BP_CPU_ARM64;

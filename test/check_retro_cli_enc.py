@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Encrypted archives (format 8, key file only) in the Amiga and Atari command lines, on emulated 68000 hardware.
+"""Encrypted archives (format 8, key file only) in the Amiga, Atari and 32-bit DOS CLIs.
 
-The program built with ENABLE_ENCRYPTION=1 (make ENABLE_ENCRYPTION=1 amiga-cli atari-cli) runs a list of commands in FS-UAE
-(AmigaOS 2.04) or Hatari (TOS 1.62); the exit status of each command is recorded, and so is what it printed (the Amiga shell
+The program built with ENABLE_ENCRYPTION=1 runs a list of commands in FS-UAE (AmigaOS 2.04), Hatari (TOS 1.62)
+or DOSBox-X (DJGPP). The exit status of each command is recorded, and so is what it printed (the Amiga shell
 cannot redirect stderr, so the messages are checked on the Atari only).  The host builds the fixtures with the Linux program and
 checks what the emulated machine made with it.
 
@@ -14,6 +14,8 @@ checks what the emulated machine made with it.
 
 usage: check_retro_cli_enc.py --platform atari --cli build/atari-enc/boltpack.tos --tos TOS162 --linux-cli build/linux-enc/boltpack
        check_retro_cli_enc.py --platform amiga --cli build/amiga-enc/boltpack --rom KICK204 --workbench WB204.adf \
+                              --linux-cli build/linux-enc/boltpack
+       check_retro_cli_enc.py --platform dos --cli build/dos-djgpp-enc/boltpack.exe --cwsdpmi CWSDPMI.EXE \
                               --linux-cli build/linux-enc/boltpack
 """
 import argparse
@@ -47,7 +49,8 @@ def tree(root):
     """name (lower case, '/'-separated) -> bytes"""
     out = {}
     for p in sorted(Path(root).rglob("*")):
-        if p.is_file() and not p.name.endswith(".uaem"):     # FS-UAE's metadata files
+        if (p.is_file() and not p.name.endswith(".uaem")
+                and not p.name.upper().startswith(".DBLOCALFILE_ATR_")):
             out[str(p.relative_to(root)).replace(os.sep, "/").lower()] = p.read_bytes()
     return out
 
@@ -74,7 +77,7 @@ def command_list():
         Cmd("list", "l --key-file {KEY.HEX} {LNX.BLT}", 0, "lists a Linux key archive"),
         Cmd("test", "t --key-file {KEY.HEX} {LNX.BLT}", 0, "verifies it"),
         Cmd("info", "i --key-file {KEY.HEX} {LNX.BLT}", 0, "reads its information"),
-        Cmd("x", "x --key-file {KEY.HEX} -o {OUT1} {LNX.BLT}", (0, 1), "extracts it (1: Hatari cannot set directory times)"),
+        Cmd("x", "x --key-file {KEY.HEX} -o {OUT1} {LNX.BLT}", (0, 1), "extracts it (1 allows partial metadata restoration)"),
         Cmd("nokey", "l {LNX.BLT}", 3, "no key: status 3"),
         Cmd("wrong", "l --key-file {KEY2.HEX} {LNX.BLT}", 3, "a wrong key: status 3"),
         Cmd("pw", "l --key-file {KEY.HEX} {PW.BLT}", 1, "an archive made with a password is refused"),
@@ -122,6 +125,16 @@ def run_atari(drive, tos, hatari, timeout, log):
         proc.wait()
 
 
+def run_dos(drive, dosbox, timeout, log):
+    env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
+    subprocess.run([dosbox, "-nopromptfolder", "-nogui", "-fastlaunch",
+                    "-time-limit", str(timeout), "-set", "dos lfn=false",
+                    "-c", 'mount c "' + str(drive) + '"', "-c", "c:",
+                    "-c", "RUN.EXE", "-c", "exit"],
+                   stdout=log, stderr=subprocess.STDOUT, env=env,
+                   timeout=timeout + 10, check=True)
+
+
 def run_amiga(root, drive, startup_lines, rom, workbench, xdftool, fsuae, timeout, log):
     system_disk = root / "workbench.adf"
     shutil.copyfile(workbench, system_disk)
@@ -155,12 +168,15 @@ def run_amiga(root, drive, startup_lines, rom, workbench, xdftool, fsuae, timeou
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--platform", choices=("atari", "amiga"), required=True)
-    ap.add_argument("--cli", type=Path, required=True, help="the 68000 program built with ENABLE_ENCRYPTION=1")
+    ap.add_argument("--platform", choices=("atari", "amiga", "dos"), required=True)
+    ap.add_argument("--cli", type=Path, required=True, help="the guest program built with ENABLE_ENCRYPTION=1")
     ap.add_argument("--linux-cli", type=Path, required=True, help="a Linux program built with ENABLE_ENCRYPTION=1")
     ap.add_argument("--tos", type=Path)
     ap.add_argument("--hatari", default="hatari")
     ap.add_argument("--atari-cc", default="m68k-atari-mint-gcc")
+    ap.add_argument("--dos-cc", default="i586-pc-msdosdjgpp-gcc")
+    ap.add_argument("--dosbox-x", default="dosbox-x")
+    ap.add_argument("--cwsdpmi", type=Path)
     ap.add_argument("--rom", type=Path)
     ap.add_argument("--workbench", type=Path)
     ap.add_argument("--xdftool", default="xdftool")
@@ -169,12 +185,27 @@ def main():
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     atari = a.platform == "atari"
+    dos = a.platform == "dos"
+    if dos and not a.cwsdpmi:
+        ap.error("--platform dos requires --cwsdpmi")
     linux = str(a.linux_cli.resolve())
-    root = Path(tempfile.mkdtemp(prefix="bpretro-cli-"))
+    root = Path(tempfile.mkdtemp(prefix="bpretro-cli-", dir=ROOT / "build" if dos else None))
     drive = root / "drive"
     drive.mkdir()
     try:
         cmds = command_list()
+        if dos:
+            cmds.extend([
+                Cmd("rawkey", "t --key-file {KEY.RAW} {LNX.BLT}", 0, "reads a raw key with DOS text control bytes"),
+                Cmd("wrongx", "x --key-file {KEY2.HEX} -o {BADOUT} {LNX.BLT}", 3, "extract refuses a wrong key"),
+                Cmd("delplain", "d --key-file {KEY.HEX} {PLAIN.BLT} SRC/TEXT.TXT", 4, "delete refuses a key for a plain archive"),
+                Cmd("addwrong", "a --key-file {KEY2.HEX} --entropy-file {ENT7.BIN} {LNX.BLT} {EXTRA.TXT}", 3, "add refuses a wrong key"),
+                Cmd("clash", "a --key-file {KEY.HEX} --entropy-file {ENT8.BIN} {LNX.BLT} SRC/TEXT.TXT", 1, "add refuses a duplicate entry"),
+                Cmd("badinput", "c --encrypt --key-file {KEY.RAW} --entropy-file {ENT9.BIN} {LNX.BLT} {MISSING.TXT}", 1, "failed create leaves its old target"),
+                Cmd("badvol", "c --encrypt --key-file {KEY.RAW} --entropy-file {ENT10.BIN} -v 24K {BADVOL.BLT} {SRC} {MISSING.TXT}", 1, "failed volume create removes its output"),
+                Cmd("addplainok", "a --key-file {KEY.HEX} --allow-plaintext {EDIT.BLT} {EXTRA.TXT}", 0, "--allow-plaintext permits a plain add"),
+                Cmd("delplainok", "d --key-file {KEY.HEX} --allow-plaintext {EDIT.BLT} EXTRA.TXT", 0, "--allow-plaintext permits a plain delete"),
+            ])
         rnd = random.Random(21)
         src = drive / "SRC"
         (src / "SUB").mkdir(parents=True)
@@ -185,7 +216,13 @@ def main():
         (drive / "EXTRA.TXT").write_bytes(b"added later\n" * 500)
         for i in range(1, 7):
             (drive / ("ENT%d.BIN" % i)).write_bytes(bytes(rnd.getrandbits(8) for _ in range(256)))
-        (drive / "KEY.HEX").write_text(os.urandom(32).hex() + "\n")
+        key = bytes(range(32)) if dos else os.urandom(32)
+        if dos:
+            (drive / "KEY.RAW").write_bytes(key)
+            for i in range(7, 11):
+                (drive / ("ENT%d.BIN" % i)).write_bytes(os.urandom(256))
+            (drive / "ENT2.BIN").write_bytes(b"\x1a\r\n" + bytes(range(256)))
+        (drive / "KEY.HEX").write_text(key.hex() + "\n")
         (drive / "KEY2.HEX").write_text(os.urandom(32).hex() + "\n")
         (drive / "PWF.TXT").write_text("a password\n")
 
@@ -206,6 +243,8 @@ def main():
         check("(setup) the second set has several volumes", len(vols) >= 3, vols)
         for d in ("OUT1", "OUT2"):
             (drive / d).mkdir()
+        if dos:
+            shutil.copyfile(drive / "PLAIN.BLT", drive / "EDIT.BLT")
         before = {n: sha(drive / n) for n in ("LNX.BLT", "PLAIN.BLT")}
         # the volume names the Linux program chose for the first set (LNXV.000, .001, ... and LNXV.BLT last)
         lv = sorted(p.name for p in drive.iterdir() if p.name.startswith("LNXV."))
@@ -214,6 +253,9 @@ def main():
         if atari:
             def P(n):
                 return "C:\\" + n.replace("/", "\\")
+        elif dos:
+            def P(n):
+                return n.replace("/", "\\")
         else:
             def P(n):
                 return "DH0:" + n
@@ -237,6 +279,13 @@ def main():
                 (drive / "NOINPUT.TXT").write_bytes(b"")
                 (drive / "COMMANDS.TXT").write_text("\n".join(render(c) for c in cmds) + "\n", encoding="ascii")
                 run_atari(drive, a.tos.resolve(), a.hatari, a.timeout, log)
+            elif dos:
+                subprocess.run([a.dos_cc, "-O2", str(ROOT / "test/dos/guest_runner.c"),
+                                "-o", str(drive / "RUN.EXE")], check=True)
+                shutil.copyfile(a.cli.resolve(), drive / "BOLTPACK.EXE")
+                shutil.copyfile(a.cwsdpmi.resolve(), drive / "CWSDPMI.EXE")
+                (drive / "COMMANDS.TXT").write_bytes(("\r\n".join(render(c) for c in cmds) + "\r\n").encode("ascii"))
+                run_dos(drive, a.dosbox_x, a.timeout, log)
             else:
                 shutil.copyfile(a.cli.resolve(), drive / "boltpack")
                 lines = []
@@ -247,14 +296,14 @@ def main():
                           a.timeout, log)
         print("(the emulated machine took %.0f s)" % (time.time() - t0))
 
-        if atari:
+        if atari or dos:
             res = (drive / "RESULT.TXT").read_text().split() if (drive / "RESULT.TXT").is_file() else []
             check("the guest ran every command", (drive / "FINISH.TXT").is_file() and len(res) == len(cmds), "%d of %d" % (len(res), len(cmds)))
         results = {}
         logs = {}
         for n, c in enumerate(cmds):
             try:
-                if atari:
+                if atari or dos:
                     results[c.key] = int(res[n])
                     f = drive / ("LOG%02d.TXT" % n)
                 else:
@@ -280,16 +329,25 @@ def main():
         check("extract gives identical files", got1 == want, sorted(got1))
         got2 = {k.split("/", 1)[1] if k.startswith("src/") else k: v for k, v in tree(drive / "OUT2").items()}
         check("a Linux encrypted volume set extracts identical files", got2 == want, sorted(got2))
-        if atari:
+        if atari or dos:
             check("no key: the message says the archive is encrypted", "encrypted" in logs["nokey"], logs["nokey"])
             check("a wrong key: the message says it does not open the archive", "does not open" in logs["wrong"], logs["wrong"])
-            check("a password archive: the message says key files only", "key-file" in logs["pw"] or "key file" in logs["pw"], logs["pw"])
+            check("a password archive: the message identifies the unsupported suite",
+                  any(word in logs["pw"] for word in ("key-file", "key file", "Ascon-AEAD128")), logs["pw"])
             check("a plain archive with a key: --allow-plaintext is suggested", "--allow-plaintext" in logs["plain"], logs["plain"])
             check("create without an entropy file says what to give", "--entropy-file" in logs["noent"], logs["noent"])
             check("delete says why", "encrypted archive" in logs["del"], logs["del"])
             check("--password-file says it is not available", "not available" in logs["pwopt"], logs["pwopt"])
             check("-b 64K is explained", "32 KiB" in logs["b64"], logs["b64"])
             check("a key without --encrypt is explained", "--encrypt" in logs["nocrypt"], logs["nocrypt"])
+        if dos:
+            check("wrong-key extract leaves no output directory", find(drive, "BADOUT") is None)
+            check("failed volume create leaves no volumes", not list(drive.glob("BADVOL.*")))
+            r = lin("list", "EDIT.BLT")
+            check("both plain edits leave a readable format 7 archive",
+                  r.returncode == 0 and (drive / "EDIT.BLT").read_bytes()[4:6] == b"\x07\x00"
+                  and "EXTRA.TXT" not in r.stdout.upper() and "RANDOM.BIN" in r.stdout.upper(),
+                  r.stdout + r.stderr)
 
         # nothing left behind by the refusals, and the archives they were pointed at are untouched
         for n in ("NOENT.BLT", "B64.BLT", "X.BLT"):

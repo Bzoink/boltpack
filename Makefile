@@ -72,36 +72,31 @@ NET_OBJS     = $(BUILDDIR)/frontend/bp_net.o
 endif
 endif
 
-# ---- encrypted archives (format 8; the Linux CLI and the POSIX wrappers of it, experimental) ---
+# ---- encrypted archives (format 8; Linux, POSIX wrappers and DOS, experimental) ---
 # ENABLE_ENCRYPTION=1 links the crypto layer, the format 8 reader and writer and the format 7/8 dispatcher into the
-# Linux CLI (-DBOLTPACK_ENCRYPTION).  Off by default: until the cryptographic review of decision D10 the feature is
-# an opt-in build, and a default build is what it always was.  The frontends that are thin wrappers around
-# linux/main.c and are built with a C99 compiler (suite S1 needs one: Monocypher) take it too; they are verified on
-# a Linux host only (docs/encryption.md).  The ones for old compilers (hpux irix nextstep sco tru64) and Haiku, which has its
-# own main.c, do not.
+# supported CLI builds (-DBOLTPACK_ENCRYPTION). See docs/encryption.md for coverage.
 ENABLE_ENCRYPTION ?= 0
 # ENC_S1=0 builds only the key-file suite (S2, Ascon, strict C89): no password archives (Argon2id) and no XChaCha20, so no
-# C99 compiler is needed.  It is the default for the wrappers whose compilers are old (hpux irix nextstep sco tru64), which
-# are in ENC_FRONTENDS for that reason; the others default to 1, the full build.
+# C99 compiler is needed. The older POSIX wrappers default to S2, and DOS always uses S2 with imported entropy.
 ENC_S1_DEFAULT = $(if $(filter hpux irix nextstep sco tru64,$(FRONTEND)),0,1)
 ENC_S1 ?= $(ENC_S1_DEFAULT)
-ENC_FRONTENDS = linux aix freebsd hurd illumos netbsd openbsd qnx solaris zos hpux irix nextstep sco tru64
+ENC_FRONTENDS = linux aix freebsd hurd illumos netbsd openbsd qnx solaris zos hpux irix nextstep sco tru64 dos
 ENC_CPPFLAGS =
 ENC_OBJS     =
 ENC_S1_DEF   =
 CRYPTODIR    = $(COREDIR)/crypto
 ifneq ($(filter $(FRONTEND),$(ENC_FRONTENDS)),)
 ifeq ($(ENABLE_ENCRYPTION),1)
-ifeq ($(ENC_S1),1)
+ENC_ENTROPY_OS = $(if $(filter dos,$(FRONTEND)),none,posix)
+ENC_S1_OBJS   =
+ifeq ($(ENC_ENTROPY_OS)-$(ENC_S1),posix-1)
 ENC_S1_DEF   = -DBP_CRYPTO_S1
 ENC_S1_OBJS  = $(BUILDDIR)/crypto/bp_s1.o $(BUILDDIR)/crypto/monocypher.o
-else
-ENC_S1_OBJS  =
 endif
 ENC_CPPFLAGS = -DBOLTPACK_ENCRYPTION -DBP_ENC_CODECS $(ENC_S1_DEF)
 ENC_OBJS     = $(BUILDDIR)/core/archive_any.o $(BUILDDIR)/core/archiver_enc.o \
                $(BUILDDIR)/crypto/bp_cutil.o $(BUILDDIR)/crypto/bp_crypto.o $(BUILDDIR)/crypto/bp_entropy.o \
-               $(BUILDDIR)/crypto/bp_entropy_os_posix.o $(BUILDDIR)/crypto/bp_ascon_c89.o $(BUILDDIR)/crypto/bp_password.o \
+               $(BUILDDIR)/crypto/bp_entropy_os_$(ENC_ENTROPY_OS).o $(BUILDDIR)/crypto/bp_ascon_c89.o $(BUILDDIR)/crypto/bp_password.o \
                $(ENC_S1_OBJS)
 endif
 endif
@@ -279,12 +274,14 @@ illumos-host-test: $(POSIX_DIRFD_HOST_DIR)/illumos/boltpack
 # Full DOS command-line build using the DJGPP cross-toolchain.
 # DJGPP hides its POSIX/DOS declarations when GCC sets __STRICT_ANSI__;
 # keep ANSI language mode but expose those declarations to the frontend.
+# Use the target CPU defaults for Fluff too.
 DOS_CC ?= $(or $(wildcard /opt/djgpp/cross/bin/i586-pc-msdosdjgpp-gcc),i586-pc-msdosdjgpp-gcc)
+DOS_DJGPP_BUILDDIR = build/dos-djgpp$(if $(filter 1,$(ENABLE_ENCRYPTION)),-enc,)
 dos-djgpp:
 	$(call check_cc,$(DOS_CC),full DOS DJGPP)
-	$(MAKE) FRONTEND=dos CC=$(DOS_CC) ENABLE_NET=0 \
+	$(MAKE) FRONTEND=dos CC=$(DOS_CC) ENABLE_NET=0 FLUFF_NATIVE_FLAGS= \
 	    CFLAGS='$(CFLAGS) -U__STRICT_ANSI__' \
-	    BUILDDIR=build/dos-djgpp TARGET=build/dos-djgpp/boltpack.exe all
+	    BUILDDIR=$(DOS_DJGPP_BUILDDIR) TARGET=$(DOS_DJGPP_BUILDDIR)/boltpack.exe all
 
 .PHONY: dos-djgpp-parent-race
 dos-djgpp-parent-race:
@@ -1998,17 +1995,19 @@ e2k:
 # OS/2
 OS2_CC=os2-gcc
 OS2_CFLAGS=-ansi -pedantic -Wall -Wextra -Wno-unused-function -O2
-OS2_BUILDDIR=build/os2
-OS2_WATCOM_BUILDDIR=build/os2-watcom
+OS2_BUILDDIR=build/os2$(if $(filter 1,$(ENABLE_ENCRYPTION)),-enc,)
+OS2_WATCOM_BUILDDIR=build/os2-watcom$(if $(filter 1,$(ENABLE_ENCRYPTION)),-enc,)
 OS2_WATCOM_EXE=$(OS2_WATCOM_BUILDDIR)/boltpack.exe
 OS2_WATCOM_FLAGS=-bt=os2 -w4
 OS2_WATCOM_INCS=-i=$(WATCOM_ROOT)/h/os2 -i=$(COREDIR) -i=$(BOLTLZDIR)
+OS2_WATCOM_ENC_FLAGS = $(patsubst -D%,-d%,$(RETRO_ENC_FLAGS) $(if $(RETRO_ENC_SRCS),$(BP_VER_DEFS)))
+OS2_WATCOM_ENC_OBJS = $(addprefix $(OS2_WATCOM_BUILDDIR)/,$(notdir $(RETRO_ENC_SRCS:.c=.obj)))
 
 .PHONY: os2 os2-watcom
 os2:
 	$(call check_cc,$(OS2_CC) $(OS2_CFLAGS),os2)
 	mkdir -p $(OS2_BUILDDIR)
-	$(OS2_CC) $(OS2_CFLAGS) \
+	$(OS2_CC) $(OS2_CFLAGS) $(RETRO_ENC_FLAGS) $(if $(RETRO_ENC_SRCS),$(BP_VER_DEFS)) \
 	    -I$(COREDIR) -I$(BOLTLZDIR) \
 	    $(COREDIR)/archiver.c \
 	    $(COREDIR)/compress.c \
@@ -2017,6 +2016,7 @@ os2:
 	    $(COREDIR)/bp_codepage.c \
 	    src/frontend/os2/main.c \
 	    $(BOLTLZDIR)/boltlz.c \
+	    $(RETRO_ENC_SRCS) \
 	    -o $(OS2_BUILDDIR)/boltpack.exe
 
 # Open Watcom 32-bit OS/2 cross-build. The Watcom OS/2 SDK headers reject
@@ -2029,8 +2029,13 @@ os2-watcom:
 	$(MINI_ENV) $(WATCOM_BIN)/wcc386 $(OS2_WATCOM_FLAGS) $(OS2_WATCOM_INCS) -fo=$(OS2_WATCOM_BUILDDIR)/boltlite.obj $(COREDIR)/boltlite.c
 	$(MINI_ENV) $(WATCOM_BIN)/wcc386 $(OS2_WATCOM_FLAGS) $(OS2_WATCOM_INCS) -fo=$(OS2_WATCOM_BUILDDIR)/fluff.obj $(COREDIR)/fluff.c
 	$(MINI_ENV) $(WATCOM_BIN)/wcc386 $(OS2_WATCOM_FLAGS) $(OS2_WATCOM_INCS) -fo=$(OS2_WATCOM_BUILDDIR)/bp_codepage.obj $(COREDIR)/bp_codepage.c
-	$(MINI_ENV) $(WATCOM_BIN)/wcc386 $(OS2_WATCOM_FLAGS) $(OS2_WATCOM_INCS) -fo=$(OS2_WATCOM_BUILDDIR)/main.obj src/frontend/os2/main.c
+	$(MINI_ENV) $(WATCOM_BIN)/wcc386 $(OS2_WATCOM_FLAGS) $(OS2_WATCOM_INCS) $(OS2_WATCOM_ENC_FLAGS) -fo=$(OS2_WATCOM_BUILDDIR)/main.obj src/frontend/os2/main.c
 	$(MINI_ENV) $(WATCOM_BIN)/wcc386 $(OS2_WATCOM_FLAGS) $(OS2_WATCOM_INCS) -fo=$(OS2_WATCOM_BUILDDIR)/boltlz.obj $(BOLTLZDIR)/boltlz.c
+	$(if $(RETRO_ENC_SRCS),for src in $(RETRO_ENC_SRCS); do \
+	    obj=$${src##*/}; \
+	    $(MINI_ENV) $(WATCOM_BIN)/wcc386 $(OS2_WATCOM_FLAGS) $(OS2_WATCOM_INCS) $(OS2_WATCOM_ENC_FLAGS) \
+	        -fo="$(OS2_WATCOM_BUILDDIR)/$${obj%.c}.obj" "$$src"; \
+	done)
 	$(MINI_ENV) WLINK_LNK=$(WATCOM_BIN)/wlink.lnk $(WLINK16) system os2v2 option quiet \
 	    file {$(OS2_WATCOM_BUILDDIR)/archiver.obj} \
 	    file {$(OS2_WATCOM_BUILDDIR)/compress.obj} \
@@ -2039,6 +2044,7 @@ os2-watcom:
 	    file {$(OS2_WATCOM_BUILDDIR)/bp_codepage.obj} \
 	    file {$(OS2_WATCOM_BUILDDIR)/main.obj} \
 	    file {$(OS2_WATCOM_BUILDDIR)/boltlz.obj} \
+	    $(foreach obj,$(OS2_WATCOM_ENC_OBJS),file {$(obj)}) \
 	    name $(OS2_WATCOM_EXE)
 	@echo "  OK    $(OS2_WATCOM_EXE)"
 
@@ -2493,6 +2499,15 @@ dos-djgpp-dosboxx-volume-test: modern dos-djgpp
 	@test -n "$(CWSDPMI)" || { echo "Set CWSDPMI=/path/to/CWSDPMI.EXE (DJGPP csdpmi package)" >&2; exit 2; }
 	python3 test/check_djgpp_dosboxx_volumes.py --cwsdpmi "$(CWSDPMI)" \
 	    --dosbox-x "$(DOSBOX_X)"
+
+.PHONY: dos-djgpp-enc-test
+dos-djgpp-enc-test:
+	@test -n "$(CWSDPMI)" || { echo "Set CWSDPMI=/path/to/CWSDPMI.EXE (DJGPP csdpmi package)" >&2; exit 2; }
+	$(MAKE) ENABLE_ENCRYPTION=1 dos-djgpp
+	$(MAKE) ENABLE_ENCRYPTION=1 BUILDDIR=build/linux-enc TARGET=build/linux-enc/boltpack all
+	python3 -I test/check_retro_cli_enc.py --platform dos --cli build/dos-djgpp-enc/boltpack.exe \
+	    --dos-cc "$(DOS_CC)" --dosbox-x "$(DOSBOX_X)" --cwsdpmi "$(CWSDPMI)" \
+	    --linux-cli build/linux-enc/boltpack --timeout 120
 
 # Volume sets with the 16-bit DOS mini CLI: the same floppy scenario, with
 # --pause answered from a file and files that fill 32 KiB blocks.

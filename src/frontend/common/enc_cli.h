@@ -1,5 +1,5 @@
 /*
- * enc_cli.h -- encrypted archives (format 8) in the command-line frontends (Linux and its POSIX wrappers, Windows, Amiga, Atari)
+ * enc_cli.h -- encrypted archives (format 8) in the command-line frontends
  *
  * Included by the frontend's main.c, after the system headers and after any redefinition of fopen/open for UTF-8 paths.  Everything below exists only when the CLI is built with ENABLE_ENCRYPTION=1
  * (-DBOLTPACK_ENCRYPTION); otherwise the cli_*_volumes names are the format 7 functions themselves and a build is
@@ -10,7 +10,7 @@
  * archive needs a password or key (none, or a wrong one), 4 when a password or key was given for an archive that
  * is not encrypted (--allow-plaintext reads it anyway).
  *
- * The Amiga and Atari command lines (BP_ENC_RETRO, set below) are the key-file-only variant: C89, no terminal prompt, no
+ * The Amiga, Atari, DOS and OS/2 command lines (BP_ENC_RETRO) are the key-file-only variant: C89, no terminal prompt, no
  * password or --key-fd, no keygen (a key needs 256 bits from an operating-system source these machines lack), buffers that are
  * static because an AmigaDOS stack does not grow, and a frontend-supplied ENC_WEAK_A()/ENC_WEAK_B() (the clock; libnix's time()
  * stops a program on AmigaOS 2.x) for the entropy file's run-to-run difference.
@@ -67,8 +67,8 @@ static const char *cli_option_label(const char *arg, char *buf, unsigned cap)
 
 #ifdef BP_ENC_RETRO
 #define ENC_BIGBUF static        /* an AmigaDOS stack is a few KiB and does not grow */
-#ifndef ENC_WEAK_A
-#error "an Amiga or Atari frontend defines ENC_WEAK_A() and ENC_WEAK_B() (values that differ between runs) before enc_cli.h"
+#if !defined(ENC_WEAK_A) || !defined(ENC_WEAK_B)
+#error "a BP_ENC_RETRO frontend defines ENC_WEAK_A() and ENC_WEAK_B() before enc_cli.h"
 #endif
 #else
 #define ENC_BIGBUF
@@ -189,7 +189,8 @@ static void usage_encryption(void)
         "  --key-file FILE        the key in FILE (32 bytes or 64 hex digits, made by 'boltpack keygen' on another system)\n"
         "  --entropy-file FILE    32 or more random bytes, to seed the generator for create and add (use a file once)\n"
         "  --encrypt              with create: make an encrypted archive (Ascon-AEAD128, BoltLZ unless -0, -1 or -F)\n"
-        "  --allow-plaintext      with a key given, also read an unencrypted archive\n"
+        "  --allow-plaintext      with a key given, also read an unencrypted archive\n");
+    fprintf(stderr,
         "  Passwords and keygen are not available here. Exit status 3: the archive needs a key (none or a\n"
         "  wrong one); 4: a key was given for an archive that is not encrypted. delete is not supported on\n"
         "  encrypted archives; add works.\n");
@@ -347,7 +348,14 @@ static void enc_oserr(char *msg, size_t cap)
     msg[cap - 1] = '\0';
 }
 
-static int enc_open_ro(const char *path) { return open(path, O_RDONLY); }
+static int enc_open_ro(const char *path)
+{
+#ifdef O_BINARY
+    return open(path, O_RDONLY | O_BINARY);
+#else
+    return open(path, O_RDONLY);
+#endif
+}
 
 static void enc_fd_binary(int fd) { (void)fd; }
 
@@ -601,10 +609,14 @@ static void enc_note_rc(int rc)
 {
     if (rc == BP_ERR_PASSWORD) {
         g_enc_exit = EXIT_NEEDS_SECRET;
-        if (!g_enc_have_secret)
+        if (!g_enc_have_secret) {
+#ifdef BP_ENC_RETRO
+            fprintf(stderr, "boltpack: this archive is encrypted: give its key with --key-file FILE\n");
+#else
             fprintf(stderr, "boltpack: this archive is encrypted: give its password (--password-file, --password-fd, "
                             "--password-env, or type it when asked on a terminal) or its key (--key-file, --key-fd)\n");
-        else
+#endif
+        } else
             fprintf(stderr, "boltpack: that password or key does not open this archive (or its key header was altered)\n");
 #ifndef BP_CRYPTO_S1
     } else if (rc == BP_ERR_UNSUPPORTED_CIPHER) {
@@ -765,8 +777,12 @@ static int enc_cli_prepare_create(char command, int interchange, int target, bp_
     if (*method == BP_METHOD_FLUFF && !codec_given) *method = BP_METHOD_BOLTLZ;
 #ifndef BP_CRYPTO_S1
     if (!key || (g_enc_cipher != NULL && strcmp(g_enc_cipher, "xchacha") == 0)) {
+#ifdef BP_ENC_RETRO
+        fprintf(stderr, "boltpack: use --key-file FILE with Ascon-AEAD128; passwords and --cipher xchacha are unavailable\n");
+#else
         fprintf(stderr, "boltpack: this build has only the key-file suite (Ascon-AEAD128): use --key-file or --key-fd, not a password "
                         "or --cipher xchacha (they need a build with ENC_S1=1, which needs a C99 compiler)\n");
+#endif
         return 1;
     }
 #endif
