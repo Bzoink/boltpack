@@ -108,6 +108,21 @@ The suite exchanges archives and volume sets with Linux, checks raw key and entr
 verifies that refused writes preserve their targets. The OS/2 CLI was cross-built with Open Watcom.
 OS/2 runtime testing and the `os2-gcc` build are pending.
 
+**BoltPack Mini.** `make ENABLE_ENCRYPTION=1 linuxmini dos16 win16 os2-16 cpm86`
+enables format 8 in the Mini command lines. Each target puts its executable in
+its `-enc` build directory. The CP/M-86 target needs the large-model runtime
+from its Open Watcom fork. These builds use Ascon-AEAD128 (S2) with 16-bit
+limbs. They identify XChaCha20-Poly1305 archives (S1) and report an unsupported
+cipher, whether the archive was made with a password or a key file.
+
+Mini uses `--key-file` for `l`, `i`, `t` and `x`. Create takes `--encrypt`,
+`--key-file` and a fresh `--entropy-file` containing at least 32 random bytes.
+Use 64 hex digits for a key transported on a record-padded CP/M filesystem.
+Volume sets follow the existing Mini frontend capabilities. Mini uses its
+existing codecs and memory limits and can list an encrypted archive with a
+compression method it cannot decode. Format 8 needs enough memory to retain
+the authenticated table. See [BoltPack Mini](mini.md) for build and usage details.
+
 ## A.3 Quick start
 
 With a **key file** (no password to remember; protect the file as you would protect the data):
@@ -257,9 +272,11 @@ whole volumes (availability), and can do the following, which **no offline file 
    Argon2id cost above 256 MiB, 8 passes or 4 lanes before any allocation; a header just under these limits still
    costs one key derivation (about 0.7 s and 256 MiB) before the program can tell the password is wrong.
 10. **Other programs.** The `ENABLE_ENCRYPTION=1` builds in A.2 read format 8. Frontends without support include the
-    native Win32 and .NET GUIs, Haiku CLI and GUI, the 16-bit builds, and the AmigaOS 4, AROS and MorphOS builds.
-    `boltpack-recover` also lacks format 8 support. The archive code (reader, writer) has run on big-endian hardware only in emulators: on an emulated 68000 under Hatari (Atari, TOS 1.62) and FS-UAE (Amiga, Kickstart 2.04), through the code the Amiga and Atari GUIs use and through the two command lines (A.2), with archives exchanged with the Linux program in both directions; it has not run on real big-endian machines or on the 16-bit
-    builds. The S2 crypto layer has run on an emulated 8086 under DOSBox-X (both limb widths) and on an emulated 68000
+    native Win32 and .NET GUIs, Haiku CLI and GUI, and the AmigaOS 4, AROS and MorphOS builds.
+    `boltpack-recover` also lacks format 8 support. The archive code has run on emulated big-endian
+    68000 systems under Hatari (Atari, TOS 1.62) and FS-UAE (Amiga, Kickstart 2.04).
+    DOS16 and CP/M-86 Mini also exercised the archive code on emulated 8086 processors.
+    The S2 crypto layer has run on an emulated 8086 under DOSBox-X (both limb widths) and on an emulated 68000
     and 68030 (big-endian) under Hatari, where the golden key derivations, sealed frames, commitments and entropy pool,
     all computed with Ascon-Prf, pass. The 1,025 Ascon-Prf vectors themselves were run on 32-bit hosts, including builds
     with 16-bit limbs, not in those emulators. Speeds there are emulator figures, not measurements of real hardware.

@@ -37,8 +37,40 @@ fit within the 8.3 filename limit.
 | Practical archive size | ≤ 2 GB | `bp_off_t` is `long` on DOS; `fseek`/`ftell` cap at 2 GB |
 | Commands | `c`, `x`, `l`, `t`, `i` | `a` (append), `d` (delete), `-F` (Fluff) → unsupported message |
 
-Even when limits are exceeded in an existing archive, the `l` and `i` commands
-always enumerate and display all entries and their sizes correctly.
+For format 7, the `l` and `i` commands enumerate and display entries and sizes
+even when the archive exceeds the extraction limits.
+
+## Experimental encrypted archives
+
+Use `ENABLE_ENCRYPTION=1` with `linuxmini`, `dos16`, `win16`, `os2-16` or
+`cpm86` to build a Mini executable with format 8 support in a separate
+`build/*-enc` directory. The 16-bit targets use the large memory model for
+these builds. CP/M-86 requires the large-model library from its Open Watcom
+fork. See [building Mini](BUILD.md) for toolchain setup.
+
+```text
+bpmini c BACKUP.BLT --encrypt --key-file KEY.HEX --entropy-file RANDOM.BIN DATA.BIN
+bpmini l BACKUP.BLT --key-file KEY.HEX
+bpmini t BACKUP.BLT --key-file KEY.HEX
+bpmini x BACKUP.BLT --key-file KEY.HEX
+```
+
+Mini uses Ascon-AEAD128 (S2) with 16-bit limbs. It identifies XChaCha20-Poly1305
+archives (S1) and reports an unsupported cipher. Make the key and fresh
+entropy file on a system with an OS random source. Use a new entropy file
+with at least 32 random bytes for each create. To read format 7 while giving
+a key, include `--allow-plaintext`.
+
+Encryption uses the same codecs and volume options as the ordinary Mini
+commands. The encrypted reader holds the authenticated table in memory.
+Large tables or blocks can exceed available memory on 16-bit systems. Mini
+still uses 32 KiB as its maximum block size.
+
+`make linuxmini-enc-test`, `make dos16-enc-test` and `make cpm86-enc-test`
+exercise archive exchange with the full Linux CLI. Linux Mini was run under
+QEMU-i386, DOS16 under DOSBox-X in 8086 mode, and CP/M-86 under emu2-cpm86.
+Win16 and OS/2 1.x were cross-built with Open Watcom. Runtime testing for
+those two targets is pending.
 
 ---
 

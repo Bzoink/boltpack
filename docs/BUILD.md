@@ -648,6 +648,8 @@ The CP/M-86 targets require the compact-model runtime from the CP/M-86 Open
 Watcom fork. Set `CPM86_WATCOM_ROOT` to the toolchain directory (default
 `/opt/watcom-cpm86`; it must hold `binl64/`, `h/` and `lib286/cpm86/`). `make
 cpm86` builds the C version.
+Use `make ENABLE_ENCRYPTION=1 cpm86` for experimental Ascon support. That build
+uses `cstartlm.obj` and `clibl.lib` and writes to `build/cpm86-enc/`.
 
 To build the toolchain on a Linux host, follow the fork's CI workflow
 (`.github/workflows/docker-cpm86.yml`): with `OWTOOLS=GCC OWDOCBUILD=0
