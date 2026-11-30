@@ -188,6 +188,19 @@ dos-host-test:
 	python3 test/check_volumes.py --boltpack build/dos-host-test/boltpack \
 	    --flavor dos
 
+# BoltLite level 2 (optimal parse): every output decoded with the production decoder, under AddressSanitizer and UBSan.
+# Pass FILES="..." to also report sizes on real files (the corpus is not in the repository).
+.PHONY: boltlite-level-test
+boltlite-level-test: all
+	python3 test/check_boltlite_level.py --boltpack build/linux/boltpack
+
+.PHONY: boltlite-opt-test
+boltlite-opt-test:
+	mkdir -p build/boltlite-opt
+	$(CC) -std=gnu99 -O1 -g -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+	    -I$(COREDIR) test/test_boltlite_opt.c $(COREDIR)/boltlite.c -o build/boltlite-opt/test_boltlite_opt
+	build/boltlite-opt/test_boltlite_opt $(FILES)
+
 # BoltPack Micro reference code (experimental, src/core/micro): host tests under AddressSanitizer and UBSan,
 # with the production BoltLite codec as the independent reference. Also compiles the three Micro sources as strict C89.
 .PHONY: micro-test

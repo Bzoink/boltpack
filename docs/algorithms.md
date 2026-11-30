@@ -63,9 +63,22 @@ Its defining traits are:
 1. Native 16-bit positions and lengths on 16-bit mini targets, whose block
    size is capped at 32 KiB.
 
-BoltLite has a fixed encoder configuration and exposes no compression levels
-or quality presets. Select it with `-1` / `--boltlite`; level options apply to
-BoltLZ and Fluff instead.
+Select BoltLite with `-1` / `--boltlite`. It has two encoder levels that write
+the same bitstream, so any reader decodes either:
+
+1. **Level 1 (default).** The fast encoder: a lazy hash-chain parser that needs
+   an 18,432-byte workspace. The mini builds (including every 16-bit build) have
+   only this level.
+1. **Level 2 (`-l 2`, `--best`).** An optimal parse (`boltlite_compress_opt`):
+   a dynamic program over positions, with the previous match distance as state
+   because the repeat-distance token depends on it, run on 8,192-byte segments
+   (matches may reach back into earlier segments but not past the end of a
+   segment). It costs bits exactly (a literal or a one-byte token 9 bits, an
+   explicit token 17), prunes states more than 30 bits worse than the best, tries
+   up to 128 hash-chain candidates per position, and needs about 2.4 MB of work
+   memory. On 32 KiB blocks it is 3-4% smaller than level 1 on text and desktop
+   data and 0.5-1% smaller on 6502 and Z80 machine code, and about 13 times
+   slower (roughly 0.85 MB/s against 11 MB/s on a 2020 desktop CPU).
 
 ### 3.2 Format-Fixed Parameters
 

@@ -443,6 +443,7 @@ typedef struct {
     fluff_ctx_t     *split_fctx;
     void            *split_lz_work;
     bp_uint8        *split_bl_work;
+    bp_uint32        split_bl_work_size;
     bp_uint8        *split_out;
     bp_uint32        split_out_size;
 } v7w_t;
@@ -857,9 +858,15 @@ static int split_ensure(bp_archive_t *ar, bp_uint8 method, bp_uint32 len)
         w->split_lz_work = malloc((size_t)bp_compress_work_size());
         if (w->split_lz_work == NULL) return BP_ERR_NOMEM;
     }
-    if (method == BP_METHOD_BOLTLITE && w->split_bl_work == NULL) {
-        w->split_bl_work = (bp_uint8 *)malloc((size_t)BOLTLITE_WORK_SIZE);
-        if (w->split_bl_work == NULL) return BP_ERR_NOMEM;
+    if (method == BP_METHOD_BOLTLITE) {
+        bp_uint32 bl_need = boltlite_level_work_size(ar->method_level);
+
+        if (w->split_bl_work == NULL || w->split_bl_work_size < bl_need) {
+            free(w->split_bl_work);
+            w->split_bl_work = (bp_uint8 *)malloc((size_t)bl_need);
+            w->split_bl_work_size = w->split_bl_work ? bl_need : 0;
+            if (w->split_bl_work == NULL) return BP_ERR_NOMEM;
+        }
     }
     return BP_OK;
 }
@@ -877,7 +884,7 @@ static int compress_piece(bp_archive_t *ar, bp_uint8 method,
     int rc = BP_OK;
 
     if (method == BP_METHOD_BOLTLITE) {
-        dl = boltlite_compress(src, len, w->split_out, w->split_bl_work);
+        dl = boltlite_compress_level(src, len, w->split_out, w->split_bl_work, ar->method_level);
         if (dl == 0) dl = len;
     } else if (method == BP_METHOD_BOLTLZ) {
         dl = w->split_out_size;
@@ -1166,7 +1173,7 @@ static int seq_setup(bp_archive_t *ar, bp_uint8 method,
         if (ar->seq_out_buf == NULL) return BP_ERR_NOMEM;
     }
     if (method == BP_METHOD_BOLTLITE) {
-        *boltlite_work = (bp_uint8 *)malloc((size_t)BOLTLITE_WORK_SIZE);
+        *boltlite_work = (bp_uint8 *)malloc((size_t)boltlite_level_work_size(ar->method_level));
         if (*boltlite_work == NULL) return BP_ERR_NOMEM;
     }
     if (method == BP_METHOD_BOLTLZ && ar->seq_boltlz_work == NULL) {
@@ -1207,7 +1214,7 @@ static int seq_compress(bp_archive_t *ar, bp_uint8 method, bp_uint32 chunk,
     int rc;
 
     if (method == BP_METHOD_BOLTLITE) {
-        comp_len = boltlite_compress(in_buf, chunk, out_buf, boltlite_work);
+        comp_len = boltlite_compress_level(in_buf, chunk, out_buf, boltlite_work, ar->method_level);
         if (comp_len == 0) comp_len = chunk;
     } else if (method == BP_METHOD_BOLTLZ) {
         comp_len = bp_method_compress_bound(BP_METHOD_BOLTLZ, ar->block_size);

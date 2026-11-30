@@ -1341,6 +1341,7 @@ struct bp_enc_writer {
     bp_uint8     *cbuf;          /* its compressed form */
     bp_uint32     cbuf_cap;
     void         *work;          /* BoltLite / BoltLZ work memory (sized for the larger of the two) */
+    bp_uint32     work_size;
     void         *fctx, *sfctx;  /* Fluff: the entry's context (history across blocks) and one for history-free pieces */
     bp_uint32     chunk_limit;
     int           limited;       /* a volume size was given */
@@ -1764,12 +1765,17 @@ static int enc_w_compressed_blocks(bp_enc_writer_t *w, bp_io_t *file_io, bp_uint
     }
     if (rc == BP_OK) rc = enc_reserve(&w->cbuf, &w->cbuf_cap, bound);
 #ifdef BP_ENC_CODECS
-    if (rc == BP_OK && w->work == NULL) {
-        {   /* sized for the larger codec, so a method change between entries cannot overrun it */
-            bp_uint32 a = (bp_uint32)bp_compress_work_size(), b = (bp_uint32)BOLTLITE_WORK_SIZE;
-            w->work = malloc((size_t)(a > b ? a : b));
+    if (rc == BP_OK) {
+        /* sized for the larger codec and for this BoltLite level; grown when a later entry needs more */
+        bp_uint32 a = (bp_uint32)bp_compress_work_size(), b = boltlite_level_work_size(w->method == BP_METHOD_BOLTLITE ? w->level : 0), need;
+
+        need = a > b ? a : b;
+        if (w->work == NULL || w->work_size < need) {
+            free(w->work);
+            w->work = malloc((size_t)need);
+            w->work_size = w->work ? need : 0;
+            if (w->work == NULL) rc = BP_ERR_NOMEM;
         }
-        if (w->work == NULL) rc = BP_ERR_NOMEM;
     }
 #endif
     if (rc != BP_OK) return rc;
@@ -1792,7 +1798,7 @@ static int enc_w_compressed_blocks(bp_enc_writer_t *w, bp_io_t *file_io, bp_uint
         if (rc != BP_OK) return rc;
 #else
         if (w->method == BP_METHOD_BOLTLITE) {
-            clen = boltlite_compress(source, n, w->cbuf, w->work);
+            clen = boltlite_compress_level(source, n, w->cbuf, w->work, w->level);
             if (clen == 0) clen = n;
         } else {
             clen = w->cbuf_cap;

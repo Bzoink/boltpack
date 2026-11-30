@@ -2974,10 +2974,10 @@ static void usage_basic(void)
         "  --target-auto-rename  Generate target-safe aliases and name report (create)\n"
         "  --target-name-report  Add a target name mapping report (create)\n");
     fprintf(stderr,
-        "  -l N, --level N  Exact codec level (BoltLZ: 1-2; Fluff: 1-9)\n"
-        "  --light          Fast preset (BoltLZ 1; Fluff 1)\n"
-        "  --standard       Default quality preset (BoltLZ 2; Fluff 8)\n"
-        "  --best           Highest quality preset (BoltLZ 2; Fluff 9)\n");
+        "  -l N, --level N  Exact codec level (BoltLite: 1-2; BoltLZ: 1-2; Fluff: 1-9)\n"
+        "  --light          Fast preset (BoltLite 1; BoltLZ 1; Fluff 1)\n"
+        "  --standard       Default quality preset (BoltLite 1; BoltLZ 2; Fluff 8)\n"
+        "  --best           Highest quality preset (BoltLite 2 optimal parse; BoltLZ 2; Fluff 9)\n");
     fprintf(stderr,
         "  -o PATH          Output directory for extraction\n"
         "  -f               Force overwrite existing files\n"
@@ -3054,10 +3054,10 @@ static void usage_advanced(void)
         "  --target-auto-rename  Generate target-safe aliases and name report (create)\n"
         "  --target-name-report  Add a target name mapping report (create)\n");
     fprintf(stderr,
-        "  -l N, --level N  Exact codec level (BoltLZ: 1-2; Fluff: 1-9, 8=default)\n"
-        "  --light          Fast preset (BoltLZ 1; Fluff 1)\n"
-        "  --standard       Default quality preset (BoltLZ 2; Fluff 8)\n"
-        "  --best           Highest quality preset (BoltLZ 2; Fluff 9)\n");
+        "  -l N, --level N  Exact codec level (BoltLite: 1-2; BoltLZ: 1-2; Fluff: 1-9, 8=default)\n"
+        "  --light          Fast preset (BoltLite 1; BoltLZ 1; Fluff 1)\n"
+        "  --standard       Default quality preset (BoltLite 1; BoltLZ 2; Fluff 8)\n"
+        "  --best           Highest quality preset (BoltLite 2 optimal parse; BoltLZ 2; Fluff 9)\n");
 #ifdef BOLTPACK_FAST_FLUFF
     fprintf(stderr,
         "  -j N             Parallel threads for BoltLZ and fluff\n"
@@ -5283,20 +5283,24 @@ int main(int argc, char **argv)
             opt_level = (opt_level == -1) ? 1 : 2;
         else if (method == BP_METHOD_FLUFF)
             opt_level = (opt_level == -1) ? 1 : (opt_level == -2 ? 8 : 9);
+        else if (method == BP_METHOD_BOLTLITE)
+            opt_level = (opt_level == -3) ? 2 : 1;   /* 2 = optimal parse, 1 = the fast encoder */
     }
     if (opt_level < 0) {
         fprintf(stderr,
-                "boltpack: quality presets are only supported for BoltLZ and Fluff\n");
+                "boltpack: quality presets are only supported for BoltLite, BoltLZ and Fluff\n");
         return 1;
     }
     if (opt_level > 0) {
-        if (method == BP_METHOD_BOLTLZ && opt_level > 2) {
-            fprintf(stderr, "boltpack: BoltLZ level must be 1-2\n");
+        if ((method == BP_METHOD_BOLTLZ || method == BP_METHOD_BOLTLITE) && opt_level > 2) {
+            fprintf(stderr, "boltpack: %s level must be 1-2\n",
+                    method == BP_METHOD_BOLTLITE ? "BoltLite" : "BoltLZ");
             return 1;
         }
-        if (method != BP_METHOD_BOLTLZ && method != BP_METHOD_FLUFF) {
+        if (method != BP_METHOD_BOLTLZ && method != BP_METHOD_BOLTLITE &&
+            method != BP_METHOD_FLUFF) {
             fprintf(stderr,
-                    "boltpack: -l is only supported for BoltLZ and Fluff\n");
+                    "boltpack: -l is only supported for BoltLite, BoltLZ and Fluff\n");
             return 1;
         }
     }

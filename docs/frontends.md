@@ -235,10 +235,10 @@ parallel-compression controls below.
 | --- | --- |
 | `-1` | Use BoltLite compression |
 | `-2` | Use boltlz compression explicitly (the default method) |
-| `-l N`, `--level N` | Exact level: BoltLZ 1-2; Fluff 1-9 |
-| `--light` | Fast preset: BoltLZ 1; Fluff 1 |
-| `--standard` | Default preset: BoltLZ 2; Fluff 8 |
-| `--best` | Highest preset: BoltLZ 2; Fluff 9 |
+| `-l N`, `--level N` | Exact level: BoltLite 1-2; BoltLZ 1-2; Fluff 1-9 |
+| `--light` | Fast preset: BoltLite 1; BoltLZ 1; Fluff 1 |
+| `--standard` | Default preset: BoltLite 1; BoltLZ 2; Fluff 8 |
+| `--best` | Highest preset: BoltLite 2 (optimal parse); BoltLZ 2; Fluff 9 |
 | `-j N` | Use up to `N` worker threads for BoltLZ or Fluff (OpenMP CLI builds only) |
 | `-g N` | Group `N` Fluff blocks per shared-history batch before reset (fast-fluff CLI builds only) |
 
@@ -1718,10 +1718,10 @@ macOS CLI surface.
 | `--target-profile=os2-16-cp850-mini` | Require OS/2-16 mini-reader limits |
 | `--target-profile=os2-fat-cp850` | Require OS/2 FAT CP850 8.3 names and limits |
 | `--target-profile=cpm86-83` | Project flat ASCII 8.3 names to uppercase; enforce CP/M-86 entry, codec, and size limits |
-| `-l N`, `--level N` | Exact level: BoltLZ 1-2; Fluff 1-9 |
-| `--light` | Fast preset: BoltLZ 1; Fluff 1 |
-| `--standard` | Default preset: BoltLZ 2; Fluff 8 |
-| `--best` | Highest preset: BoltLZ 2; Fluff 9 |
+| `-l N`, `--level N` | Exact level: BoltLite 1-2; BoltLZ 1-2; Fluff 1-9 |
+| `--light` | Fast preset: BoltLite 1; BoltLZ 1; Fluff 1 |
+| `--standard` | Default preset: BoltLite 1; BoltLZ 2; Fluff 8 |
+| `--best` | Highest preset: BoltLite 2 (optimal parse); BoltLZ 2; Fluff 9 |
 | `--store` | Long-form alias for `-0` |
 | `--fluff` | Long-form alias for `-F` |
 | `--block-size N` | Long-form alias for `-b` |
@@ -1908,10 +1908,10 @@ Haiku CLI surface.
 | --- | --- |
 | `-1`, `--boltlite` | Use BoltLite compression |
 | `-2`, `--boltlz` | Use boltlz compression explicitly |
-| `-l N`, `--level N` | Exact level: BoltLZ 1-2; Fluff 1-9 |
-| `--light` | Fast preset: BoltLZ 1; Fluff 1 |
-| `--standard` | Default preset: BoltLZ 2; Fluff 8 |
-| `--best` | Highest preset: BoltLZ 2; Fluff 9 |
+| `-l N`, `--level N` | Exact level: BoltLite 1-2; BoltLZ 1-2; Fluff 1-9 |
+| `--light` | Fast preset: BoltLite 1; BoltLZ 1; Fluff 1 |
+| `--standard` | Default preset: BoltLite 1; BoltLZ 2; Fluff 8 |
+| `--best` | Highest preset: BoltLite 2 (optimal parse); BoltLZ 2; Fluff 9 |
 | `--store` | Long-form alias for `-0` |
 | `--fluff` | Long-form alias for `-F` |
 | `--block-size N` | Long-form alias for `-b` |
