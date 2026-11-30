@@ -220,16 +220,33 @@ micro-test:
 .PHONY: micro-6502-test
 micro-6502-test:
 	rm -rf build/micro6502 && mkdir -p build/micro6502
-	cp $(COREDIR)/micro/* test/micro_sim_diff.c test/micro_sim_ref_c.c build/micro6502/
+	cp $(COREDIR)/micro/* test/micro_sim_diff.c test/micro_sim_ref_c.c test/micro_sim_name.c test/micro_sim_ref_name.c build/micro6502/
 	(cd build/micro6502 && cl65 -t sim6502 -Osir -I. -DMU_ASM_CRC16 -DMU_ASM_LITE_DECODE -o simdiff \
-	    micro_sim_diff.c micro_sim_ref_c.c micro_crc.c micro_dec.c micro_enc.c micro_asm_6502_glue.c micro_asm_6502.s)
+	    micro_sim_diff.c micro_sim_ref_c.c micro_crc.c micro_dec.c micro_enc.c micro_asm_6502_dec_glue.c \
+	    micro_asm_6502_crc_glue.c micro_asm_6502_dec.s micro_asm_6502_crc.s)
+	(cd build/micro6502 && cl65 -t sim6502 -Osir -I. -DMU_ASM_CRC16 -DMU_ASM_NAME -o simname \
+	    micro_sim_name.c micro_sim_ref_name.c micro_crc.c micro_asm_6502_crc_glue.c micro_asm_6502_name_glue.c \
+	    micro_asm_6502_crc.s micro_asm_6502_name.s)
 	sim65 build/micro6502/simdiff
+	sim65 build/micro6502/simname
 
 # Micro Z80 assembly (experimental): builds the decoder and CRC with SDCC and runs them against the C decoder and a
 # bitwise CRC in the ucsim_z80 simulator. Needs sdcc and ucsim_z80. FULL=1 runs the long test (about 70 s).
 .PHONY: micro-z80-test
 micro-z80-test:
 	python3 test/check_micro_z80.py $(if $(FULL),--full,)
+
+# Micro creator (experimental, src/frontend/micro): the host build under ASan/UBSan and the 6502 build in sim65 (when
+# cc65 and sim65 are installed). Every archive is read back by an independent Python reference reader.
+.PHONY: micro-creator-test
+micro-creator-test:
+	python3 test/check_micro_creator.py
+
+# Micro creator for CP/M-80 (experimental): built with SDCC and run in RunCPM (RUNCPM_DIR, default
+# /media/lagring3/boltpack-toolchains). Skipped when sdcc or RunCPM is missing.
+.PHONY: micro-cpm-test
+micro-cpm-test:
+	python3 test/check_micro_cpm.py
 
 # The Linux CLI with encryption (opt-in build, experimental): reading encrypted archives through every secret
 # route (key file, descriptor, password file, environment, terminal prompt), exit statuses, keygen, and that a default

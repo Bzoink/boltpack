@@ -17,12 +17,13 @@ def sh(cmd, cwd):
 def build(work, main, out, defs):
     d = ["-DMU_ASM_LITE_DECODE", "-DMU_ASM_CRC16"]
     sh(["sdcc", "-mz80", "-c"] + d + defs + ["-I.", main], work)
-    for f in ("micro_z80_ref_c", "micro_crc", "micro_dec", "micro_enc", "micro_asm_z80_glue"):
+    for f in ("micro_z80_ref_c", "micro_crc", "micro_dec", "micro_enc", "micro_asm_z80_dec_glue", "micro_asm_z80_crc_glue"):
         sh(["sdcc", "-mz80", "-c"] + d + ["-I.", f + ".c"], work)
-    sh(["sdasz80", "-plosgff", "micro_asm_z80.s"], work)
+    sh(["sdasz80", "-plosgff", "micro_asm_z80_dec.s"], work)
+    sh(["sdasz80", "-plosgff", "micro_asm_z80_crc.s"], work)
     sh(["sdasz80", "-plosgff", "micro_z80_crt0.s"], work)
     rels = [main[:-2] + ".rel", "micro_z80_ref_c.rel", "micro_crc.rel", "micro_dec.rel", "micro_enc.rel",
-            "micro_asm_z80_glue.rel", "micro_asm_z80.rel"]
+            "micro_asm_z80_dec_glue.rel", "micro_asm_z80_crc_glue.rel", "micro_asm_z80_dec.rel", "micro_asm_z80_crc.rel"]
     sh(["sdcc", "-mz80", "--no-std-crt0", "--code-loc", "0x100", "--data-loc", "0x8000", "micro_z80_crt0.rel"] + rels +
        ["-o", out + ".ihx"], work)
 

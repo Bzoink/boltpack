@@ -1,20 +1,14 @@
-; micro_asm_6502.s -- 6502 BoltLite decoder and CRC-16/XMODEM for BoltPack Micro
-; (EXPERIMENTAL). ca65 syntax, for use with cc65. Build the C side with
-; -DMU_ASM_LITE_DECODE -DMU_ASM_CRC16 and link micro_asm_6502_glue.c.
+; micro_asm_6502_dec.s -- 6502 BoltLite decoder for BoltPack Micro (EXPERIMENTAL).
+; ca65 syntax, for use with cc65. Build the C side with -DMU_ASM_LITE_DECODE and link
+; micro_asm_6502_dec_glue.c. Extract-only programs link this; creators do not need it.
 ;
-; Both routines take their arguments in C globals (see the glue file), so they
-; do not depend on the C calling convention. They use the cc65 runtime's
-; zero-page scratch (ptr1-ptr4, tmp1-tmp4, sreg) and keep nothing between calls
-; except the CRC tables.
+; The routine takes its arguments in C globals (see the glue file), so it does not
+; depend on the C calling convention. It uses the cc65 runtime's zero-page scratch
+; (ptr1-ptr4, tmp1-tmp4, sreg) and keeps nothing between calls.
 ;
 ; _mu_lite_decode_core: decode exactly _mu_a_dstlen bytes from exactly
 ;   _mu_a_srclen bytes (the BoltLite bitstream of specification-2.0.md 3.2).
 ;   Returns A = 0, X = 0 on success, A = 1, X = 0 on malformed input.
-;
-; _mu_crc16_core: continue _mu_a_crc over _mu_a_n bytes at _mu_a_buf; the
-;   result is left in _mu_a_crc. With MU_CRC_TABLE (default) it uses two
-;   256-byte tables built on first use (512 bytes of RAM); without it, a
-;   bitwise loop needs no RAM and is several times slower.
 ;
 ; Copyright (C) 2026 Tony Mattsson
 ; Licensed under the BSD 2-Clause License
@@ -23,13 +17,7 @@
         .include "zeropage.inc"
 
         .export _mu_lite_decode_core
-        .export _mu_crc16_core
         .import _mu_a_src, _mu_a_srclen, _mu_a_dst, _mu_a_dstlen
-        .import _mu_a_crc, _mu_a_buf, _mu_a_n
-
-        .ifndef MU_CRC_BITWISE
-MU_CRC_TABLE = 1
-        .endif
 
 ip      = ptr1                  ; input pointer
 ie      = ptr2                  ; end of input
@@ -336,114 +324,3 @@ have:   dec count
         jmp loop
 serr:   jmp err
 stoken: token 0, loop
-
-; --------------------------------------------------------------------- CRC
-
-crcl    = ptr2                  ; running CRC, low and high byte
-crch    = ptr2+1
-pages   = ptr3                  ; whole 256-byte pages left
-rem     = ptr3+1                ; bytes in the last partial page
-
-        .macro crcbyte
-        .ifdef MU_CRC_TABLE
-        lda (ip),y
-        eor crch                ; index = data ^ crc high
-        tax
-        lda crcl
-        eor thi,x
-        sta crch
-        lda tlo,x
-        sta crcl
-        .else
-        lda (ip),y
-        eor crch
-        sta crch
-        ldx #8
-:       asl crcl
-        rol crch
-        bcc :+
-        lda crch
-        eor #$10
-        sta crch
-        lda crcl
-        eor #$21
-        sta crcl
-:       dex
-        bne :--
-        .endif
-        .endmacro
-
-        .ifdef MU_CRC_TABLE
-        .bss
-thi:    .res 256
-tlo:    .res 256
-tready: .res 1
-        .code
-
-crc_init:                       ; thi/tlo[x] = CRC of the single byte x
-        ldx #0
-@next:  lda #0
-        sta tok                 ; low byte
-        stx mlen                ; high byte
-        ldy #8
-@bit:   asl tok
-        rol mlen
-        bcc @skip
-        lda mlen
-        eor #$10
-        sta mlen
-        lda tok
-        eor #$21
-        sta tok
-@skip:  dey
-        bne @bit
-        lda mlen
-        sta thi,x
-        lda tok
-        sta tlo,x
-        inx
-        bne @next
-        lda #1
-        sta tready
-        rts
-        .endif
-
-_mu_crc16_core:
-        .ifdef MU_CRC_TABLE
-        lda tready
-        bne :+
-        jsr crc_init
-:
-        .endif
-        lda _mu_a_buf
-        sta ip
-        lda _mu_a_buf+1
-        sta ip+1
-        lda _mu_a_crc
-        sta crcl
-        lda _mu_a_crc+1
-        sta crch
-        lda _mu_a_n+1
-        sta pages
-        lda _mu_a_n
-        sta rem
-        ldy #0
-        lda pages
-        beq @rem
-@page:  crcbyte
-        iny
-        bne @page
-        inc ip+1
-        dec pages
-        bne @page
-@rem:   cpy rem
-        beq @fin
-@rb:    crcbyte
-        iny
-        cpy rem
-        bne @rb
-@fin:   lda crcl
-        sta _mu_a_crc
-        lda crch
-        sta _mu_a_crc+1
-        rts

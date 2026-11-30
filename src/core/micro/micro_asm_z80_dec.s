@@ -1,43 +1,35 @@
-; micro_asm_z80.s -- Z80 BoltLite decoder and CRC-16/XMODEM for BoltPack Micro
-; (EXPERIMENTAL). sdasz80 syntax (SDCC), plain Z80: no undocumented
-; instructions and no EXX or AF', so it is safe next to interrupt handlers that
-; use the shadow registers. Build the C side with -DMU_ASM_LITE_DECODE
-; -DMU_ASM_CRC16 and link micro_asm_z80_glue.c.
+; micro_asm_z80_dec.s -- Z80 BoltLite decoder for BoltPack Micro (EXPERIMENTAL).
+; sdasz80 syntax (SDCC), plain Z80: no undocumented instructions and no EXX or AF', so it
+; is safe next to interrupt handlers that use the shadow registers. Build the C side with
+; -DMU_ASM_LITE_DECODE and link micro_asm_z80_dec_glue.c. Extract-only programs link this;
+; creators do not need it.
 ;
-; Both routines take their arguments in C globals (see the glue file), so they
-; do not depend on the C calling convention, and report through _mu_a_rc.
-; They save and restore IX, IY and SP; AF, BC, DE and HL are clobbered.
+; The routine takes its arguments in C globals (see the glue file), so it does not depend
+; on the C calling convention, and reports through _mu_a_rc. It saves and restores IX, IY
+; and SP; AF, BC, DE and HL are clobbered.
 ;
-; _mu_lite_decode_core: decode exactly _mu_a_dstlen bytes from exactly
-;   _mu_a_srclen bytes (the BoltLite bitstream of specification-2.0.md 3.2).
-;   _mu_a_rc = 0 on success, 1 on malformed input.
+; _mu_lite_decode_core: decode exactly _mu_a_dstlen bytes from exactly _mu_a_srclen bytes
+;   (the BoltLite bitstream of specification-2.0.md 3.2). _mu_a_rc = 0 on success, 1 on
+;   malformed input.
 ;
-; _mu_crc16_core: continue _mu_a_crc over _mu_a_n bytes at _mu_a_buf; the
-;   result is left in _mu_a_crc. Two 256-byte tables are built on first use in
-;   a 767-byte buffer (aligned at run time).
+; Registers: HL = input pointer, DE = output pointer, B = flag bits (a sentinel bit above
+; the data, shifted out with SRL until zero).
 ;
-; Registers in the decoder: HL = input pointer, DE = output pointer, B = flag
-; bits (a sentinel bit above the data, shifted out with SRL until zero).
-;
-; Two loops share the variables. The fast loop handles eight symbols without a
-; bounds check while at least 17 input bytes and 528 output bytes are left, so
-; no check could fail; the slow loop checks every symbol exactly and finishes
-; the block. Both accept and reject exactly the same streams.
+; Two loops share the variables. The fast loop handles eight symbols without a bounds check
+; while at least 17 input bytes and 528 output bytes are left, so no check could fail; the
+; slow loop checks every symbol exactly and finishes the block. Both accept and reject
+; exactly the same streams.
 ;
 ; Copyright (C) 2026 Tony Mattsson
 ; Licensed under the BSD 2-Clause License
 
-        .module micro_asm_z80
+        .module micro_asm_z80_dec
         .globl  _mu_lite_decode_core
-        .globl  _mu_crc16_core
         .globl  _mu_a_src
         .globl  _mu_a_srclen
         .globl  _mu_a_dst
         .globl  _mu_a_dstlen
         .globl  _mu_a_rc
-        .globl  _mu_a_crc
-        .globl  _mu_a_buf
-        .globl  _mu_a_n
 
         .area   _DATA
 zdist:  .ds     2               ; previous match distance (0 = unset)
@@ -51,10 +43,7 @@ zofhi:  .ds     1               ; coarse test: op high byte < this (0 disables i
 zsp:    .ds     2
 zmlen:  .ds     1               ; match length - 3
 zslow:  .ds     1               ; 1 in the slow loop
-ztpage: .ds     1               ; page of the CRC tables, 0 = not built
-zpages: .ds     1
-ztail:  .ds     1
-ztabs:  .ds     767
+
 
         .area   _CODE
 
@@ -375,131 +364,4 @@ mgo:    ld      a,(zmlen)
         ldir
         pop     hl                      ; ip
         pop     bc                      ; flag bits
-        ret
-
-; --------------------------------------------------------------------- CRC
-
-_mu_crc16_core:
-        push    ix
-        push    iy
-        ld      a,(ztpage)
-        or      a
-        call    z,crcinit
-        ld      de,(_mu_a_crc)          ; D = high byte, E = low byte
-        ld      ix,(_mu_a_buf)
-        ld      bc,(_mu_a_n)
-        ld      a,b
-        or      c
-        jr      z,cdone
-        push    ix                      ; the bytes up to the next page boundary first
-        pop     hl
-        ld      a,l
-        or      a
-        jr      z,cpages                ; already aligned
-        neg                             ; A = bytes to the boundary (1..255)
-        ld      l,a
-        ld      a,b
-        or      a
-        jr      nz,chk                  ; n >= 256: the whole head
-        ld      a,c
-        cp      l
-        jr      nc,chk
-        ld      l,c                     ; n is shorter than the head
-chk:    push    bc
-        ld      a,l
-        push    af                      ; the head length
-        call    cslow
-        pop     af
-        pop     bc
-        ld      l,a
-        ld      a,c                     ; n = n - head
-        sub     l
-        ld      c,a
-        jr      nc,cpages
-        dec     b
-cpages: ld      a,b                     ; whole pages, then the tail
-        ld      (zpages),a
-        ld      a,c
-        ld      (ztail),a
-        ld      a,b
-        or      a
-        jr      z,ctail
-        push    ix
-        pop     hl                      ; HL = data pointer, L = 0
-        ld      a,(ztpage)
-        ld      b,a                     ; B = table page, C = index
-cby:    ld      a,(hl)
-        xor     d
-        ld      c,a
-        ld      a,(bc)                  ; thi[index]
-        xor     e
-        ld      d,a
-        inc     b
-        ld      a,(bc)                  ; tlo[index]
-        ld      e,a
-        dec     b
-        inc     l
-        jr      nz,cby
-        inc     h
-        ld      a,(zpages)
-        dec     a
-        ld      (zpages),a
-        jr      nz,cby
-        push    hl
-        pop     ix
-ctail:  ld      a,(ztail)
-        or      a
-        call    nz,cslow
-cdone:  ld      (_mu_a_crc),de
-        pop     iy
-        pop     ix
-        ret
-
-; A bytes (1..255) at IX through the tables, slower but for any alignment.
-cslow:  ld      b,a
-        ld      a,(ztpage)
-        ld      h,a
-cs1:    ld      a,0(ix)
-        xor     d
-        ld      l,a
-        ld      a,(hl)
-        xor     e
-        ld      d,a
-        inc     h
-        ld      e,(hl)
-        dec     h
-        inc     ix
-        djnz    cs1
-        ret
-
-; Build the two tables: thi[x], tlo[x] = CRC-16/XMODEM of the single byte x.
-crcinit:
-        ld      hl,#ztabs
-        ld      a,l
-        or      a
-        jr      z,ca
-        inc     h                       ; align to a 256-byte page
-ca:     ld      a,h
-        ld      (ztpage),a
-        ld      c,#0                    ; x
-cnext:  ld      d,c
-        ld      e,#0                    ; DE = x << 8
-        ld      b,#8
-cbit:   sla     e
-        rl      d
-        jr      nc,cskip
-        ld      a,d
-        xor     #0x10
-        ld      d,a
-        ld      a,e
-        xor     #0x21
-        ld      e,a
-cskip:  djnz    cbit
-        ld      l,c
-        ld      (hl),d                  ; thi[x]
-        inc     h
-        ld      (hl),e                  ; tlo[x]
-        dec     h
-        inc     c
-        jr      nz,cnext
         ret

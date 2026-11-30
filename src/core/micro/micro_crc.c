@@ -37,6 +37,7 @@ mu_u16 mu_crc16(mu_u16 crc, const mu_u8 *buf, unsigned n)
 
 /* ------------------------------------------------------------------- names */
 
+#ifndef MU_ASM_NAME
 int mu_name_ok(const mu_u8 *p, unsigned len)
 {
     unsigned i = 0U, c, n, k;
@@ -66,3 +67,4 @@ int mu_name_ok(const mu_u8 *p, unsigned len)
     }
     return 1;
 }
+#endif /* MU_ASM_NAME */

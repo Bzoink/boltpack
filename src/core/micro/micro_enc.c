@@ -12,6 +12,8 @@
 
 #include "micro.h"
 
+/* Define MU_NO_LITE_ENCODE to leave the BoltLite encoder out: a stored-only writer. */
+#ifndef MU_NO_LITE_ENCODE
 #ifndef MU_HASH
 #define MU_HASH 512U            /* entries of the encoder's hash table, power of 2 */
 #endif
@@ -84,6 +86,8 @@ unsigned mu_lite_encode(const mu_u8 *s, unsigned n, mu_u8 *d)
     return o < n ? o : 0U;
 }
 
+#endif /* MU_NO_LITE_ENCODE */
+
 /* ------------------------------------------------------------------ writer */
 
 static unsigned mu_wcode;
@@ -118,7 +122,12 @@ int mu_write_entry(const mu_u8 *name, unsigned name_len, mu_u32 size, int method
     const mu_u8 *data;
 
     if (mu_wcode < MU_MIN_CODE || inbuf == 0 || outbuf == 0 || !mu_name_ok(name, name_len) ||
-        (method != MU_METHOD_STORED && method != MU_METHOD_LITE)) return MU_ERR_ARG;
+#ifdef MU_NO_LITE_ENCODE
+        method != MU_METHOD_STORED
+#else
+        (method != MU_METHOD_STORED && method != MU_METHOD_LITE)
+#endif
+        ) return MU_ERR_ARG;
     bs = 1U << mu_wcode;
     t[0] = (mu_u8)name_len;
     if (wr(t, 1U) || wr(name, name_len)) return MU_ERR_IO;
@@ -134,10 +143,12 @@ int mu_write_entry(const mu_u8 *name, unsigned name_len, mu_u32 size, int method
         crc = mu_crc16(crc, inbuf, want);
         data = inbuf;
         cl = want;
+#ifndef MU_NO_LITE_ENCODE
         if (method == MU_METHOD_LITE) {
             unsigned c = mu_lite_encode(inbuf, want, outbuf);
             if (c != 0U && c < want) { data = outbuf; cl = c; }
         }
+#endif
         t[0] = (mu_u8)(cl & 255U); t[1] = (mu_u8)(cl >> 8);
         if (wr(t, 2U) || wr(data, cl)) return MU_ERR_IO;
         remaining -= (mu_u32)want;
