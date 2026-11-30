@@ -1265,6 +1265,7 @@ struct bp_enc_writer {
     bp_uint32     entries;
     bp_uint64     total_orig;
     bp_uint64     last_orig, last_stored;   /* the entry just added */
+    bp_uint32     last_crc;                 /* CRC-32 of the entry's original bytes */
     bp_uint8     *rec;           /* the table records, back to back */
     bp_uint32     rec_len, rec_cap;
     bp_uint32    *lens;          /* length of each record */
@@ -1439,6 +1440,13 @@ int bp_enc_last_entry(const bp_enc_writer_t *w, bp_uint64 *original, bp_uint64 *
     if (w == NULL || original == NULL || stored == NULL) return BP_ERR_INVALID_ARG;
     *original = w->last_orig;
     *stored = w->last_stored;
+    return BP_OK;
+}
+
+int bp_enc_last_crc(const bp_enc_writer_t *w, bp_uint32 *crc)
+{
+    if (w == NULL || crc == NULL) return BP_ERR_INVALID_ARG;
+    *crc = w->last_crc;
     return BP_OK;
 }
 
@@ -1905,6 +1913,7 @@ int bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, 
     w->entries++;
     w->total_orig = bp_u64_add(w->total_orig, file_size);
     w->last_orig = file_size;
+    w->last_crc = crc;
     w->last_stored = enc_add32(comp, hsize + ov + 8U);   /* header frame + blocks + trailer frame (a block's overhead ov plus 8 is a trailer frame) */
     w->failed = 0;
     return BP_OK;

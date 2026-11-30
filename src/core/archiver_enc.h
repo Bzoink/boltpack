@@ -118,6 +118,8 @@ int  bp_enc_set_method(bp_enc_writer_t *w, bp_uint8 method, bp_uint8 level);
 /* The sizes of the entry just added: its original size and the bytes its frames take (the sum of their
  * stored sizes, what the table calls compressed_size). */
 int  bp_enc_last_entry(const bp_enc_writer_t *w, bp_uint64 *original, bp_uint64 *stored);
+/* The CRC-32 of the original bytes of the entry just added (a frontend that read the source twice compares it with its own). */
+int  bp_enc_last_crc(const bp_enc_writer_t *w, bp_uint32 *crc);
 
 /* Fill creator[4] (os, cpu, version major, minor) for this build, as the format 7 writer does; a writer whose
  * bp_enc_create_t.creator is all zero does this itself. */

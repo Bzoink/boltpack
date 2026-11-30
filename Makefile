@@ -942,20 +942,24 @@ amiga: amiga-cli amiga-gui
 
 amiga-cli: amiga68k
 
+# ENABLE_ENCRYPTION=1: key-file-only encrypted archives (format 8, experimental), built into build/amiga-enc
+AMIGA_CLI_BUILDDIR = $(AMIGA68K_BUILDDIR)$(if $(filter 1,$(ENABLE_ENCRYPTION)),-enc,)
+
 amiga68k:
-	mkdir -p $(AMIGA68K_BUILDDIR)
-	rm -f $(AMIGA68K_BUILDDIR)/BoltPack $(AMIGA68K_BUILDDIR)/boltpack-gui
+	mkdir -p $(AMIGA_CLI_BUILDDIR)
+	rm -f $(AMIGA_CLI_BUILDDIR)/BoltPack $(AMIGA_CLI_BUILDDIR)/boltpack-gui
 	$(AMIGA68K_CC) $(AMIGA68K_CFLAGS) $(M68K_ASM_FLAGS) \
-	    -I$(COREDIR) -I$(BOLTLZDIR) \
+	    -I$(COREDIR) -I$(BOLTLZDIR) $(RETRO_ENC_FLAGS) \
 	    $(COREDIR)/archiver.c \
 	    $(COREDIR)/compress.c \
 	    $(COREDIR)/boltlite.c \
 	    $(COREDIR)/fluff.c \
 	    $(COREDIR)/bp_codepage.c \
+	    $(RETRO_ENC_SRCS) \
 	    src/frontend/amiga/main.c \
 	    $(BOLTLZDIR)/boltlz.c $(M68K_ASM_SRCS) \
-	    -o $(AMIGA68K_BUILDDIR)/boltpack
-	@echo "  OK    $(AMIGA68K_BUILDDIR)/boltpack"
+	    -o $(AMIGA_CLI_BUILDDIR)/boltpack
+	@echo "  OK    $(AMIGA_CLI_BUILDDIR)/boltpack"
 
 # Atari TOS/MiNT 68k -- cross-compile from Linux using Rivière's toolchain.
 # The Atari package ships both the CLI (.TOS) and GEM GUI (.PRG) builds.
@@ -997,20 +1001,24 @@ target-profile-host-test: modern linuxmini cpm86-host-test riscos-profile-host-t
 	python3 test/check_target_linux_profiles.py --boltpack $(TARGET) --mini-cli $(LINUXMINI_EXE)
 	python3 test/check_target_cpm86_profile.py --boltpack $(TARGET) --cpm86-cli $(CPM86_HOST_BIN)
 
+# ENABLE_ENCRYPTION=1: key-file-only encrypted archives (format 8, experimental), built into build/atari-enc
+ATARI_CLI_BUILDDIR = $(ATARI_BUILDDIR)$(if $(filter 1,$(ENABLE_ENCRYPTION)),-enc,)
+
 atari-cli:
-	mkdir -p $(ATARI_BUILDDIR)
-	rm -f $(ATARI_BUILDDIR)/boltpack $(ATARI_BUILDDIR)/boltpack.ttp
+	mkdir -p $(ATARI_CLI_BUILDDIR)
+	rm -f $(ATARI_CLI_BUILDDIR)/boltpack $(ATARI_CLI_BUILDDIR)/boltpack.ttp
 	$(ATARI_CC) $(ATARI_CFLAGS) $(M68K_ASM_FLAGS) \
-	    -I$(COREDIR) -I$(BOLTLZDIR) \
+	    -I$(COREDIR) -I$(BOLTLZDIR) $(RETRO_ENC_FLAGS) \
 	    $(COREDIR)/archiver.c \
 	    $(COREDIR)/compress.c \
 	    $(COREDIR)/boltlite.c \
 	    $(COREDIR)/fluff.c \
 	    $(COREDIR)/bp_codepage.c \
+	    $(RETRO_ENC_SRCS) \
 	    src/frontend/atari/main.c \
 	    $(BOLTLZDIR)/boltlz.c $(M68K_ASM_SRCS) \
-	    -o $(ATARI_BUILDDIR)/boltpack.tos
-	@echo "  OK    $(ATARI_BUILDDIR)/boltpack.tos"
+	    -o $(ATARI_CLI_BUILDDIR)/boltpack.tos
+	@echo "  OK    $(ATARI_CLI_BUILDDIR)/boltpack.tos"
 
 ATARI_SOURCE_RACE_BIN = $(ATARI_BUILDDIR)/boltpack-source-race.tos
 atari-cli-source-race-test:
@@ -3825,6 +3833,18 @@ endif
 # without S1 and without an OS random source, as on those machines; then the same code on emulated 68000 hardware (Hatari for the
 # Atari, FS-UAE for the Amiga: set HATARI_TOS, AMIGA_ROM, AMIGA_WORKBENCH); then the GUIs themselves, driven in the emulators.
 .PHONY: retro-gui-enc-core-test atari-gui-enc-core-test amiga-gui-enc-core-test atari-gui-enc-test amiga-gui-enc-test
+.PHONY: atari-cli-enc-test amiga-cli-enc-test
+atari-cli-enc-test: enc-cli-test
+	@test -n "$(HATARI_TOS)" || { echo "Set HATARI_TOS to a TOS ROM image" >&2; exit 1; }
+	$(MAKE) ENABLE_ENCRYPTION=1 atari-cli
+	python3 -I test/check_retro_cli_enc.py --platform atari --cli build/atari-enc/boltpack.tos --tos "$(HATARI_TOS)" \
+	    --hatari "$(HATARI)" --linux-cli build/linux-enc/boltpack
+
+amiga-cli-enc-test: enc-cli-test
+	$(MAKE) ENABLE_ENCRYPTION=1 amiga-cli
+	python3 -I test/check_retro_cli_enc.py --platform amiga --cli build/amiga-enc/boltpack --rom "$(AMIGA_ROM)" \
+	    --workbench "$(AMIGA_WORKBENCH)" --linux-cli build/linux-enc/boltpack
+
 retro-gui-enc-core-test: enc-cli-test
 	mkdir -p build/retro-gui-enc-core
 	$(CC) -std=gnu99 -O2 -Wall -Wextra -Wno-unused-function -DBP_ENC_CODECS -DBOLTPACK_ENCRYPTION -I$(COREDIR) test/retro_gui_enc_tool.c \

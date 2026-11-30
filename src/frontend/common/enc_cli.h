@@ -1,5 +1,5 @@
 /*
- * enc_cli.h -- encrypted archives (format 8) in the command-line frontends (Linux and its POSIX wrappers, Windows)
+ * enc_cli.h -- encrypted archives (format 8) in the command-line frontends (Linux and its POSIX wrappers, Windows, Amiga, Atari)
  *
  * Included by the frontend's main.c, after the system headers and after any redefinition of fopen/open for UTF-8 paths.  Everything below exists only when the CLI is built with ENABLE_ENCRYPTION=1
  * (-DBOLTPACK_ENCRYPTION); otherwise the cli_*_volumes names are the format 7 functions themselves and a build is
@@ -9,6 +9,11 @@
  * environment variable; a key from a key file or a descriptor.  Exit status: 1 for errors as before, 3 when the
  * archive needs a password or key (none, or a wrong one), 4 when a password or key was given for an archive that
  * is not encrypted (--allow-plaintext reads it anyway).
+ *
+ * The Amiga and Atari command lines (BP_ENC_RETRO, set below) are the key-file-only variant: C89, no terminal prompt, no
+ * password or --key-fd, no keygen (a key needs 256 bits from an operating-system source these machines lack), buffers that are
+ * static because an AmigaDOS stack does not grow, and a frontend-supplied ENC_WEAK_A()/ENC_WEAK_B() (the clock; libnix's time()
+ * stops a program on AmigaOS 2.x) for the entropy file's run-to-run difference.
  *
  * Copyright (C) 2026 Tony Mattsson
  * Licensed under the BSD 2-Clause License
@@ -28,6 +33,10 @@ static const char *cli_option_label(const char *arg, char *buf, unsigned cap)
     return buf;
 }
 
+#if defined(__AMIGA__) || defined(__MINT__)
+#define BP_ENC_RETRO 1
+#endif
+
 #ifndef BOLTPACK_ENCRYPTION
 
 #define cli_list_volumes    bp_archive_list_volumes
@@ -36,6 +45,7 @@ static const char *cli_option_label(const char *arg, char *buf, unsigned cap)
 #define cli_test_volumes    bp_archive_test_volumes
 #define cli_finalize(ar)    bp_archive_finalize(ar)
 #define cli_output_size     bp_archive_output_size
+#define enc_writer_abandon() ((void)0)
 
 #else
 
@@ -43,7 +53,7 @@ static const char *cli_option_label(const char *arg, char *buf, unsigned cap)
 #include <windows.h>
 #include <io.h>
 #include <fcntl.h>
-#else
+#elif !defined(BP_ENC_RETRO)
 #include <termios.h>
 #endif
 #include "../../core/archive_any.h"
@@ -53,6 +63,15 @@ static const char *cli_option_label(const char *arg, char *buf, unsigned cap)
 /* A frontend with parallel compression defines this (before including the header) to force one thread; others have none. */
 #ifndef ENC_SEQUENTIAL
 #define ENC_SEQUENTIAL() ((void)0)
+#endif
+
+#ifdef BP_ENC_RETRO
+#define ENC_BIGBUF static        /* an AmigaDOS stack is a few KiB and does not grow */
+#ifndef ENC_WEAK_A
+#error "an Amiga or Atari frontend defines ENC_WEAK_A() and ENC_WEAK_B() (values that differ between runs) before enc_cli.h"
+#endif
+#else
+#define ENC_BIGBUF
 #endif
 
 #define EXIT_NEEDS_SECRET   3
@@ -90,6 +109,13 @@ static void enc_forget_secret(void)
 static int enc_cli_take_option(int *i, int argc, char **argv)
 {
     const char *a = argv[*i];
+#ifdef BP_ENC_RETRO
+    if (strcmp(a, "--password-file") == 0 || strcmp(a, "--password-fd") == 0 || strcmp(a, "--password-env") == 0 ||
+        strcmp(a, "--key-fd") == 0 || strcmp(a, "--kdf-profile") == 0) {
+        fprintf(stderr, "boltpack: %s is not available on this system: only key files (--key-file) are, with Ascon-AEAD128\n", a);
+        return -1;
+    }
+#endif
     if (strcmp(a, "--allow-plaintext") == 0) { g_enc_allow_plain = 1; (*i)++; return 1; }
     if (strcmp(a, "--encrypt") == 0) { g_enc_encrypt = 1; (*i)++; return 1; }
     if (strcmp(a, "--kdf-profile") == 0 || strcmp(a, "--cipher") == 0) {
@@ -155,6 +181,20 @@ static int enc_cli_take_option(int *i, int argc, char **argv)
 #define ENC_KEYGEN_NOTE ", mode 0600"
 #endif
 
+#ifdef BP_ENC_RETRO
+static void usage_encryption(void)
+{
+    fprintf(stderr,
+        "\nEncrypted archives (experimental, format 8; key file only on this system):\n"
+        "  --key-file FILE        the key in FILE (32 bytes or 64 hex digits, made by 'boltpack keygen' on another system)\n"
+        "  --entropy-file FILE    32 or more random bytes, to seed the generator for create and add (use a file once)\n"
+        "  --encrypt              with create: make an encrypted archive (Ascon-AEAD128, BoltLZ unless -0, -1 or -F)\n"
+        "  --allow-plaintext      with a key given, also read an unencrypted archive\n"
+        "  Passwords and keygen are not available here. Exit status 3: the archive needs a key (none or a\n"
+        "  wrong one); 4: a key was given for an archive that is not encrypted. delete is not supported on\n"
+        "  encrypted archives; add works.\n");
+}
+#else
 static void usage_encryption(void)
 {
     fprintf(stderr,
@@ -185,6 +225,7 @@ static void usage_encryption(void)
         "  This build has only the key-file suite (Ascon-AEAD128): passwords and --cipher xchacha are not available.\n");
 #endif
 }
+#endif
 
 /* ---- the operating-system parts: files by a UTF-8 path, the environment, the terminal prompt ---------------------- */
 
@@ -321,6 +362,14 @@ static long enc_getenv(const char *name, char *buf, size_t cap)
     return (long)n;
 }
 
+#ifdef BP_ENC_RETRO
+/* No terminal prompt: a key comes from a file. */
+static int enc_prompt(const char *prompt, char *buf, size_t cap)
+{
+    (void)prompt; (void)buf; (void)cap;
+    return -1;
+}
+#else
 /* Prompt on the terminal without echo; returns 0 with the line (no line ending) in buf, -1 if there is no terminal or
  * nothing was typed. */
 static int enc_prompt(const char *prompt, char *buf, size_t cap)
@@ -364,6 +413,7 @@ static int enc_prompt(const char *prompt, char *buf, size_t cap)
     if (!ok) bp_wipe(buf, (bp_uint32)cap);
     return ok ? 0 : (big ? -2 : -1);
 }
+#endif /* BP_ENC_RETRO */
 
 #endif
 
@@ -420,8 +470,8 @@ static void enc_set_secret(const bp_uint8 *p, bp_uint32 n)
  * has been reported. */
 static int enc_load_explicit(void)
 {
-    bp_uint8 raw[ENC_SECRET_MAX * 4];
-    bp_uint8 out[BP_PASSWORD_MAX];
+    ENC_BIGBUF bp_uint8 raw[ENC_SECRET_MAX * 4];
+    ENC_BIGBUF bp_uint8 out[BP_PASSWORD_MAX];
     bp_uint32 olen = 0;
     long n;
     int sources = (g_enc_password_file != NULL) + (g_enc_password_fd >= 0) + (g_enc_password_env != NULL) +
@@ -505,8 +555,8 @@ static int enc_load_explicit(void)
  * password is not acceptable or the two do not match. */
 static int enc_prompt_secret(int confirm)
 {
-    char line[BP_PASSWORD_MAX * 2U + 16U], again[BP_PASSWORD_MAX * 2U + 16U];
-    bp_uint8 out[BP_PASSWORD_MAX];
+    ENC_BIGBUF char line[BP_PASSWORD_MAX * 2U + 16U], again[BP_PASSWORD_MAX * 2U + 16U];
+    ENC_BIGBUF bp_uint8 out[BP_PASSWORD_MAX];
     bp_uint32 olen = 0;
     int rc;
 
@@ -576,7 +626,11 @@ static void enc_note_rc(int rc)
 static int enc_import_entropy(void)
 {
     static int done = 0;
+#ifdef BP_ENC_RETRO
+    static bp_uint8 buf[4096];       /* 32 bytes earn the full credit; more only widen what is mixed in */
+#else
     static bp_uint8 buf[65536];
+#endif
     int fd;
     size_t n = 0;
     unsigned char seen[256];
@@ -612,6 +666,10 @@ static int enc_import_entropy(void)
     {   /* The pool is deterministic: the same file would give the same key, salt and set ID on every run.  The process number and the
          * time earn no credit and add no strength; they only make two runs with one file differ.  A file should still be used once. */
         bp_uint8 w[8];
+#ifdef BP_ENC_RETRO
+        bp_write_le32(w, (bp_uint32)ENC_WEAK_A());
+        bp_write_le32(w + 4, (bp_uint32)ENC_WEAK_B());
+#else
         unsigned long pid =
 #ifdef _WIN32
             (unsigned long)GetCurrentProcessId();
@@ -620,6 +678,7 @@ static int enc_import_entropy(void)
 #endif
         bp_write_le32(w, (bp_uint32)pid);
         bp_write_le32(w + 4, (bp_uint32)time(NULL));
+#endif
         bp_entropy_add(BP_ENT_WEAK, w, sizeof w, 0);
         bp_entropy_add_weak();
     }
@@ -916,6 +975,10 @@ static int cli_add_entry_ex(bp_archive_t *ar, const char *name, bp_uint8 type, b
     (void)bp_enc_last_entry(g_enc_wr, &orig, &stored);
     e = &ar->entry_list[ar->entries_written];
     memset(e, 0, sizeof *e);
+    {   /* the frontends that read a source twice compare this with their own CRC (as the format 7 writer's entry has it) */
+        bp_uint32 c32 = 0;
+        if (bp_enc_last_crc(g_enc_wr, &c32) == BP_OK) { e->checksum_type = BP_CKSUM_CRC32; e->checksum = c32; }
+    }
     e->entry_type = type;
     e->original_size = orig;
     e->compressed_size = stored;
@@ -925,6 +988,7 @@ static int cli_add_entry_ex(bp_archive_t *ar, const char *name, bp_uint8 type, b
 }
 #define bp_archive_add_entry_ex cli_add_entry_ex
 
+#ifndef BP_ENC_RETRO
 /* boltpack keygen FILE: a new 256-bit key as 64 hexadecimal digits and a line ending, mode 0600, from the operating
  * system's random source; an existing file is replaced only with --force. */
 static int cmd_keygen(const char *path, int force)
@@ -1035,5 +1099,6 @@ static int cmd_keygen(const char *path, int force)
     return 0;
 }
 
+#endif /* BP_ENC_RETRO */
 #endif /* BOLTPACK_ENCRYPTION */
 #endif /* BP_ENC_CLI_H */
