@@ -667,6 +667,26 @@ static int win_open_archive_snapshot(const char *path, HANDLE *handle_out,
     return 1;
 }
 
+/*
+ * Open an existing staging file as a stdio stream that others may delete (FILE_SHARE_DELETE).  The Ctrl+C handler removes
+ * the staging file while it is still open; Windows refuses that for a file opened without delete sharing (the plain fopen
+ * way), so an interrupted add or delete would leave the staging file behind.  With delete sharing the file is removed as
+ * soon as the process ends.  Not run on real Windows.
+ */
+static FILE *win_open_stage(const char *path, const char *mode)
+{
+    HANDLE h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    int fd;
+    FILE *f;
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    fd = _open_osfhandle((intptr_t)h, 0);
+    if (fd < 0) { CloseHandle(h); return NULL; }
+    f = _fdopen(fd, mode);
+    if (f == NULL) _close(fd);
+    return f;
+}
+
 static int win_create_archive_stage(HANDLE source_handle, char *temporary,
                                     size_t temporary_size)
 {
@@ -4471,7 +4491,7 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
         }
         h = CreateFileA(tmp_path,
                         GENERIC_READ | GENERIC_WRITE,
-                        0, NULL, CREATE_ALWAYS,
+                        FILE_SHARE_DELETE, NULL, CREATE_ALWAYS,     /* delete sharing: the Ctrl+C handler can remove it */
                         FILE_ATTRIBUTE_NORMAL, NULL);
         if (h == INVALID_HANDLE_VALUE) {
             fprintf(stderr, "boltpack: cannot open temp archive: %s\n", tmp_path);
@@ -5169,7 +5189,7 @@ static int cmd_delete(int argc, char **argv)
         fprintf(stderr, "boltpack: cannot create temporary archive\n");
         goto delete_cleanup_win;
     }
-    dst_fp = fopen(tmp_name, "w+b");
+    dst_fp = win_open_stage(tmp_name, "w+b");
     if (dst_fp == NULL) {
         fprintf(stderr, "boltpack: cannot create temp file: %s\n", tmp_name);
         goto delete_cleanup_win;
@@ -5325,7 +5345,13 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size,
         fprintf(stderr, "boltpack: cannot copy archive to a temporary stage\n");
         goto add_cleanup_win;
     }
-    fp = fopen(tmp_name, "r+b");
+    /* As soon as the copy is made, as the Linux CLI does: an archive that changed while it was copied is not appended to. */
+    if (!GetFileInformationByHandle(source_handle, &current_info) ||
+        !win_archive_info_equal(&original_info, &current_info)) {
+        fprintf(stderr, "boltpack: archive changed while it was copied: %s\n", archive_name);
+        goto add_cleanup_win;
+    }
+    fp = win_open_stage(tmp_name, "r+b");
     if (fp == NULL) {
         fprintf(stderr, "boltpack: cannot open temporary archive: %s\n",
                 tmp_name);

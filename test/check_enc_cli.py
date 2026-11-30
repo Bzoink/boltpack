@@ -558,6 +558,17 @@ def main():
             os.mkdir(dest)
             rc, out, err = run(["extract", "-o", dest] + rargs + [arc])
             check("... and the Fluff addition extracts identical (%s)" % label, xok(rc) and open(os.path.join(dest, "fresh", "f.bin"), "rb").read() == C.pattern(50000, 4), "%d %s" % (rc, err[:100]))
+        # an archive with a second hard link is not replaced (replacing it would break the link)
+        if WINDOWS:
+            skip("hard-link refusal (add)")
+        else:
+            arc = stage("link", ["--encrypt", "--key-file", raw_key])
+            os.link(arc, arc + ".hardlink")
+            before = open(arc, "rb").read()
+            rc, out, err = run(["add", "--key-file", raw_key, arc, "new/n1.txt"], cwd=extra_dir)
+            check("add: an archive with two hard links is refused and left alone", rc == 1 and "hard links" in err and open(arc, "rb").read() == before and
+                  not [n for n in os.listdir(os.path.dirname(arc)) if ".bp_tmp." in n or n.startswith("bpa")], "%d %s" % (rc, err[:120]))
+            os.unlink(arc + ".hardlink")
         # a typed password
         if WINDOWS:
             skip('typed password on a terminal (add)')

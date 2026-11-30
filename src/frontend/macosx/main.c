@@ -106,6 +106,7 @@
 #include <stdarg.h>
 #include <utime.h>
 #include <fcntl.h>
+#include <signal.h>
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #endif
@@ -282,14 +283,37 @@ static void bp_io_from_file(bp_io_t *io, FILE *fp)
 /* Create an exclusive temporary archive beside target so rename stays on the
  * same filesystem.  mkstemp starts at mode 0600; callers restore the archive's
  * previous mode, or the normal create mode filtered by the process umask. */
+/* The staging file of the running command: removed when the command is interrupted (SIGINT, SIGTERM), so Ctrl+C leaves no
+ * ".bp_tmp.XXXXXX" file beside the archive.  Cleared when the stage is published. */
+static char g_stage_path[4096 + 64] = "";
+
+static void stage_signal_handler(int sig)
+{
+    if (g_stage_path[0] != '\0') unlink(g_stage_path);     /* unlink is async-signal-safe */
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void stage_done(void)
+{
+    g_stage_path[0] = '\0';
+}
+
 static int make_archive_stage(const char *target, char *stage, size_t cap)
 {
     static const char suffix[] = ".bp_tmp.XXXXXX";
     size_t n = strlen(target);
+    int fd;
     if (n + sizeof(suffix) > cap) { errno = ENAMETOOLONG; return -1; }
     memcpy(stage, target, n);
     memcpy(stage + n, suffix, sizeof(suffix));
-    return mkstemp(stage);
+    fd = mkstemp(stage);
+    if (fd >= 0 && strlen(stage) < sizeof g_stage_path) {
+        memcpy(g_stage_path, stage, strlen(stage) + 1);
+        signal(SIGINT, stage_signal_handler);
+        signal(SIGTERM, stage_signal_handler);
+    }
+    return fd;
 }
 
 static int archive_mode_for_stage(const char *target, mode_t *mode,
@@ -297,6 +321,11 @@ static int archive_mode_for_stage(const char *target, mode_t *mode,
 {
     if (lstat(target, snapshot) == 0) {
         if (!S_ISREG(snapshot->st_mode)) { errno = EINVAL; return -1; }
+        if (must_exist && snapshot->st_nlink > 1) {          /* replacing it would break the other links; the Linux CLI refuses too */
+            fprintf(stderr, "boltpack: refusing to replace an archive with multiple hard links: %s\n", target);
+            errno = EMLINK;
+            return -2;
+        }
         *mode = snapshot->st_mode & 07777;
         return 0;
     }
@@ -3791,9 +3820,10 @@ static int cmd_delete(int argc, char **argv)
     del_names    = (const char **)&argv[1];
     del_count    = argc - 1;
 
-    if (archive_mode_for_stage(archive_name, &stage_mode, &snapshot, 1) != 0) {
-        fprintf(stderr, "boltpack: archive must be a regular file: %s\n",
-                archive_name);
+    if ((rc = archive_mode_for_stage(archive_name, &stage_mode, &snapshot, 1)) != 0) {
+        if (rc != -2)
+            fprintf(stderr, "boltpack: archive must be a regular file: %s\n",
+                    archive_name);
         return 1;
     }
     src_fp = fopen(archive_name, "rb");
@@ -3884,6 +3914,7 @@ static int cmd_delete(int argc, char **argv)
         remove(tmp_name);
         return 1;
     }
+    stage_done();
     if (g_verbosity < VERB_SILENT)
         printf("%lu entr%s deleted\n",
                (unsigned long)deleted, deleted == 1 ? "y" : "ies");
@@ -3916,9 +3947,10 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size, bp_uint8 method,
     }
     archive_name = argv[0];
 
-    if (archive_mode_for_stage(archive_name, &stage_mode, &snapshot, 1) != 0) {
-        fprintf(stderr, "boltpack: archive must be a regular file: %s\n",
-                archive_name);
+    if ((rc = archive_mode_for_stage(archive_name, &stage_mode, &snapshot, 1)) != 0) {
+        if (rc != -2)
+            fprintf(stderr, "boltpack: archive must be a regular file: %s\n",
+                    archive_name);
         return 1;
     }
 
@@ -4107,6 +4139,15 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size, bp_uint8 method,
         }
     }
     rc = cli_finalize(&ar);
+    if (rc == BP_OK) {
+        /* The rewritten archive ends at the new trailer; drop anything the old one left beyond it (as the Linux CLI does). */
+        bp_uint64 final_size;
+        bp_off_t final_off;
+        rc = cli_output_size(&ar, &final_size);
+        final_off = bp_u64_to_off(final_size);
+        if (rc == BP_OK && (final_off < 0 || fflush(fp) != 0 || ftruncate(fileno(fp), (off_t)final_off) != 0))
+            rc = BP_ERR_IO;
+    }
     if (rc == BP_OK && g_target_cpm86)
         rc = mac_cpm86_archive_size_check(fp);
     bp_archive_close(&ar);
@@ -4132,6 +4173,7 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size, bp_uint8 method,
         unlink(tmp_name);
         return 1;
     }
+    stage_done();
     if (g_verbosity < VERB_SILENT)
         printf("%d file%s added\n", argc - 1, (argc - 1) == 1 ? "" : "s");
     return 0;
@@ -4482,6 +4524,7 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
         unlink(tmp_name);
         return 1;
     }
+    stage_done();
 #ifdef BOLTPACK_NET
     if (bp_net_cli_maybe_send(archive_name) != 0) {
         fprintf(stderr,
