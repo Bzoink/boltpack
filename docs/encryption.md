@@ -148,7 +148,14 @@ archive that is not encrypted. 1: any other failure. 0: success.
 - **`delete` is not supported** for encrypted archives and fails without changing the archive. To remove files,
   extract, and create a new archive with the files you want to keep.
 - Changing the password or key also means creating a new archive.
-- Volume sets (`-v`): every volume carries the same key header; `add` to a volume set is refused, as for plain archives.
+- Volume sets (`-v`): every volume carries the same key header; `add` to a volume set is refused, as for plain archives. **Creating a
+  set under the name of an existing one replaces its volumes one at a time** (as for plain archives): if the program fails part way,
+  the folder can hold some new and some old volumes. Create a set in an empty folder or under a new name when the old one matters.
+  A directory entry of an archive is created when its entry is reached, before the later checks of the set have passed, so a set that
+  fails late can leave an empty directory behind; files are not published before they verify.
+- `create` makes an encrypted archive only with `--encrypt`: a password or key option without it is refused (a plain archive is never
+  made quietly when a secret was given). `delete` with a password or key on a plain archive is refused (exit status 4) like the
+  reading commands, unless `--allow-plaintext` is given.
 
 ## A.6 What an attacker sees
 
@@ -228,6 +235,10 @@ whole volumes (availability), and can do the following, which **no offline file 
     and 68030 (big-endian) under Hatari, where the golden key derivations, sealed frames, commitments and entropy pool,
     all computed with Ascon-Prf, pass. The 1,025 Ascon-Prf vectors themselves were run on 32-bit hosts, including builds
     with 16-bit limbs, not in those emulators. Speeds there are emulator figures, not measurements of real hardware.
+11. **The archive must not change while it is read.** The reader opens a set's table twice (once to check it against the
+    authenticated end record, once to parse it; the second pass must find the tags the first one committed to) and the dispatcher
+    between format 7 and format 8 reads the header before the reading begins. A file that is modified while it is read, or a
+    medium that gives different bytes on a second read, is outside what the program promises: copy the archive somewhere stable first.
 
 ## A.8 What has been tested
 
@@ -242,8 +253,8 @@ From a clean tree, `make crypto-test` runs, among others:
   Part B names. The C reader gives the same statuses and entries.
 - The C reader, writer, appender, dispatcher, password rules and the CLI, natively, under AddressSanitizer and UBSan,
   with `-m32`, with the S2-only build, with 16-bit-word variants of Ascon, in strict C89 and with an Open Watcom compile.
-  `check_enc_cli.py` runs 167 checks on the real program (all secret routes, a typed password on a pseudo-terminal, wrong and
-  missing secrets, damaged archives, `add`, volume sets). The same checks (165, minus the six that need a Unix terminal,
+  `check_enc_cli.py` runs 177 checks on the real program (all secret routes, a typed password on a pseudo-terminal, wrong and
+  missing secrets, damaged archives, `add`, volume sets). The same checks (179 under Wine, minus the six that need a Unix terminal,
   descriptors or file modes, which the run lists) pass against the 32-bit and 64-bit Windows executables under Wine, with
   archives created by each program read by the other.
 

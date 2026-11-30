@@ -17,7 +17,7 @@
   test vectors and against their reference code; the hedged nonce over a 32 KiB block takes 1,029 permutations. Errors
   -18 to -22 were added to `bp_types.h`. An independent Python implementation of the
   format, written from [docs/encryption.md](docs/encryption.md) alone, and the C code agree byte for byte on
-  twelve golden archives and on 80 tamper cases; the CLI has 167 checks, run natively and under AddressSanitizer and
+  twelve golden archives and on 80 tamper cases; the CLI has 177 checks, run natively and under AddressSanitizer and
   UBSan; the cryptographic layer passes the NIST/LWC, RFC 7693, RFC 9106 and XChaCha20-Poly1305 known-answer vectors, and
   its S2 half (not the archive code) also ran on an emulated 8086 (DOSBox-X) and on emulated 68000 and 68030 machines (Hatari). **Limits, stated plainly:** no cryptographer has reviewed the design
   (the way Ascon-Prf is used has not been checked by one), so the feature is
