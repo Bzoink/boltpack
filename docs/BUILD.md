@@ -33,7 +33,7 @@ make linux-gui                          # add ENABLE_ENCRYPTION=1 for encrypted 
 make win32-fltk-gui                      # add ENABLE_ENCRYPTION=1 for encrypted archives (experimental, docs/encryption.md)
 make win64-fltk-gui
 make haiku-gui
-make macosx-gui
+make macosx-gui                         # add ENABLE_ENCRYPTION=1 for encrypted archives (experimental, docs/encryption.md); on a Mac use scripts/macos/build-native.sh
 ```
 
 `make modern` builds the Linux x86-64 CLI with OpenMP enabled. `make arm64`
