@@ -242,6 +242,11 @@ micro-z80-test:
 micro-creator-test:
 	python3 test/check_micro_creator.py
 
+# Micro extractor (experimental, src/frontend/micro): the host build under ASan/UBSan and the 6502 build in sim65.
+.PHONY: micro-extractor-test
+micro-extractor-test:
+	python3 test/check_micro_extractor.py
+
 # Micro creator for CP/M-80 (experimental): built with SDCC and run in RunCPM (RUNCPM_DIR, default
 # /media/lagring3/boltpack-toolchains). Skipped when sdcc or RunCPM is missing.
 .PHONY: micro-cpm-test

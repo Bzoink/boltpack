@@ -34,21 +34,27 @@ def ihx2com(path, out, base=0x100):
             for i in range(n): mem[a + i] = int(line[9 + 2 * i:11 + 2 * i], 16)
     open(out, "wb").write(bytes(mem.get(a, 0) for a in range(base, max(mem) + 1)))
 
+def build_prog(src, ihx, files, defs, asm):
+    for f in files:
+        sh(["sdcc", "-mz80", "--opt-code-size", "-c"] + defs + ["-I.", f + ".c"], src)
+    for f in asm:
+        sh(["sdasz80", "-plosgff", f + ".s"], src)
+    rels = ["micro_cpm_asm.rel"] + [f + ".rel" for f in files] + [f + ".rel" for f in asm if f != "micro_cpm_asm"]
+    sh(["sdcc", "-mz80", "--no-std-crt0", "--code-loc", "0x0110", "--data-loc", "0x4000"] + rels + ["-o", ihx], src)
+
 def build(work):
     src = os.path.join(work, "src")
     os.makedirs(src)
     for d in ("src/core/micro", "src/frontend/micro"):
         for f in os.listdir(os.path.join(ROOT, d)):
             shutil.copy(os.path.join(ROOT, d, f), src)
-    defs = ["-DMU_NO_LITE_ENCODE", "-DMU_ASM_CRC16"]
-    for f in ("bpmk", "bpmk_cpm", "micro_crc", "micro_enc", "micro_asm_z80_crc_glue"):
-        sh(["sdcc", "-mz80", "--opt-code-size", "-c"] + defs + ["-I.", f + ".c"], src)
-    sh(["sdasz80", "-plosgff", "micro_asm_z80_crc.s"], src)
-    sh(["sdasz80", "-plosgff", "bpmk_cpm_asm.s"], src)
-    sh(["sdcc", "-mz80", "--no-std-crt0", "--code-loc", "0x0110", "--data-loc", "0x4000", "bpmk_cpm_asm.rel", "bpmk.rel",
-        "bpmk_cpm.rel", "micro_crc.rel", "micro_enc.rel", "micro_asm_z80_crc_glue.rel", "micro_asm_z80_crc.rel", "-o", "bpmk.ihx"], src)
+    build_prog(src, "bpmk.ihx", ["bpmk", "bpmk_cpm", "micro_cpm", "micro_crc", "micro_enc", "micro_asm_z80_crc_glue", "micro_asm_z80_name_glue"],
+               ["-DMU_NO_LITE_ENCODE", "-DMU_ASM_CRC16", "-DMU_ASM_NAME"], ["micro_asm_z80_crc", "micro_asm_z80_name", "micro_cpm_asm"])
+    build_prog(src, "bpmx.ihx", ["bpmx", "bpmx_cpm", "micro_cpm", "micro_crc", "micro_dec", "micro_asm_z80_crc_glue", "micro_asm_z80_dec_glue", "micro_asm_z80_name_glue"],
+               ["-DMU_ASM_CRC16", "-DMU_ASM_LITE_DECODE", "-DMU_ASM_NAME"], ["micro_asm_z80_crc", "micro_asm_z80_dec", "micro_asm_z80_name", "micro_cpm_asm"])
     ihx2com(os.path.join(src, "bpmk.ihx"), os.path.join(work, "BPMK.COM"))
-    return os.path.getsize(os.path.join(work, "BPMK.COM"))
+    ihx2com(os.path.join(src, "bpmx.ihx"), os.path.join(work, "BPMX.COM"))
+    return os.path.getsize(os.path.join(work, "BPMK.COM")), os.path.getsize(os.path.join(work, "BPMX.COM"))
 
 def padded(b):
     return b + b"\x1a" * ((-len(b)) % 128)
@@ -79,8 +85,8 @@ def main():
     work = os.path.join(ROOT, "build", "micro-cpm")
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
-    size = build(work)
-    print("     BPMK.COM: %d bytes" % size)
+    size_k, size_x = build(work)
+    print("     BPMK.COM: %d bytes, BPMX.COM: %d bytes" % (size_k, size_x))
     rc = os.path.join(work, "rc")
     os.makedirs(rc)
     shutil.copy(os.path.join(runcpm_run, "RunCPM"), rc)
@@ -88,6 +94,7 @@ def main():
     os.makedirs(os.path.join(rc, "A", "0"))
     drive = os.path.join(rc, "A", "0")
     shutil.copy(os.path.join(work, "BPMK.COM"), drive)
+    shutil.copy(os.path.join(work, "BPMX.COM"), drive)
 
     random.seed(3)
     sizes = {"F1.BIN": 1, "F2.BIN": 100, "F3.BIN": 128, "F4.BIN": 129, "F5.BIN": 1000, "F6.BIN": 8200, "F7.TXT": 0}
@@ -138,6 +145,51 @@ def main():
     out3 = run_cpm(rc, ["bpmk"], stdin_extra=("bpmk", ["ask.blm", "t1.txt", "f1.bin", ""]))
     e = parse("ASK.BLM")
     check(e is not None and [x["name"] for x in e] == ["T1.TXT", "F1.BIN"] and e[0]["data"] == orig["T1.TXT"], "with no arguments it asks for the archive and file names")
+
+    # ---- the extractor, BPMX.COM
+    cc = os.environ.get("CC", "cc")
+    hostmk = os.path.join(work, "bpmk_host")
+    sh([cc, "-std=gnu99", "-O1", "-DMU_ENABLE_COMPRESS", "-I.", "-o", hostmk, "bpmk.c", "bpmk_stdio.c", "micro_crc.c", "micro_enc.c"], os.path.join(work, "src"))
+    ex = os.path.join(work, "ex"); os.makedirs(ex)
+    texts = {}
+    rr = random.Random(9)
+    words = [b"alpha", b"beta", b"gamma", b"delta", b"boltpack", b"archive"]
+    for n in (300, 8193, 20000):
+        t = b""
+        while len(t) < n: t += rr.choice(words) + b" "
+        open(os.path.join(ex, "T%d.TXT" % n), "wb").write(t[:n])
+        texts["T%d.TXT" % n] = padded(t[:n])
+    open(os.path.join(ex, "R1.BIN"), "wb").write(bytes(rr.randrange(256) for _ in range(5000)))
+    texts["R1.BIN"] = padded(open(os.path.join(ex, "R1.BIN"), "rb").read())
+    sh([hostmk, "-z", os.path.join(drive, "Z13.BLM")] + sorted(texts), ex)       # BoltLite, 8 KB blocks
+    sh([hostmk, "-b", "11", os.path.join(drive, "S11.BLM")] + sorted(texts), ex)  # stored, 2 KB blocks
+
+    # damaged copy of the compressed archive
+    z = bytearray(open(os.path.join(drive, "Z13.BLM"), "rb").read())
+    z[len(z) // 2] ^= 0x5A
+    open(os.path.join(drive, "DAM.BLM"), "wb").write(bytes(z))
+    special = micro_ref.build_archive([(b"OK.TXT", b"fine", 0), (b"LONGNAMEX.TXT", b"too long", 0), (b"a b.txt", b"space", 0),
+                                       (b"x.y.z", b"dots", 0), (b"lower.txt", b"folded", 0), ("caf\u00e9.txt".encode(), b"accent", 0)])
+    open(os.path.join(drive, "SPEC.BLM"), "wb").write(special)
+
+    out = run_cpm(rc, ["bpmx -l s11.blm", "bpmx -t z13.blm", "bpmx z13.blm", "bpmx s11.blm", "bpmx -f s11.blm", "bpmx -t dam.blm", "bpmx spec.blm", "bpmx nosuch.blm"])
+    for n, exp in texts.items():
+        p = os.path.join(drive, n)
+        check(os.path.exists(p) and open(p, "rb").read() == exp, "BPMX: %s extracted from the BoltLite archive, identical (padded to records)" % n)
+    check("T8193.TXT" in out and "8193" in out and "stored" in out, "BPMX: -l lists names, sizes and methods")
+    check("4 files tested" in out, "BPMX: -t decodes the compressed archive with the Z80 decoder")
+    check("skipped, the file exists" in out and "4 skipped" in out, "BPMX: existing files are skipped and reported")
+    check("CRC error" in out or "damaged data" in out, "BPMX: a damaged archive is detected")
+    for n, exp in (("OK.TXT", b"fine"), ("LOWER.TXT", b"folded")):
+        p = os.path.join(drive, n)
+        check(os.path.exists(p) and open(p, "rb").read() == padded(exp), "BPMX: %s extracted (a lower case name is folded to upper case)" % n)
+    check("cannot hold the name: LONGNAMEX.TXT" in out and "cannot hold the name: a b.txt" in out and "cannot hold the name: x.y.z" in out and "cannot hold the name: caf??.txt" in out,
+          "BPMX: names that do not fit 8.3 or hold other characters are skipped and reported, none changed")
+    check("cannot open NOSUCH.BLM" in out, "BPMX: a missing archive is reported")
+    # a round trip inside CP/M: create, delete the originals, extract
+    out = run_cpm(rc, ["bpmk rt.blm t300.txt r1.bin", "era t300.txt", "era r1.bin", "bpmx rt.blm", "bpmx -t rt.blm"])
+    ok = all(os.path.exists(os.path.join(drive, n)) and open(os.path.join(drive, n), "rb").read() == texts[n] for n in ("T300.TXT", "R1.BIN"))
+    check(ok and "2 files tested" in out, "BPMK then BPMX in CP/M: the files come back identical after the originals are erased")
     print("%d failures" % fails)
     return 1 if fails else 0
 

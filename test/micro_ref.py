@@ -112,3 +112,19 @@ if __name__ == "__main__":
     for f in sys.argv[1:]:
         for e in parse(open(f, "rb").read()):
             print("%-20s %8d bytes  method %d  %d blocks" % (e["name"], len(e["data"]), e["method"], len(e["blocks"])))
+
+
+def build_archive(entries, code=13, version=0x0101, header_flags=0):
+    """Make an archive for tests. entries: list of (name_bytes, data, method); blocks are stored raw whatever the
+    method number (a method 1 entry may hold raw blocks; any other number is a method the readers do not know)."""
+    bs = 1 << code
+    hdr = b"BOLT" + struct.pack("<HBB", version, code, header_flags)
+    out = bytearray(hdr + struct.pack("<H", crc16(hdr)))
+    for name, data, method in entries:
+        out += bytes([len(name)]) + name + struct.pack("<IBB", len(data), method, 0)
+        for i in range(0, len(data), bs):
+            blk = data[i:i + bs]
+            out += struct.pack("<H", len(blk)) + blk
+        out += struct.pack("<H", crc16(data))
+    out += b"\x00"
+    return bytes(out)
