@@ -19,6 +19,7 @@ import tempfile
 PW = "pässwörd-東京"
 FAILED = 0
 CHECKS = 0
+KEYS_ONLY = "--keys-only" in sys.argv    # the retro GUIs have the key-file suite only: no password archives
 NO_NETX = "--no-netx" in sys.argv       # the macOS GUI core tool has no network receive entry
 WINDOWS = "--windows" in sys.argv       # the fixture is the Windows GUI's, run under Wine: extraction may report a partial result
 
@@ -173,6 +174,8 @@ def part1(fixture, cli, root):
     wrongf.write_bytes(b"not the password")
 
     for kind, secret, cli_secret in (("pw", pwf, ["--password-file", str(pwf_nl)]), ("key", keyf, ["--key-file", str(keyf)])):
+        if KEYS_ONLY and kind == "pw":
+            continue
         for method, mname in ((0, "stored"), (2, "BoltLZ"), (3, "Fluff")):
             arc = root / ("fx-%s-%d.bolt" % (kind, method))
             rc, out, err = run([str(fixture), "create", str(arc), str(src / "a.bin"), kind, str(secret), str(method)])
@@ -191,6 +194,8 @@ def part1(fixture, cli, root):
     # an archive made by the command line, read by the GUI's code
     for kind, secret, make in (("pw", pwf, ["--encrypt", "--kdf-profile", "fast", "--password-file", str(pwf_nl)]),
                                ("key", keyf, ["--encrypt", "--key-file", str(keyf)])):
+        if KEYS_ONLY and kind == "pw":
+            continue
         arc = root / ("cli-%s.bolt" % kind)
         rc, out, err = run([str(cli), "create"] + make + [str(arc), "a.bin"], cwd=src)
         check("(setup) the command line makes a %s archive" % kind, rc == 0, out + err)
@@ -225,7 +230,7 @@ def part1(fixture, cli, root):
         check("... and nothing is extracted with it (%s)" % kind, rc == 1 and not any(outw.iterdir()), out + err)
     plain = root / "plain.bolt"
     rc, out, err = run([str(cli), "create", str(plain), "a.bin"], cwd=src)
-    rc, out, err = run([str(fixture), "list", str(plain), "pw", str(pwf)])
+    rc, out, err = run([str(fixture), "list", str(plain), "key" if KEYS_ONLY else "pw", str(keyf if KEYS_ONLY else pwf)])
     check("a plain archive is listed by the same code without using the secret", rc == 0 and "entry a.bin" in out, out + err)
     return data
 
@@ -293,6 +298,7 @@ def main():
     ap.add_argument("--cli", type=pathlib.Path, required=True)
     ap.add_argument("--no-gui", action="store_true", help="only the part that needs no display")
     ap.add_argument("--windows", action="store_true", help="the fixture is the Windows GUI's, run under Wine")
+    ap.add_argument("--keys-only", action="store_true", help="the fixture has the key-file suite only (the Amiga and Atari GUIs' core)")
     ap.add_argument("--no-netx", action="store_true", help="the fixture has no network receive entry (the macOS GUI core tool)")
     a = ap.parse_args()
     fixture, gui, cli = a.fixture.resolve(), a.gui.resolve(), a.cli.resolve()

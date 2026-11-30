@@ -3811,8 +3811,61 @@ macosx-gui-enc-core-test: enc-cli-test
 	(cd build/macosx-gui-enc-core && printf 'a password\n' > pw_a_nl.txt && ../linux-enc/boltpack create --encrypt --kdf-profile fast --password-file pw_a_nl.txt a.bolt f.txt >/dev/null)
 	build/macosx-gui-enc-core/tool secrets build/macosx-gui-enc-core/a.bolt build/macosx-gui-enc-core/pw_a.txt build/macosx-gui-enc-core/pw_b.txt
 
+# Encrypted archives in the Amiga and Atari GUIs (ENABLE_ENCRYPTION=1, experimental): the key-file suite only (S2, strict C89), no OS
+# random source (the GUIs ask for a file of random bytes).  Results go to the -enc build directories.
+RETRO_ENC_FLAGS =
+RETRO_ENC_SRCS  =
+ifeq ($(ENABLE_ENCRYPTION),1)
+RETRO_ENC_FLAGS = -DBOLTPACK_ENCRYPTION -DBP_ENC_CODECS
+RETRO_ENC_SRCS  = $(COREDIR)/archive_any.c $(COREDIR)/archiver_enc.c $(CRYPTODIR)/bp_cutil.c $(CRYPTODIR)/bp_crypto.c \
+                  $(CRYPTODIR)/bp_entropy.c $(CRYPTODIR)/bp_entropy_os_none.c $(CRYPTODIR)/bp_ascon_c89.c $(CRYPTODIR)/bp_password.c
+endif
+
+# Tests of the encrypting Amiga and Atari GUIs (experimental).  The plain-C half (src/frontend/common/gui_enc_retro.h) on this host,
+# without S1 and without an OS random source, as on those machines; then the same code on emulated 68000 hardware (Hatari for the
+# Atari, FS-UAE for the Amiga: set HATARI_TOS, AMIGA_ROM, AMIGA_WORKBENCH); then the GUIs themselves, driven in the emulators.
+.PHONY: retro-gui-enc-core-test atari-gui-enc-core-test amiga-gui-enc-core-test atari-gui-enc-test amiga-gui-enc-test
+retro-gui-enc-core-test: enc-cli-test
+	mkdir -p build/retro-gui-enc-core
+	$(CC) -std=gnu99 -O2 -Wall -Wextra -Wno-unused-function -DBP_ENC_CODECS -DBOLTPACK_ENCRYPTION -I$(COREDIR) test/retro_gui_enc_tool.c \
+	    $(COREDIR)/archiver.c $(COREDIR)/compress.c $(COREDIR)/boltlite.c $(COREDIR)/fluff.c $(COREDIR)/bp_codepage.c \
+	    $(BOLTLZDIR)/boltlz.c $(COREDIR)/archive_any.c $(COREDIR)/archiver_enc.c \
+	    $(CRYPTODIR)/bp_cutil.c $(CRYPTODIR)/bp_crypto.c $(CRYPTODIR)/bp_entropy.c $(CRYPTODIR)/bp_entropy_os_none.c \
+	    $(CRYPTODIR)/bp_ascon_c89.c $(CRYPTODIR)/bp_password.c -lm -o build/retro-gui-enc-core/tool
+	head -c 256 /dev/urandom > build/retro-gui-enc-core/entropy.bin
+	BPR_ENTROPY_FILE=build/retro-gui-enc-core/entropy.bin python3 -I test/check_linux_gui_enc.py \
+	    --fixture build/retro-gui-enc-core/tool --gui /nonexistent --cli build/linux-enc/boltpack --no-gui --no-netx --keys-only
+	mkdir -p build/retro-gui-enc-core/sec
+	(cd build/retro-gui-enc-core/sec && head -c 3000 /dev/urandom > in.bin && head -c 64 /dev/urandom | od -An -tx1 | tr -d ' \n' | head -c 64 > ka.hex && \
+	    head -c 64 /dev/urandom | od -An -tx1 | tr -d ' \n' | head -c 64 > kb.hex && ../../linux-enc/boltpack create --encrypt --key-file ka.hex a.blt in.bin > /dev/null && \
+	    BPR_ENTROPY_FILE=../entropy.bin ../tool secrets a.blt ka.hex kb.hex in.bin)
+	$(CC) -std=gnu99 -O2 -Wall -Wextra -Wno-unused-function -DBPR_TOOL_VOLUMES -DBP_ENC_CODECS -DBOLTPACK_ENCRYPTION -I$(COREDIR) test/retro_gui_enc_tool.c \
+	    $(COREDIR)/archiver.c $(COREDIR)/compress.c $(COREDIR)/boltlite.c $(COREDIR)/fluff.c $(COREDIR)/bp_codepage.c \
+	    $(BOLTLZDIR)/boltlz.c $(COREDIR)/archive_any.c $(COREDIR)/archiver_enc.c \
+	    $(CRYPTODIR)/bp_cutil.c $(CRYPTODIR)/bp_crypto.c $(CRYPTODIR)/bp_entropy.c $(CRYPTODIR)/bp_entropy_os_none.c \
+	    $(CRYPTODIR)/bp_ascon_c89.c $(CRYPTODIR)/bp_password.c -lm -o build/retro-gui-enc-core/vtool
+	python3 -I test/check_retro_gui_enc_volumes.py --tool build/retro-gui-enc-core/vtool --cli build/linux-enc/boltpack
+
+atari-gui-enc-core-test: enc-cli-test
+	@test -n "$(HATARI_TOS)" || { echo "Set HATARI_TOS to a TOS ROM image" >&2; exit 1; }
+	python3 -I test/check_retro_gui_enc.py --platform atari --tos "$(HATARI_TOS)" --hatari "$(HATARI)" --linux-cli build/linux-enc/boltpack
+
+amiga-gui-enc-core-test: enc-cli-test
+	python3 -I test/check_retro_gui_enc.py --platform amiga --rom "$(AMIGA_ROM)" --workbench "$(AMIGA_WORKBENCH)" --linux-cli build/linux-enc/boltpack
+
+atari-gui-enc-test: enc-cli-test
+	@test -n "$(HATARI_TOS)" || { echo "Set HATARI_TOS to a TOS ROM image" >&2; exit 1; }
+	$(MAKE) ENABLE_ENCRYPTION=1 atari-gui
+	python3 -I test/check_hatari_gui_enc.py --tos "$(HATARI_TOS)" --hatari "$(HATARI)" --gui-prg build/atari-enc/boltpack.prg \
+	    --linux-cli build/linux-enc/boltpack
+
+amiga-gui-enc-test: enc-cli-test
+	$(MAKE) ENABLE_ENCRYPTION=1 amiga-gui
+	python3 -I test/check_fsuae_gui_enc.py --rom "$(AMIGA_ROM)" --workbench "$(AMIGA_WORKBENCH)" --gui build/amiga-enc/boltpack-gui \
+	    --linux-cli build/linux-enc/boltpack
+
 # ---- Atari GEM GUI (68k via Riviere's cross-toolchain) ----
-ATARI_GUI_BUILDDIR = $(ATARI_BUILDDIR)
+ATARI_GUI_BUILDDIR = $(ATARI_BUILDDIR)$(if $(filter 1,$(ENABLE_ENCRYPTION)),-enc,)
 
 .PHONY: atari-gui
 atari-gui:
@@ -3821,7 +3874,7 @@ atari-gui:
 	$(ATARI_CC) \
 	    -Wall -Wextra -Wno-unused-function -O2 $(M68K_ASM_FLAGS) \
 	    -I$(COREDIR) -I$(BOLTLZDIR) -I$(GUI_COMMON) \
-	    $(GUI_CORE_SRCS) $(M68K_ASM_SRCS) \
+	    $(RETRO_ENC_FLAGS) $(GUI_CORE_SRCS) $(RETRO_ENC_SRCS) $(M68K_ASM_SRCS) \
 	    src/frontend/atari_gui/main.c \
 	    -lgem \
 	    -o $(ATARI_GUI_BUILDDIR)/boltpack.prg
@@ -4030,7 +4083,7 @@ atari-gui-freemint-cleanup-test:
 
 
 # ---- Amiga GadTools GUI (68k via bebbo's amiga-gcc) ----
-AMIGA_GUI_BUILDDIR = $(AMIGA68K_BUILDDIR)
+AMIGA_GUI_BUILDDIR = $(AMIGA68K_BUILDDIR)$(if $(filter 1,$(ENABLE_ENCRYPTION)),-enc,)
 
 .PHONY: amiga-gui
 amiga-gui:
@@ -4039,7 +4092,7 @@ amiga-gui:
 	/opt/amiga/bin/m68k-amigaos-gcc -noixemul \
 	    -Wall -Wextra -Wno-unused-function -O2 $(M68K_ASM_FLAGS) \
 	    -I$(COREDIR) -I$(BOLTLZDIR) -I$(GUI_COMMON) \
-	    $(GUI_CORE_SRCS) $(M68K_ASM_SRCS) \
+	    $(RETRO_ENC_FLAGS) $(GUI_CORE_SRCS) $(RETRO_ENC_SRCS) $(M68K_ASM_SRCS) \
 	    src/frontend/amiga_gui/main.c \
 	    -lm \
 	    -o $(AMIGA_GUI_BUILDDIR)/boltpack-gui

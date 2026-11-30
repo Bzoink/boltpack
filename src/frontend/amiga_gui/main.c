@@ -38,6 +38,17 @@
 #include "../amiga/amiga_source_stat.h"
 #include "../amiga/amiga_meta.h"
 
+/* Encrypted archives (format 8, experimental; make ENABLE_ENCRYPTION=1 amiga-gui): key files only, suite S2.  The calls below
+ * that read or finish an archive go through src/frontend/common/gui_enc_retro.h, which hands a plain archive to the old code. */
+#ifdef BOLTPACK_ENCRYPTION
+#include "../common/gui_enc_retro.h"
+#define bp_archive_info_volumes    bpr_info_volumes
+#define bp_archive_list_volumes    bpr_list_volumes
+#define bp_archive_test_volumes    bpr_test_volumes
+#define bp_archive_extract_volumes bpr_extract_volumes
+#define bp_archive_finalize        bpr_finalize
+#endif
+
 #ifndef BP_CREATOR_OS
 #  define BP_CREATOR_OS BP_OS_AMIGA_68K
 #endif
@@ -119,6 +130,7 @@ static void (*const amiga_stack_startup)(void) __attribute__((used)) = __stkinit
 #define MN_METHOD_FLUFF   13
 #define MN_INTERCHANGE_PROFILE 14
 #define MN_LIGHT              15
+#define MN_ENCRYPT            16
 #define MN_DISK_FIRST         20    /* 20 = single file, 21.. = disk sizes */
 #define MN_DISK_LAST          24
 
@@ -198,6 +210,10 @@ static amiga_progress_ui_t *active_progress;
 static bp_uint8 current_method = BP_METHOD_BOLTLZ;
 static int current_interchange_profile;
 static int current_light;     /* BoltLZ Fast; see bp_68k_levels.h */
+#ifdef BOLTPACK_ENCRYPTION
+static int current_encrypt;   /* make encrypted archives (a key file is asked for) */
+static char enc_key_path[BP_MAX_PATH];  /* the key file used last (a path, never the key) */
+#endif
 static int current_disk;      /* 0 = one file, else index into amiga_disks[] */
 static char status_lines[STATUS_LINE_COUNT][160];
 static int gather_count;
@@ -336,6 +352,11 @@ static const char *bp_strerror(int code)
     case BP_ERR_NOT_FOUND:         return "entry not found";
     case BP_ERR_INVALID_ARG:       return "invalid argument";
     case BP_ERR_VOLUME:      return "a volume of the set is missing or belongs to another archive";
+    case BP_ERR_PASSWORD:          return "wrong key file (or the archive's key header was altered)";
+    case BP_ERR_NOT_ENCRYPTED:     return "this archive is not encrypted";
+    case BP_ERR_UNSUPPORTED_CIPHER:return "made with a password: this program reads key-file archives only";
+    case BP_ERR_ENTROPY:           return "no random bytes: a file of random bytes is needed";
+    case BP_ERR_KEY_BUDGET:        return "the key-use limit of this archive is reached";
     default:                       return "unknown error";
     }
 }
@@ -615,6 +636,14 @@ static const char *method_name(int m)
 
 static const char *current_method_label(void)
 {
+#ifdef BOLTPACK_ENCRYPTION
+    static char enc_label[40];
+    if (current_encrypt) {
+        sprintf(enc_label, "%s, encrypted",
+                (current_light && current_method == BP_METHOD_BOLTLZ) ? "boltlz (light)" : method_name(current_method));
+        return enc_label;
+    }
+#endif
     if (current_light && current_method == BP_METHOD_BOLTLZ)
         return "boltlz (light)";
     return method_name(current_method);
@@ -1254,6 +1283,13 @@ static void sync_compression_menu_checks(void)
     struct MenuItem *fluff;
     struct MenuItem *interchange;
     struct MenuItem *light;
+#ifdef BOLTPACK_ENCRYPTION
+    struct MenuItem *encrypt = find_menu_item_by_id(MN_ENCRYPT);
+    if (encrypt) {
+        encrypt->Flags &= (UWORD)~CHECKED;
+        if (current_encrypt) encrypt->Flags |= CHECKED;
+    }
+#endif
 
     stored = find_menu_item_by_id(MN_METHOD_STORED);
     BoltLite   = find_menu_item_by_id(MN_METHOD_BOLTLITE);
@@ -1363,9 +1399,25 @@ static void select_disk_size(int index)
     refresh_idle_status();
 }
 
+#ifdef BOLTPACK_ENCRYPTION
+static void toggle_encrypt(void)
+{
+    current_encrypt = !current_encrypt;
+    if (current_encrypt)
+        current_interchange_profile = 0;       /* an encrypted archive has no compatibility profile */
+    log_message("Encryption %s", current_encrypt ? "enabled" : "disabled");
+    sync_compression_menu_checks();
+    refresh_idle_status();
+}
+#endif
+
 static void toggle_interchange_profile(void)
 {
     current_interchange_profile = !current_interchange_profile;
+#ifdef BOLTPACK_ENCRYPTION
+    if (current_interchange_profile)
+        current_encrypt = 0;
+#endif
     if (current_interchange_profile)
         current_method = BP_METHOD_BOLTLITE;
     log_message("Interchange Profile 1 %s",
@@ -1470,6 +1522,10 @@ static struct NewMenu new_menus[] = {
     { NM_ITEM,  USTR("Fluff"),         NULL, CHECKIT, 0, (APTR)MN_METHOD_FLUFF },
     { NM_ITEM,  NM_BARLABEL,      NULL, 0, 0, NULL },
     { NM_ITEM,  USTR("Light (faster boltlz)"), NULL, CHECKIT, 0, (APTR)MN_LIGHT },
+#ifdef BOLTPACK_ENCRYPTION
+    { NM_ITEM,  NM_BARLABEL,      NULL, 0, 0, NULL },
+    { NM_ITEM,  USTR("Encrypt (key file, experimental)"), USTR("K"), CHECKIT, 0, (APTR)MN_ENCRYPT },
+#endif
 
     { NM_TITLE, USTR("Disks"),          NULL, 0, 0, NULL },
     { NM_ITEM,  USTR("Single file"),    NULL, CHECKIT | CHECKED, 0, (APTR)(MN_DISK_FIRST + 0) },
@@ -1528,12 +1584,99 @@ static void show_volume_failure(int rc, const char *fallback)
 
 static void close_archive(void)
 {
+#ifdef BOLTPACK_ENCRYPTION
+    bpr_key_wipe();          /* the key of the archive that was open */
+    bpr_wkey_wipe();
+#endif
     gui_vol_failure_clear();
     archive_is_open = 0;
     archive_path[0] = '\0';
     memset(&archive_info, 0, sizeof(archive_info));
     archive_sidecars = 0;
 }
+
+#ifdef BOLTPACK_ENCRYPTION
+/* ---- encrypted archives: asking for a key file or random bytes ---- */
+
+/* An ASL file requester; 1 and the full path in path, or 0 if cancelled. */
+static int ask_file(const char *title, char *path, size_t cap)
+{
+    struct FileRequester *freq;
+    int ok = 0;
+
+    freq = (struct FileRequester *)AllocAslRequestTags(ASL_FileRequest,
+        ASLFR_TitleText, (ULONG)title,
+        TAG_DONE);
+    if (!freq) return 0;
+    if (AslRequest(freq, NULL) && strlen((const char *)freq->fr_Drawer) < cap) {
+        strcpy(path, (const char *)freq->fr_Drawer);
+        ok = AddPart((STRPTR)path, freq->fr_File, (ULONG)cap) ? 1 : 0;
+    }
+    FreeAslRequest(freq);
+    return ok;
+}
+
+/* The key of an encrypted archive that is being opened: the key file used last first, then the user's choice, up to four tries.
+ * The archive's own volumes are re-read through gui_vol each time.  Returns the result of bp_archive_info_volumes. */
+static int info_with_key(const char *path, bp_archive_info_t *info, bp_uint32 *sidecars)
+{
+    char file[BP_MAX_PATH];
+    int tries, rc = BP_ERR_PASSWORD;
+
+    for (tries = 0; tries < 4 && rc == BP_ERR_PASSWORD; tries++) {
+        if (tries == 0 && enc_key_path[0] != '\0' && bpr_load_key_file(enc_key_path) == 0) {
+            /* the key file used last */
+        } else {
+            if (!ask_file("Key file of this archive", file, sizeof(file)))
+                return BP_ERR_ABORTED;
+            if (bpr_load_key_file(file) != 0) {
+                show_requester("Error", "That is not a key file.\nA key file holds 32 bytes or 64 hexadecimal digits.");
+                continue;
+            }
+            strcpy(enc_key_path, file);
+        }
+        if (gui_vol_begin_read(path) != 0) return BP_ERR_INVALID_ARG;
+        gui_vol.interactive = 0;
+        memset(info, 0, sizeof(*info));
+        rc = bp_archive_info_volumes(&gui_vol_src, info, sidecars);
+        vol_source_done(&gui_vol);
+        if (rc == BP_ERR_PASSWORD) bpr_key_wipe();
+    }
+    return rc;
+}
+
+/* Before an encrypted archive is made: its key file, and, because this machine has no source of random numbers, a file of random
+ * bytes for the generator (made elsewhere, used once).  1 to go on, 0 if the user gave up or the files cannot be used. */
+static int prepare_encryption(void)
+{
+    char file[BP_MAX_PATH];
+    struct DateStamp now;
+
+    if (!ask_file("Key file for the new archive (made with boltpack keygen)", file, sizeof(file)))
+        return 0;
+    if (bpr_load_write_key(file) != 0) {
+        show_requester("Error", "That is not a key file.\nA key file holds 32 bytes or 64 hexadecimal digits.");
+        return 0;
+    }
+    strcpy(enc_key_path, file);
+    if (bp_entropy_credit() < BP_ENT_SEEDED_BITS) {
+        show_requester("Random bytes needed",
+                       "This computer has no source of random\nnumbers. Choose a file of at least 32\n"
+                       "random bytes made on another computer\n(use each file once).");
+        if (!ask_file("File of random bytes", file, sizeof(file))) {
+            bpr_wkey_wipe();
+            return 0;
+        }
+        DateStamp(&now);
+        if (bpr_import_entropy_file(file, (bp_uint32)now.ds_Days, (bp_uint32)now.ds_Minute * 3000UL + (bp_uint32)now.ds_Tick) != 0) {
+            show_requester("Error", "That file cannot be used: it needs at least\n32 bytes that look random.");
+            bpr_wkey_wipe();
+            return 0;
+        }
+    }
+    return 1;
+}
+#endif /* BOLTPACK_ENCRYPTION */
 
 static int list_cb(const bp_entry_t *entry, void *user_data)
 {
@@ -1612,10 +1755,21 @@ static void do_open(const char *path)
     memset(&info, 0, sizeof(info));
     rc = bp_archive_info_volumes(&gui_vol_src, &info, &sidecars);
     vol_source_done(&gui_vol);
+#ifdef BOLTPACK_ENCRYPTION
+    if (rc == BP_ERR_PASSWORD)             /* an encrypted archive: ask for its key file */
+        rc = info_with_key(path, &info, &sidecars);
+#endif
     if (rc != BP_OK) {
         log_message("bp_archive_info failed for '%s': rc=%d (%s)",
                     path ? path : "(null)", rc, bp_strerror(rc));
+#ifdef BOLTPACK_ENCRYPTION
+        if (rc == BP_ERR_PASSWORD || rc == BP_ERR_UNSUPPORTED_CIPHER || rc == BP_ERR_NOT_ENCRYPTED)
+            show_requester("Error", bp_strerror(rc));
+        else if (rc != BP_ERR_ABORTED)
+            show_volume_failure(rc, "Not a valid BoltPack archive");
+#else
         show_volume_failure(rc, "Not a valid BoltPack archive");
+#endif
         close_archive();
         refresh_window_title();
         refresh_idle_status();
@@ -2372,6 +2526,11 @@ static void do_create_from_paths(const char **paths, int path_count)
     log_message("Create requested for %d selected path(s)", path_count);
     for (i = 0; i < path_count; i++)
         log_message("Create source %d: %s", i + 1, paths[i]);
+#ifdef BOLTPACK_ENCRYPTION
+    /* the key file and the random bytes are asked for first, before anything is gathered or staged */
+    if (current_encrypt && !prepare_encryption())
+        return;
+#endif
     log_memory_snapshot("before gather");
 
     /* Gather files */
@@ -2600,6 +2759,16 @@ static void do_create_from_paths(const char **paths, int path_count)
     SetPointer(win, NULL, 0, 0, 0, 0);
 
     memset(&ar, 0, sizeof(ar));
+#ifdef BOLTPACK_ENCRYPTION
+    if (current_encrypt) {
+        bp_volume_sink_t esink;
+        if (volume_mode) vol_sink_init(&gui_vol, &esink);
+        else outio = make_io(outfp);
+        rc = bpr_open_writer(volume_mode ? NULL : &outio, volume_mode ? &esink : NULL,
+                             bp_u64_from_u32(volume_mode ? (bp_uint32)amiga_disks[current_disk].bytes : 0UL),
+                             (int)current_method, (int)bp_68k_method_level(current_method, current_light));
+    } else
+#endif
     if (volume_mode) {
         bp_volume_sink_t sink;
         vol_sink_init(&gui_vol, &sink);
@@ -2769,6 +2938,9 @@ static void do_create_from_paths(const char **paths, int path_count)
                     out_path, rc, bp_strerror(rc));
     }
     bp_archive_close(&ar);
+#ifdef BOLTPACK_ENCRYPTION
+    bpr_writer_abandon();
+#endif
     if (volume_mode) {
         if (rc != BP_OK) vol_remove_written(&gui_vol);
         else vol_remove_stale(&gui_vol, gui_vol.written);
@@ -3049,6 +3221,11 @@ static void event_loop(void)
                                     case MN_LIGHT:
                                         toggle_light_compression();
                                         break;
+#ifdef BOLTPACK_ENCRYPTION
+                                    case MN_ENCRYPT:
+                                        toggle_encrypt();
+                                        break;
+#endif
                                     case MN_QUIT:    running = FALSE;    break;
                                     case MN_DISK_FIRST:
                                     case MN_DISK_FIRST + 1:

@@ -11,6 +11,14 @@
  */
 #include <string.h>
 #include <time.h>
+
+/* libnix's time() links its time-zone and locale startup code, which opens locale.library and stops every program on AmigaOS 2.04
+ * (as in archiver.c): the weak data on the Amiga leaves the calendar time out, and the clock, addresses and counter remain. */
+#if defined(__AMIGA__) && defined(__libnix__)
+#define BP_ENT_TIME() 0UL
+#else
+#define BP_ENT_TIME() ((unsigned long)time(NULL))
+#endif
 #include "bp_entropy.h"
 #include "bp_ascon.h"
 #include "bp_crypto.h"
@@ -149,7 +157,7 @@ void bp_entropy_add_weak(void)
     static bp_uint32 counter;
 
     memset(buf, 0, sizeof buf);
-    v = (unsigned long)time(NULL);
+    v = BP_ENT_TIME();
     bp_write_le32(buf, (bp_uint32)(v & 0xFFFFFFFFUL));
     v = (unsigned long)clock();
     bp_write_le32(buf + 4, (bp_uint32)(v & 0xFFFFFFFFUL));
@@ -187,7 +195,7 @@ bp_uint32 bp_entropy_gather(void)
         buf[i] = (bp_uint8)(d & 0xFF);
     }
     buf[128] = (bp_uint8)(sink & 0xFF);
-    buf[129] = (bp_uint8)(time(NULL) & 0xFF);
+    buf[129] = (bp_uint8)(BP_ENT_TIME() & 0xFF);
     return bp_entropy_add(BP_ENT_GATHER, buf, 130, changed);
 }
 
