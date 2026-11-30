@@ -3210,7 +3210,7 @@ GUI_FAST_FLUFF_CFLAGS   = $(GUI_CORE_FLAGS) $(GUI_FAST_FLUFF_CPPFLAGS) \
 	$(GUI_FAST_FLUFF_LDFLAGS) -std=c11 -O3
 
 # ---- Linux FLTK GUI (x86-64) ----
-LINUX_GUI_BUILDDIR  = build/linux-gui
+LINUX_GUI_BUILDDIR  = build/linux-gui$(if $(filter 1,$(ENABLE_ENCRYPTION)),-enc,)
 LINUX_GUI_CORE_OBJS = \
     $(LINUX_GUI_BUILDDIR)/archiver.o    \
     $(LINUX_GUI_BUILDDIR)/compress.o    \
@@ -3220,8 +3220,28 @@ LINUX_GUI_CORE_OBJS = \
     $(LINUX_GUI_BUILDDIR)/bp_codepage.o \
     $(LINUX_GUI_BUILDDIR)/boltlz.o
 
-.PHONY: linux-gui
-linux-gui:
+# Encrypted archives (ENABLE_ENCRYPTION=1, experimental): the crypto layer, the format 8 code and the dispatcher, built into
+# build/linux-gui-enc.  The plain GUI is unchanged.
+LINUX_GUI_ENC_CPPFLAGS =
+LINUX_GUI_ENC_OBJS     =
+ifeq ($(ENABLE_ENCRYPTION),1)
+LINUX_GUI_ENC_CPPFLAGS = -DBOLTPACK_ENCRYPTION -DBP_CRYPTO_S1 -DBP_ENC_CODECS -I$(CRYPTODIR)
+LINUX_GUI_ENC_OBJS = $(LINUX_GUI_BUILDDIR)/archive_any.o $(LINUX_GUI_BUILDDIR)/archiver_enc.o \
+    $(LINUX_GUI_BUILDDIR)/bp_cutil.o $(LINUX_GUI_BUILDDIR)/bp_crypto.o $(LINUX_GUI_BUILDDIR)/bp_entropy.o \
+    $(LINUX_GUI_BUILDDIR)/bp_entropy_os_posix.o $(LINUX_GUI_BUILDDIR)/bp_ascon_c89.o $(LINUX_GUI_BUILDDIR)/bp_password.o \
+    $(LINUX_GUI_BUILDDIR)/bp_s1.o $(LINUX_GUI_BUILDDIR)/monocypher.o
+endif
+
+.PHONY: linux-gui linux-gui-enc-objs
+linux-gui-enc-objs:
+	mkdir -p $(LINUX_GUI_BUILDDIR)
+	gcc $(GUI_CORE_FLAGS) -ansi -pedantic $(LINUX_GUI_ENC_CPPFLAGS) -c $(COREDIR)/archive_any.c -o $(LINUX_GUI_BUILDDIR)/archive_any.o
+	gcc $(GUI_CORE_FLAGS) -ansi -pedantic $(LINUX_GUI_ENC_CPPFLAGS) -c $(COREDIR)/archiver_enc.c -o $(LINUX_GUI_BUILDDIR)/archiver_enc.o
+	for f in bp_cutil bp_crypto bp_entropy bp_entropy_os_posix bp_ascon_c89 bp_password bp_s1; do \
+	    gcc -std=c99 -O2 -DBP_CRYPTO_S1 -I$(CRYPTODIR) -c $(CRYPTODIR)/$$f.c -o $(LINUX_GUI_BUILDDIR)/$$f.o || exit 1; done
+	gcc -std=c99 -O2 -c $(CRYPTODIR)/vendor/monocypher/monocypher.c -o $(LINUX_GUI_BUILDDIR)/monocypher.o
+
+linux-gui: $(if $(filter 1,$(ENABLE_ENCRYPTION)),linux-gui-enc-objs,)
 	mkdir -p $(LINUX_GUI_BUILDDIR)
 	gcc $(GUI_CORE_FLAGS) $(GUI_FAST_FLUFF_CPPFLAGS) $(GUI_FAST_FLUFF_LDFLAGS) \
 	    -c $(COREDIR)/archiver.c    -o $(LINUX_GUI_BUILDDIR)/archiver.o
@@ -3233,14 +3253,29 @@ linux-gui:
 	gcc $(GUI_CORE_FLAGS) -O2 -c $(BOLTLZDIR)/boltlz.c      -o $(LINUX_GUI_BUILDDIR)/boltlz.o
 	gcc $(GUI_CORE_FLAGS) -DBOLTPACK_NET \
 	    -c src/frontend/linux/bp_net.c -o $(LINUX_GUI_BUILDDIR)/bp_net.o
-	g++ $(GUI_CORE_FLAGS) $(GUI_FAST_FLUFF_CPPFLAGS) -DBOLTPACK_NET \
-	    $(LINUX_GUI_CORE_OBJS) \
+	g++ $(GUI_CORE_FLAGS) $(GUI_FAST_FLUFF_CPPFLAGS) -DBOLTPACK_NET $(LINUX_GUI_ENC_CPPFLAGS) \
+	    $(LINUX_GUI_CORE_OBJS) $(LINUX_GUI_ENC_OBJS) \
 	    $(LINUX_GUI_BUILDDIR)/bp_net.o \
 	    src/frontend/linux_gui/main.cpp \
 	    $$(fltk-config --use-images --cxxflags --ldflags) \
 	    $(GUI_FAST_FLUFF_LDFLAGS) \
 	    -o $(LINUX_GUI_BUILDDIR)/boltpack-gui
 	@echo "  OK    $(LINUX_GUI_BUILDDIR)/boltpack-gui"
+
+# The encrypting GUI: the worker paths with a preset secret (no display), cross-checked with the command line; then, when xdotool and
+# Xvfb are there, the dialogs driven like a user would.
+.PHONY: linux-gui-enc-fixture linux-gui-enc-test
+linux-gui-enc-fixture:
+	g++ $(GUI_CORE_FLAGS) $(GUI_FAST_FLUFF_CPPFLAGS) -DBOLTPACK_NET $(LINUX_GUI_ENC_CPPFLAGS) \
+	    test/linux_gui_enc_fixture.cpp $(LINUX_GUI_CORE_OBJS) $(LINUX_GUI_ENC_OBJS) \
+	    $(LINUX_GUI_BUILDDIR)/bp_net.o \
+	    $$(fltk-config --use-images --cxxflags --ldflags) \
+	    $(GUI_FAST_FLUFF_LDFLAGS) -o $(LINUX_GUI_BUILDDIR)/enc-fixture
+
+linux-gui-enc-test: enc-cli-test
+	$(MAKE) ENABLE_ENCRYPTION=1 linux-gui linux-gui-enc-fixture
+	python3 test/check_linux_gui_enc.py --fixture build/linux-gui-enc/enc-fixture \
+	    --gui build/linux-gui-enc/boltpack-gui --cli build/linux-enc/boltpack
 
 .PHONY: linux-gui-target-profile-test
 linux-gui-target-profile-test: modern linux-gui

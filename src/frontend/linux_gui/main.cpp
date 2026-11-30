@@ -1055,6 +1055,12 @@ static int g_fluff_multithread =
     0;
 #endif
 static int g_interchange_profile = 0;
+#ifdef BOLTPACK_ENCRYPTION
+/* Encrypted archives (experimental): the Create dialog's choices that are remembered.  Whether to encrypt is asked each time. */
+static int         g_enc_kind    = 0;        /* 0 password, 1 key file */
+static int         g_enc_profile = 1;        /* password strength: 0 fast, 1 standard, 2 strong */
+static std::string g_enc_keyfile;            /* the key file of the dialog (the path only) */
+#endif
 static int g_target_profile = TARGET_PROFILE_NONE;
 static int g_target_auto_rename = 0;
 
@@ -1252,7 +1258,7 @@ static void load_prefs()
     prefs_path_str(path, sizeof(path));
     FILE *f = fopen(path, "r");
     if (!f) return;
-    char line[128];
+    char line[1200];
     while (fgets(line, sizeof(line), f)) {
         int v;
         int w0, w1, w2, w3, w4, w5;
@@ -1263,6 +1269,16 @@ static void load_prefs()
         } else if (sscanf(line, "level=%d", &v) == 1) {
             if (v >= 0 && v <= 2)
                 g_compression_level = v;
+#ifdef BOLTPACK_ENCRYPTION
+        } else if (sscanf(line, "enc_kind=%d", &v) == 1) {
+            g_enc_kind = v == 1 ? 1 : 0;
+        } else if (sscanf(line, "enc_profile=%d", &v) == 1) {
+            if (v >= 0 && v <= 2) g_enc_profile = v;
+        } else if (strncmp(line, "enc_keyfile=", 12) == 0) {
+            g_enc_keyfile = line + 12;
+            while (!g_enc_keyfile.empty() && (g_enc_keyfile[g_enc_keyfile.size() - 1] == '\n' || g_enc_keyfile[g_enc_keyfile.size() - 1] == '\r'))
+                g_enc_keyfile.erase(g_enc_keyfile.size() - 1);
+#endif
         } else if (sscanf(line, "fluff_mt=%d", &v) == 1) {
             g_fluff_multithread = v ? 1 : 0;
         } else if (sscanf(line, "interchange_profile=%d", &v) == 1) {
@@ -1313,6 +1329,11 @@ static void save_prefs()
             g_compression_method, g_compression_level, g_fluff_multithread,
             g_interchange_profile, g_target_profile,
             g_target_auto_rename);
+#ifdef BOLTPACK_ENCRYPTION
+    fprintf(f, "enc_kind=%d\nenc_profile=%d\n", g_enc_kind, g_enc_profile);
+    if (!g_enc_keyfile.empty() && g_enc_keyfile.find('\n') == std::string::npos)
+        fprintf(f, "enc_keyfile=%s\n", g_enc_keyfile.c_str());
+#endif
     if (g_have_persisted_col_widths) {
         fprintf(f, "col_widths=%d,%d,%d,%d,%d,%d\n",
                 g_persisted_col_widths[0], g_persisted_col_widths[1],
@@ -1452,6 +1473,16 @@ static void destroy_progress_window(ProgressCtx *ctx)
 
 /* ---- compression dialog ----------------------------------------------- */
 
+#ifdef BOLTPACK_ENCRYPTION
+#include "gui_enc.h"
+#else
+#define gui_info                bp_archive_info_ex
+#define gui_list                bp_archive_list
+#define gui_test_progress       bp_archive_test_progress
+#define gui_extract_all_ex      bp_archive_extract_all_ex
+#define gui_finalize            bp_archive_finalize
+#endif
+
 struct CompDlgState {
     int             action;     /* CREATE_CANCEL / CREATE_SAVE / CREATE_SEND */
     int             method;
@@ -1475,6 +1506,14 @@ struct CompDlgState {
     Fl_Round_Button *level_btns[3];
 #ifdef BOLTPACK_FAST_FLUFF
     Fl_Check_Button *fast_fluff_btn;
+#endif
+#ifdef BOLTPACK_ENCRYPTION
+    Fl_Check_Button *enc_btn;
+    Fl_Choice       *enc_kind_ch;
+    Fl_Choice       *enc_prof_ch;
+    Fl_Input        *enc_key_in;
+    Fl_Button       *enc_browse;
+    Fl_Button       *enc_new;
 #endif
 };
 
@@ -1593,6 +1632,52 @@ static void cdlg_profile_cb(Fl_Widget *w, void *data)
     cdlg_update_level_labels(s);
 }
 
+#ifdef BOLTPACK_ENCRYPTION
+/* The Encryption section: Encrypt switches the compatibility profile off (an encrypted archive has none); the kind decides
+ * whether the strength or the key file is used. */
+static void cdlg_enc_update(CompDlgState *s)
+{
+    bool on = s->enc_btn->value() != 0;
+    bool key = s->enc_kind_ch->value() == 1;
+    if (on) {
+        s->profile_choice->value(profile_choice_index(0, TARGET_PROFILE_NONE));
+        cdlg_profile_cb(s->profile_choice, s);
+        s->profile_choice->deactivate();
+    } else {
+        s->profile_choice->activate();
+    }
+    if (on) s->enc_kind_ch->activate(); else s->enc_kind_ch->deactivate();
+    if (on && !key) s->enc_prof_ch->activate(); else s->enc_prof_ch->deactivate();
+    if (on && key) { s->enc_key_in->activate(); s->enc_browse->activate(); s->enc_new->activate(); }
+    else { s->enc_key_in->deactivate(); s->enc_browse->deactivate(); s->enc_new->deactivate(); }
+    s->win->redraw();
+}
+
+static void cdlg_enc_cb(Fl_Widget *, void *data)
+{
+    cdlg_enc_update((CompDlgState *)data);
+}
+
+static void cdlg_enc_browse_cb(Fl_Widget *, void *data)
+{
+    CompDlgState *s = (CompDlgState *)data;
+    std::string p = gui_choose_key_file("Key file", false);
+    if (!p.empty()) s->enc_key_in->value(p.c_str());
+}
+
+static void cdlg_enc_new_cb(Fl_Widget *, void *data)
+{
+    CompDlgState *s = (CompDlgState *)data;
+    std::string p = gui_choose_key_file("New key file (an existing file is never replaced)", true);
+    if (p.empty()) return;
+    if (gui_make_key_file(p) != 0) {
+        fl_alert("The key file could not be made (does it already exist?):\n%s", p.c_str());
+        return;
+    }
+    s->enc_key_in->value(p.c_str());
+}
+#endif
+
 static void cdlg_auto_rename_cb(Fl_Widget *w, void *data)
 {
     CompDlgState *s = (CompDlgState *)data;
@@ -1670,6 +1755,10 @@ static int show_compression_dialog()
     int auto_y          = profile_choice_y + 30;
     int note_y          = auto_y + 26;
     int H = note_y + 76;
+#ifdef BOLTPACK_ENCRYPTION
+    int enc_y = note_y + 38;
+    H += 112;
+#endif
     int cx = g_main_window ? g_main_window->x() + (g_main_window->w() - W) / 2 : 200;
     int cy = g_main_window ? g_main_window->y() + (g_main_window->h() - H) / 2 : 200;
     if (cx + W > Fl::w()) cx = Fl::w() - W;
@@ -1791,6 +1880,33 @@ static int show_compression_dialog()
         s.target_note->labelsize(11);
     }
 
+#ifdef BOLTPACK_ENCRYPTION
+    {
+        Fl_Box *el = new Fl_Box(10, enc_y, W - 20, 18, "Encryption (experimental)");
+        el->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE);
+        el->labelfont(FL_HELVETICA_BOLD);
+        s.enc_btn = new Fl_Check_Button(18, enc_y + 20, W - 28, 22, "Encrypt the archive");
+        s.enc_btn->callback(cdlg_enc_cb, &s);
+        s.enc_kind_ch = new Fl_Choice(18, enc_y + 46, 120, 24);
+        s.enc_kind_ch->add("Password");
+        s.enc_kind_ch->add("Key file");
+        s.enc_kind_ch->value(g_enc_kind);
+        s.enc_kind_ch->callback(cdlg_enc_cb, &s);
+        s.enc_prof_ch = new Fl_Choice(146, enc_y + 46, W - 164, 24);
+        s.enc_prof_ch->add("Fast (19 MiB of memory)");
+        s.enc_prof_ch->add("Standard (64 MiB)");
+        s.enc_prof_ch->add("Strong (256 MiB)");
+        s.enc_prof_ch->value(g_enc_profile);
+        s.enc_key_in = new Fl_Input(18, enc_y + 78, W - 150, 24);
+        s.enc_key_in->value(g_enc_keyfile.c_str());
+        s.enc_browse = new Fl_Button(W - 126, enc_y + 78, 56, 24, "Browse");
+        s.enc_browse->callback(cdlg_enc_browse_cb, &s);
+        s.enc_new = new Fl_Button(W - 64, enc_y + 78, 54, 24, "New...");
+        s.enc_new->callback(cdlg_enc_new_cb, &s);
+        cdlg_enc_update(&s);
+    }
+#endif
+
     /* apply initial labels / visibility based on current method */
     cdlg_update_level_labels(&s);
 
@@ -1820,6 +1936,12 @@ static int show_compression_dialog()
         Fl::wait();
 
     int action = s.action;
+#ifdef BOLTPACK_ENCRYPTION
+    bool enc_on = s.enc_btn->value() != 0;
+    int enc_kind = s.enc_kind_ch->value() == 1 ? 1 : 0;
+    int enc_prof = s.enc_prof_ch->value() >= 0 ? s.enc_prof_ch->value() : 1;
+    std::string enc_key = s.enc_key_in->value();
+#endif
     delete s.win;
 
     if (action != CREATE_CANCEL) {
@@ -1830,6 +1952,12 @@ static int show_compression_dialog()
         g_target_auto_rename = s.target_auto_rename;
 #ifdef BOLTPACK_FAST_FLUFF
         g_fluff_multithread  = s.fast_fluff;
+#endif
+#ifdef BOLTPACK_ENCRYPTION
+        g_encrypt_on  = enc_on;
+        g_enc_kind    = enc_kind;
+        g_enc_profile = enc_prof;
+        g_enc_keyfile = enc_key;
 #endif
         save_prefs();
     }
@@ -1896,12 +2024,13 @@ static int list_cb(const bp_entry_t *entry, void *user_data)
 
 /* ---- open archive ------------------------------------------------------ */
 
-static void do_open_archive(const char *path)
+/* Open an archive and show it; false (nothing changed on screen) if that did not work. */
+static bool open_archive_try(const char *path)
 {
     FILE *fp = fopen(path, "rb");
     if (!fp) {
         fl_alert("Cannot open file:\n%s", path);
-        return;
+        return false;
     }
 
     bp_io_t io;
@@ -1910,30 +2039,62 @@ static void do_open_archive(const char *path)
     bp_archive_info_t info;
     memset(&info, 0, sizeof(info));
     bp_uint32 sidecars = 0;
-    int rc = bp_archive_info_ex(&io, &info, &sidecars);
+#ifdef BOLTPACK_ENCRYPTION
+    g_prompt_name = path;
+#endif
+    int rc = gui_info(&io, &info, &sidecars);
     if (rc != BP_OK) {
         fclose(fp);
-        fl_alert("Error reading archive:\n%s", bp_strerror(rc));
-        return;
+        if (rc != BP_ERR_ABORTED)
+            fl_alert("Error reading archive:\n%s", bp_strerror(rc));
+        return false;
     }
 
     /* list entries */
     g_entries.clear();
     fseeko(fp, 0, SEEK_SET);
-    rc = bp_archive_list(&io, list_cb, NULL);
+    rc = gui_list(&io, list_cb, NULL);
     fclose(fp);
 
     if (rc != BP_OK) {
         g_entries.clear();
         fl_alert("Error listing archive:\n%s", bp_strerror(rc));
-        return;
+        return false;
     }
 
     g_archive_path = path;
     g_info = info;
     g_sidecars = sidecars;
     g_archive_open = true;
+#ifdef BOLTPACK_ENCRYPTION
+    if (g_sec.have) g_sec_path = path;
+#endif
     update_ui();
+    return true;
+}
+
+static void do_open_archive(const char *path)
+{
+#ifdef BOLTPACK_ENCRYPTION
+    /* The secret of the archive on screen survives a failed or cancelled open of another: it is put aside, the secret typed or made
+     * for this very archive is kept, any other is dropped, and the one put aside comes back if the open did not work. */
+    GuiSecret aside = g_sec;
+    std::string aside_path = g_sec_path;
+    if (g_sec_path != path) {
+        bp_wipe(g_sec.bytes, (bp_uint32)sizeof g_sec.bytes);
+        g_sec.len = 0;
+        g_sec.have = false;
+        g_sec.kind = 0;
+        g_sec_path.clear();
+    }
+    if (!open_archive_try(path)) {
+        g_sec = aside;
+        g_sec_path = aside_path;
+    }
+    bp_wipe(&aside, (bp_uint32)sizeof aside);
+#else
+    open_archive_try(path);
+#endif
 }
 
 /* ---- close archive ----------------------------------------------------- */
@@ -2022,8 +2183,8 @@ static void validate_worker(ValidateWork *w)
     bp_io_t io;
     bp_io_from_file(&io, fp);
 
-    w->result = bp_archive_test_progress(&io, validate_cb, &w->vctx,
-                                         validate_progress_cb, &w->vctx);
+    w->result = gui_test_progress(&io, validate_cb, &w->vctx,
+                                  validate_progress_cb, &w->vctx);
     fclose(fp);
 
     if (w->vctx.progress)
@@ -2180,6 +2341,9 @@ static void do_info()
 
 static void do_close_archive()
 {
+#ifdef BOLTPACK_ENCRYPTION
+    gui_sec_wipe();
+#endif
     g_entries.clear();
     g_archive_path.clear();
     memset(&g_info, 0, sizeof(g_info));
@@ -2804,7 +2968,7 @@ static int extract_run(bp_io_t *archive_io, ExtractCtx *ctx,
     /* Reject unsafe or conflicting primary paths before mkdirs() can create
        the selected destination root or any output beneath it. */
     memset(&preflight, 0, sizeof(preflight));
-    rc = bp_archive_list(archive_io,
+    rc = gui_list(archive_io,
         [](const bp_entry_t *entry, void *user_data) -> int {
             GuiExtractPreflight *state = (GuiExtractPreflight *)user_data;
             int result;
@@ -2831,8 +2995,8 @@ static int extract_run(bp_io_t *archive_io, ExtractCtx *ctx,
 
     rc = extract_open_root(ctx);
     if (rc != BP_OK) return rc;
-    rc = bp_archive_extract_all_ex(archive_io, extract_open_cb,
-                                   extract_done_cb, progress_fn, ctx);
+    rc = gui_extract_all_ex(archive_io, extract_open_cb,
+                            extract_done_cb, progress_fn, ctx);
     if ((rc == BP_OK || rc == BP_ERR_PARTIAL) && ctx->open_error != BP_OK)
         rc = ctx->open_error;
     dir_rc = extract_finish_directories(
@@ -2858,6 +3022,12 @@ static int gui_extract_io(bp_io_t *aio, const char *out_dir, int force,
 {
     ExtractCtx ctx;
     (void)ud;
+#ifdef BOLTPACK_ENCRYPTION
+    {   /* This runs on the receive window's thread: it has no secret of its own and must not use (or race on) the one of the open archive. */
+        int kdf;
+        if (gui_enc_peek(aio, &kdf) == 8) return BP_ERR_PASSWORD;
+    }
+#endif
     ctx.dest_dir = (out_dir && *out_dir) ? out_dir : ".";
     ctx.progress = NULL;
     ctx.mode     = EXTRACT_KEEP_FOLDERS;
@@ -3056,6 +3226,7 @@ struct CreateWork {
     bool                     target_auto_rename;
     bool                     use_fast_fluff;
     bool                     security_attrs = false;
+    bool                     encrypt = false;   /* an encrypted archive (format 8), with the secret in g_sec */
     unsigned long            preservation_warnings = 0;
     int                      result;
 };
@@ -3362,6 +3533,18 @@ static void create_worker(CreateWork *w)
         }
     }
 
+#ifdef BOLTPACK_ENCRYPTION
+    if (w->encrypt && (interchange || profile != TARGET_PROFILE_NONE))
+        rc = BP_ERR_INVALID_ARG;          /* an encrypted archive has no compatibility profile */
+    if (rc == BP_OK && w->encrypt && !g_sec.have)
+        rc = BP_ERR_PASSWORD;
+    if (rc == BP_OK && w->encrypt) {
+        int mlevel = method == BP_METHOD_BOLTLZ ? (w->level == 0 ? 1 : 2)
+                   : (method == BP_METHOD_FLUFF ? fluff_gui_level(w->level) : 0);
+        rc = gui_enc_open_writer(&io, method, mlevel, block_size);
+        g_enc_pctx = w->pctx;
+    } else
+#endif
     if (rc == BP_OK) {
         if (interchange)
             rc = bp_archive_create_profile(&ar, &io, BP_PROFILE_INTERCHANGE_1);
@@ -3400,7 +3583,9 @@ static void create_worker(CreateWork *w)
             free_job_list(&jobs);
         } else {
 #ifdef BOLTPACK_FAST_FLUFF
-        if (method == BP_METHOD_FLUFF && w->use_fast_fluff) {
+        if (w->encrypt) {
+            /* the encrypted writer is sequential */
+        } else if (method == BP_METHOD_FLUFF && w->use_fast_fluff) {
             int nthreads = fast_fluff_thread_count();
             if (nthreads > 1)
                 bp_set_fast_fluff(&ar, nthreads);
@@ -3428,7 +3613,7 @@ static void create_worker(CreateWork *w)
         }
 
         if (rc == BP_OK)
-            rc = bp_archive_finalize(&ar);
+            rc = gui_finalize(&ar);
         if (rc == BP_OK &&
             (profile == TARGET_PROFILE_LINUX_MINI ||
              profile == TARGET_PROFILE_CPM86_83)) {
@@ -3443,6 +3628,10 @@ static void create_worker(CreateWork *w)
         }
     }
     bp_archive_close(&ar);
+#ifdef BOLTPACK_ENCRYPTION
+    gui_enc_abandon();
+    g_enc_pctx = NULL;
+#endif
     if (rc == BP_OK && fflush(fp) != 0)
         rc = BP_ERR_IO;
     if (rc == BP_OK && fsync(fileno(fp)) != 0)
@@ -3690,6 +3879,10 @@ static void create_and_send(const std::vector<std::string> &input_files)
     std::string target;
     if (!show_listener_picker(target))
         return;
+#ifdef BOLTPACK_ENCRYPTION
+    GuiSecretGuard secret_guard;      /* the new secret goes when this function ends; the one of the archive on screen comes back */
+    if (g_encrypt_on && !gui_enc_new_secret()) return;
+#endif
 
     /* sensible archive name from the first input (so the receiver sees it) */
     std::string name;
@@ -3731,6 +3924,9 @@ static void create_and_send(const std::vector<std::string> &input_files)
     work.target_auto_rename = (g_target_auto_rename != 0);
     work.use_fast_fluff = (g_fluff_multithread != 0);
     work.security_attrs = g_security_attrs_setting != 0;
+#ifdef BOLTPACK_ENCRYPTION
+    work.encrypt     = g_encrypt_on;
+#endif
     work.result      = BP_OK;
 
     std::thread worker(create_worker, &work);
@@ -3936,6 +4132,10 @@ static void create_to_save(const std::vector<std::string> &input_files)
         return;
     }
 
+#ifdef BOLTPACK_ENCRYPTION
+    GuiSecretGuard secret_guard;      /* the secret of the archive on screen comes back unless the new one is opened */
+    if (g_encrypt_on && !gui_enc_new_secret()) return;
+#endif
     std::string stage_path;
     FILE *stage_fp = NULL;
     if (create_sibling_archive_stage(out_path,
@@ -3971,6 +4171,9 @@ static void create_to_save(const std::vector<std::string> &input_files)
     work.target_auto_rename = (g_target_auto_rename != 0);
     work.use_fast_fluff = (g_fluff_multithread != 0);
     work.security_attrs = g_security_attrs_setting != 0;
+#ifdef BOLTPACK_ENCRYPTION
+    work.encrypt     = g_encrypt_on;
+#endif
     work.result      = BP_OK;
 
     std::thread worker(create_worker, &work);
@@ -3997,7 +4200,13 @@ static void create_to_save(const std::vector<std::string> &input_files)
                                                        target_exists,
                                                        target_exists ? &target_stat : NULL);
         if (publish_rc == 0) {
+#ifdef BOLTPACK_ENCRYPTION
+            if (g_sec.have) g_sec_path = out_path;     /* opened below without asking again */
+#endif
             do_open_archive(out_path.c_str());
+#ifdef BOLTPACK_ENCRYPTION
+            if (g_archive_open && g_archive_path == out_path) secret_guard.release();
+#endif
             if (work.preservation_warnings)
                 fl_alert("Archive created.\n%lu attributes or special files could not be stored.",
                          work.preservation_warnings);
