@@ -510,6 +510,27 @@ static int enc_derive(bp_keys *out, bp_uint8 verifier[16], const bp_keyparams *k
     return rc;
 }
 
+/* table_size / (3 + ENC_REC_TAIL) = table_size / 66 (a record has at least a 2-byte length, one name byte and the fixed tail), in 64 bits,
+ * saturated at 2^32 - 1: 2^32 = 66 * 65,075,262 + 4. */
+static bp_uint32 enc_max_entries(bp_uint64 size)
+{
+    bp_uint32 hi = size.hi, lo = size.lo, q, q2;
+    if (hi >= 66U) return 0xFFFFFFFFUL;
+    q = hi * 65075262UL;                                   /* at most 65 * 65,075,262, below 2^32 */
+    q2 = lo / 66U + (hi * 4U + lo % 66U) / 66U;
+    if (q > 0xFFFFFFFFUL - q2) return 0xFFFFFFFFUL;
+    return q + q2;
+}
+
+#ifdef BP_CRYPTO_TESTING
+bp_uint32 bp_enc_test_max_entries(bp_uint32 hi, bp_uint32 lo)
+{
+    bp_uint64 v;
+    v.hi = hi; v.lo = lo;
+    return enc_max_entries(v);
+}
+#endif
+
 static int enc_open_set(encr_t *r)
 {
     bp_uint8 e[16 + 16 + 16 + ENC_ENDREC + 8];
@@ -589,7 +610,7 @@ static int enc_open_set(encr_t *r)
         return BP_ERR_CORRUPT;
     if (r->table_volume == r->last && bp_u64_cmp(r->table_offset, off) >= 0) return BP_ERR_CORRUPT;
     /* every record is at least 66 bytes: the count is bounded by the (authenticated) table size */
-    if (r->table_size.hi == 0 && r->entry_count > r->table_size.lo / (3U + ENC_REC_TAIL)) return BP_ERR_CORRUPT;
+    if (r->entry_count > enc_max_entries(r->table_size)) return BP_ERR_CORRUPT;
     return BP_OK;
 }
 

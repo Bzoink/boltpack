@@ -736,7 +736,7 @@ static int win_publish_archive_stage(const char *target, const char *temporary,
 
     temporary_len = strlen(temporary);
     if (temporary_len < 4 || temporary_len + 1 > backup_size ||
-        strcmp(temporary + temporary_len - 4, ".tmp") != 0) {
+        _stricmp(temporary + temporary_len - 4, ".tmp") != 0) {     /* GetTempFileName documents ".TMP"; Wine gives ".tmp" */
         SetLastError(ERROR_FILENAME_EXCED_RANGE);
         return 0;
     }
@@ -988,12 +988,13 @@ static int ends_with_sep(const char *s)
 static void path_join(char *buf, size_t bufsize, const char *dir,
                       const char *name)
 {
-    (void)bufsize;
+    if (bufsize == 0) return;
     if (ends_with_sep(dir)) {
-        sprintf(buf, "%s%s", dir, name);
+        _snprintf(buf, bufsize, "%s%s", dir, name);
     } else {
-        sprintf(buf, "%s/%s", dir, name);
+        _snprintf(buf, bufsize, "%s/%s", dir, name);
     }
+    buf[bufsize - 1] = '\0';      /* _snprintf does not terminate a truncated result */
 }
 
 /* strip leading "./" or ".\" */

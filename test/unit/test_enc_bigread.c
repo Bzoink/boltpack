@@ -57,6 +57,20 @@ int main(void)
         if (g_max_req > bs) { printf("FAIL method %u: asked its input for %lu bytes with %lu-byte blocks\n", m, (unsigned long)g_max_req, (unsigned long)bs); fails++; }
         bp_enc_close(w);
     }
+    {   /* the entry_count bound of a table_size is table_size / 66 in 64 bits, saturated at 2^32 - 1 (a review found it applied only below 4 GiB) */
+        static const bp_uint32 his[] = { 0, 1, 2, 5, 30, 64, 65, 66, 67, 100, 0x7FFFFFFFUL, 0xFFFFFFFFUL };
+        static const bp_uint32 los[] = { 0, 1, 65, 66, 67, 0x12345678UL, 0x7FFFFFFFUL, 0xFFFFFFFFUL };
+        unsigned a, b;
+        for (a = 0; a < sizeof his / sizeof his[0]; a++)
+            for (b = 0; b < sizeof los / sizeof los[0]; b++) {
+                unsigned long long v = ((unsigned long long)his[a] << 32) | los[b], q = v / 66ULL;
+                bp_uint32 want = q > 0xFFFFFFFFULL ? 0xFFFFFFFFUL : (bp_uint32)q;
+                if (bp_enc_test_max_entries(his[a], los[b]) != want) {
+                    printf("FAIL entry bound for table_size %lu:%lu\n", (unsigned long)his[a], (unsigned long)los[b]);
+                    fails++;
+                }
+            }
+    }
     printf("test_enc_bigread: %u failed\n", fails);
     return fails ? 1 : 0;
 }

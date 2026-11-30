@@ -263,7 +263,7 @@ static int enc_prompt(const char *prompt, char *buf, size_t cap)
     DWORD mode, got = 0;
     static wchar_t w[2200];
     BOOL read_ok;
-    int bytes, ok = 0;
+    int bytes, ok = 0, big = 0;
     size_t n;
 
     if (h == INVALID_HANDLE_VALUE || h == NULL || !GetConsoleMode(h, &mode)) return -1;
@@ -290,11 +290,12 @@ static int enc_prompt(const char *prompt, char *buf, size_t cap)
         if (n > 0) {
             bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, (int)n, buf, (int)cap - 1, NULL, NULL);
             if (bytes > 0 && memchr(buf, 0, (size_t)bytes) == NULL) { buf[bytes] = '\0'; ok = 1; }
+            else if (bytes == 0 && GetLastError() == ERROR_INSUFFICIENT_BUFFER) big = 1;
         }
     }
     bp_wipe(w, (bp_uint32)sizeof w);
     if (!ok) buf[0] = '\0';
-    return ok ? 0 : -1;
+    return ok ? 0 : (big ? -2 : -1);
 }
 
 #else  /* POSIX */
@@ -327,7 +328,7 @@ static int enc_prompt(const char *prompt, char *buf, size_t cap)
     int fd = open("/dev/tty", O_RDWR | O_NOCTTY);
     struct termios oldt, newt;
     size_t n = 0;
-    int have_t = 0, ok = 0;
+    int have_t = 0, ok = 0, big = 0;
 
     if (fd < 0) {
         if (!isatty(0)) return -1;
@@ -355,11 +356,13 @@ static int enc_prompt(const char *prompt, char *buf, size_t cap)
         if (c == '\0') { n = 0; ok = 0; break; }      /* a NUL cannot be part of a password (and would cut it short later) */
         if (c != '\r') buf[n++] = c;
     }
+    if (!ok && n + 1 >= cap) big = 1;      /* the line did not fit: say so, not "wrong password" */
     buf[n] = '\0';
     if (have_t) tcsetattr(fd, TCSAFLUSH, &oldt);
     if (write(fd == 0 ? 2 : fd, "\n", 1) < 0) { /* nothing to do */ }
     if (fd != 0) close(fd);
-    return ok ? 0 : -1;
+    if (!ok) bp_wipe(buf, (bp_uint32)cap);
+    return ok ? 0 : (big ? -2 : -1);
 }
 
 #endif
@@ -507,7 +510,9 @@ static int enc_prompt_secret(int confirm)
     bp_uint32 olen = 0;
     int rc;
 
-    if (enc_prompt("Password: ", line, sizeof line) != 0) return -1;
+    rc = enc_prompt("Password: ", line, sizeof line);
+    if (rc == -2) { fprintf(stderr, "boltpack: the password is not acceptable: longer than 1,024 bytes\n"); return -2; }
+    if (rc != 0) return -1;
     if (confirm) {
         if (enc_prompt("Repeat password: ", again, sizeof again) != 0 || strcmp(line, again) != 0) {
             bp_wipe(line, (bp_uint32)sizeof line);
@@ -942,33 +947,52 @@ static int cmd_keygen(const char *path, int force)
     text[64] = '\n';
 #ifdef _WIN32
     {   /* binary, so the file is the same 65 bytes as the one made on Linux; no mode 0600 here, the file inherits the
-         * ACL of its directory */
-        wchar_t *wp = enc_widen(path);
+         * ACL of its directory.  With --force the new key is written to FILE.new<pid> and moved over the old one only after it
+         * was written and closed, so a failure leaves the old key (the only secret protecting its archives) where it was. */
+        char tmp[4096];
+        const char *target = path;
+        wchar_t *wp, *wt = NULL;
         HANDLE h;
         DWORD wrote = 0;
         int ok;
-        h = wp == NULL ? INVALID_HANDLE_VALUE
-                       : CreateFileW(wp, GENERIC_WRITE, 0, NULL, force ? CREATE_ALWAYS : CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (force) {
+            if (strlen(path) + 24 > sizeof tmp) {
+                fprintf(stderr, "boltpack: the key file name is too long\n");
+                bp_wipe(key, (bp_uint32)sizeof key);
+                bp_wipe(text, (bp_uint32)sizeof text);
+                return 1;
+            }
+            sprintf(tmp, "%s.new%lu", path, (unsigned long)GetCurrentProcessId());
+            target = tmp;
+        }
+        wp = enc_widen(path);
+        wt = force ? enc_widen(tmp) : NULL;
+        h = (wp == NULL || (force && wt == NULL)) ? INVALID_HANDLE_VALUE
+                       : CreateFileW(force ? wt : wp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
         if (h == INVALID_HANDLE_VALUE) {
             DWORD e = GetLastError();
-            fprintf(stderr, "boltpack: cannot create %s: error %lu%s\n", path, (unsigned long)e,
-                    (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS) ? " (use --force to replace it)" : "");
+            fprintf(stderr, "boltpack: cannot create %s: error %lu%s\n", target, (unsigned long)e,
+                    (!force && (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS)) ? " (use --force to replace it)" : "");
             free(wp);
+            free(wt);
             bp_wipe(key, (bp_uint32)sizeof key);
             bp_wipe(text, (bp_uint32)sizeof text);
             return 1;
         }
         ok = WriteFile(h, text, 65, &wrote, NULL) && wrote == 65;
         ok = CloseHandle(h) && ok;
+        if (ok && force) ok = MoveFileExW(wt, wp, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
         if (!ok) {
             fprintf(stderr, "boltpack: cannot write %s: error %lu\n", path, (unsigned long)GetLastError());
-            DeleteFileW(wp);
+            DeleteFileW(force ? wt : wp);      /* only the file this run created, never the old key */
             free(wp);
+            free(wt);
             bp_wipe(key, (bp_uint32)sizeof key);
             bp_wipe(text, (bp_uint32)sizeof text);
             return 1;
         }
         free(wp);
+        free(wt);
     }
 #else
     {   /* Always a new file with mode 0600: with --force it is written beside the old one and renamed over it, so an old file's
@@ -976,7 +1000,12 @@ static int cmd_keygen(const char *path, int force)
         char tmp[4096];
         const char *target = path;
         if (force) {
-            if (strlen(path) + 24 > sizeof tmp) { fprintf(stderr, "boltpack: the key file name is too long\n"); return 1; }
+            if (strlen(path) + 24 > sizeof tmp) {
+                fprintf(stderr, "boltpack: the key file name is too long\n");
+                bp_wipe(key, (bp_uint32)sizeof key);
+                bp_wipe(text, (bp_uint32)sizeof text);
+                return 1;
+            }
             sprintf(tmp, "%s.new%lu", path, (unsigned long)getpid());
             target = tmp;
         }
@@ -987,12 +1016,16 @@ static int cmd_keygen(const char *path, int force)
             bp_wipe(text, (bp_uint32)sizeof text);
             return 1;
         }
-        if (write(fd, text, 65) != 65 || close(fd) != 0 || (force && rename(tmp, path) != 0)) {
-            fprintf(stderr, "boltpack: cannot write %s: %s\n", path, strerror(errno));
-            unlink(target);
-            bp_wipe(key, (bp_uint32)sizeof key);
-            bp_wipe(text, (bp_uint32)sizeof text);
-            return 1;
+        {
+            int wr_ok = write(fd, text, 65) == 65;
+            int cl_ok = close(fd) == 0;         /* always closed, also after a failed write */
+            if (!(wr_ok && cl_ok && (!force || rename(tmp, path) == 0))) {
+                fprintf(stderr, "boltpack: cannot write %s: %s\n", path, strerror(errno));
+                unlink(target);
+                bp_wipe(key, (bp_uint32)sizeof key);
+                bp_wipe(text, (bp_uint32)sizeof text);
+                return 1;
+            }
         }
     }
 #endif

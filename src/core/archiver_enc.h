@@ -68,6 +68,7 @@ int bp_enc_test_volumes(const bp_volume_source_t *src, const bp_enc_params_t *pa
  * several times runs the key derivation once; this forgets it (wipes it).  Call it when the secret is no longer needed. */
 void bp_enc_forget_keys(void);
 #ifdef BP_CRYPTO_TESTING
+bp_uint32 bp_enc_test_max_entries(bp_uint32 hi, bp_uint32 lo);   /* tests: the entry_count bound for a table_size */
 unsigned bp_enc_test_kdf_runs(void);      /* tests: how many key derivations have really run */
 #endif
 
