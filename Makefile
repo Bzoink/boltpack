@@ -3744,7 +3744,7 @@ win64-gui-dll:
 	@echo "  OK    $(WIN64_DLL_BUILDDIR)/boltpack_core.dll"
 
 # ---- macOS Cocoa GUI (ARM64 via osxcross) ----
-MACOSX_GUI_BUILDDIR = build/macosx-gui
+MACOSX_GUI_BUILDDIR = build/macosx-gui$(if $(filter 1,$(ENABLE_ENCRYPTION)),-enc,)
 
 # ---- macOS legacy Cocoa GUI (10.5 PPC / 10.5-10.8 Intel) ----
 MACOSX_LEGACY_GUI_PPC_BUILDDIR = build/macosx-legacy-gui-ppc
@@ -3777,19 +3777,39 @@ macosx-legacy-gui-intel:
 	@echo "  OK    $(MACOSX_LEGACY_GUI_INTEL_BUILDDIR)/BoltPack.app"
 
 .PHONY: macosx-gui
-macosx-gui:
+macosx-gui: $(MACOSX_ENC_OBJS)
 	mkdir -p $(MACOSX_GUI_BUILDDIR)
 	arm64-apple-macosx11-clang $(GUI_FAST_FLUFF_CFLAGS) \
 	    -c $(COREDIR)/fluff_fast.c \
 	    -o $(MACOSX_GUI_BUILDDIR)/fluff_fast.o
 	arm64-apple-macosx11-clang -ObjC -fobjc-arc \
-	    $(GUI_CORE_FLAGS) $(GUI_FAST_FLUFF_CPPFLAGS) \
+	    $(GUI_CORE_FLAGS) $(GUI_FAST_FLUFF_CPPFLAGS) $(MACOSX_ENC_CPPFLAGS) \
 	    $(GUI_CORE_SRCS) \
-	    $(MACOSX_GUI_BUILDDIR)/fluff_fast.o \
+	    $(MACOSX_GUI_BUILDDIR)/fluff_fast.o $(MACOSX_ENC_OBJS) \
 	    src/frontend/macosx_gui/main.m \
 	    -framework Cocoa $(GUI_FAST_FLUFF_LDFLAGS) \
 	    -o $(MACOSX_GUI_BUILDDIR)/BoltPack
 	@echo "  OK    $(MACOSX_GUI_BUILDDIR)/BoltPack"
+
+# The plain-C part of the encrypting macOS GUI (src/frontend/macosx_gui/gui_enc_mac.h) built and run on this host against the Linux command
+# line, in both directions, with the headless checks of check_linux_gui_enc.py.  The Cocoa side (main.m) cannot be built here.
+.PHONY: macosx-gui-enc-core-test
+macosx-gui-enc-core-test: enc-cli-test
+	mkdir -p build/macosx-gui-enc-core
+	$(CC) -std=gnu99 -O2 -Wall -Wextra -Wno-unused-function -DBP_CRYPTO_S1 -DBP_ENC_CODECS -DBOLTPACK_ENCRYPTION \
+	    -I$(COREDIR) -Isrc/frontend/macosx_gui test/macosx_gui_enc_tool.c \
+	    $(COREDIR)/archiver.c $(COREDIR)/compress.c $(COREDIR)/boltlite.c $(COREDIR)/fluff.c $(COREDIR)/bp_codepage.c \
+	    $(BOLTLZDIR)/boltlz.c $(COREDIR)/archive_any.c $(COREDIR)/archiver_enc.c \
+	    $(CRYPTODIR)/bp_cutil.c $(CRYPTODIR)/bp_crypto.c $(CRYPTODIR)/bp_entropy.c $(CRYPTODIR)/bp_entropy_os_posix.c \
+	    $(CRYPTODIR)/bp_ascon_c89.c $(CRYPTODIR)/bp_password.c $(CRYPTODIR)/bp_s1.c $(CRYPTODIR)/vendor/monocypher/monocypher.c \
+	    -lm -o build/macosx-gui-enc-core/tool
+	python3 -I test/check_linux_gui_enc.py --fixture build/macosx-gui-enc-core/tool --gui /nonexistent \
+	    --cli build/linux-enc/boltpack --no-gui --no-netx
+	printf 'a password' > build/macosx-gui-enc-core/pw_a.txt
+	printf 'another password' > build/macosx-gui-enc-core/pw_b.txt
+	echo data > build/macosx-gui-enc-core/f.txt
+	(cd build/macosx-gui-enc-core && printf 'a password\n' > pw_a_nl.txt && ../linux-enc/boltpack create --encrypt --kdf-profile fast --password-file pw_a_nl.txt a.bolt f.txt >/dev/null)
+	build/macosx-gui-enc-core/tool secrets build/macosx-gui-enc-core/a.bolt build/macosx-gui-enc-core/pw_a.txt build/macosx-gui-enc-core/pw_b.txt
 
 # ---- Atari GEM GUI (68k via Riviere's cross-toolchain) ----
 ATARI_GUI_BUILDDIR = $(ATARI_BUILDDIR)

@@ -72,14 +72,14 @@ write_build_notes() {
             build_cmd="sh scripts/macos/build-native.sh intel"
             requirements="- Xcode or Apple command line developer tools installed.\n- A C compiler for the CLI build and an Objective-C compiler for the Cocoa GUI."
             outputs="- CLI: build/macosx-intel/boltpack\n- Cocoa GUI app: build/macosx-gui-intel/BoltPack.app"
-            notes="- This kit carries the modern 10.9+ Cocoa GUI sources, not the pre-10.9 legacy app.\n- Use the separate source-macosx-legacy-gui kit for Intel Mac OS X 10.5-10.8 GUI builds.\n- GUI builds now produce Finder-launchable .app bundles.\n- Set BUILD_GUI=0 to skip the modern Cocoa GUI build.\n- Override the CLI compiler with CC=... and the Objective-C compiler with OBJC=... if needed.\n- Add extra flags with CFLAGS=... and GUI_CFLAGS=...."
+            notes="- EXPERIMENTAL, never built on a Mac by its author: ENABLE_ENCRYPTION=1 sh scripts/macos/build-native.sh intel builds the same CLI and Cocoa GUI with encrypted archives (results in build/macosx-intel-enc and build/macosx-gui-intel-enc); see docs/encryption.md for what to try and what is untested.\n- This kit carries the modern 10.9+ Cocoa GUI sources, not the pre-10.9 legacy app.\n- Use the separate source-macosx-legacy-gui kit for Intel Mac OS X 10.5-10.8 GUI builds.\n- GUI builds now produce Finder-launchable .app bundles.\n- Set BUILD_GUI=0 to skip the modern Cocoa GUI build.\n- Override the CLI compiler with CC=... and the Objective-C compiler with OBJC=... if needed.\n- Add extra flags with CFLAGS=... and GUI_CFLAGS=...."
             ;;
         macosx-arm64)
             target_label="Apple Silicon macOS 11+"
             build_cmd="sh scripts/macos/build-native.sh arm64"
             requirements="- Xcode or Apple command line developer tools installed.\n- A C compiler for the CLI build and an Objective-C compiler for the Cocoa GUI."
             outputs="- CLI: build/macosx-arm64/boltpack\n- Cocoa GUI app: build/macosx-gui-arm64/BoltPack.app"
-            notes="- This kit carries the modern 10.9+ Cocoa GUI sources.\n- GUI builds now produce Finder-launchable .app bundles.\n- Set BUILD_GUI=0 to skip the Cocoa GUI build.\n- Override the CLI compiler with CC=... and the Objective-C compiler with OBJC=... if needed.\n- Add extra flags with CFLAGS=... and GUI_CFLAGS=...."
+            notes="- EXPERIMENTAL, never built on a Mac by its author: ENABLE_ENCRYPTION=1 sh scripts/macos/build-native.sh arm64 builds the same CLI and Cocoa GUI with encrypted archives (results in build/macosx-arm64-enc and build/macosx-gui-arm64-enc); see docs/encryption.md for what to try and what is untested.\n- This kit carries the modern 10.9+ Cocoa GUI sources.\n- GUI builds now produce Finder-launchable .app bundles.\n- Set BUILD_GUI=0 to skip the Cocoa GUI build.\n- Override the CLI compiler with CC=... and the Objective-C compiler with OBJC=... if needed.\n- Add extra flags with CFLAGS=... and GUI_CFLAGS=...."
             ;;
         *)
             return 1
@@ -141,6 +141,7 @@ stage_common() {
             "$kitdir/resources/pics/boltpack_icon.icns"
     fi
     copy_file "$PROJROOT/docs/BUILD.md" "$kitdir/docs/BUILD.md"
+    copy_file "$PROJROOT/docs/encryption.md" "$kitdir/docs/encryption.md"
     copy_file "$PROJROOT/docs/frontends.md" "$kitdir/docs/frontends.md"
     copy_file "$PROJROOT/docs/portability.md" "$kitdir/docs/portability.md"
     copy_file "$PROJROOT/RELEASE-NOTES.md" "$kitdir/RELEASE-NOTES.md"

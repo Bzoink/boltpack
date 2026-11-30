@@ -31,6 +31,8 @@ Environment:
     LEGACY_GUI_CFLAGS Extra legacy Cocoa GUI compiler flags
     LEGACY_INTEL_ARCH Intel arch for legacy GUI build (default: i386)
     BUILD_GUI         Set to 0 to skip the Cocoa GUI for intel/arm64
+    ENABLE_ENCRYPTION Set to 1 to build the experimental encrypted-archive (format 8) support into the CLI and the modern
+                      Cocoa GUI (not the legacy GUIs, not PowerPC).  The results go to build/...-enc.  See docs/encryption.md.
 
 Notes:
     - The modern Cocoa GUI is only built when src/frontend/macosx_gui/main.m is present.
@@ -113,6 +115,30 @@ EOF
     printf 'APPL????' > "$bundle_dir/Contents/PkgInfo"
 }
 
+# Encrypted archives (ENABLE_ENCRYPTION=1, experimental): the format 8 reader and writer, the dispatcher and the crypto layer, built as
+# objects in $outdir/enc.  The S1 suite (passwords, XChaCha20-Poly1305) is C99; the rest of the encryption code is strict C89.
+ENC_NAMES="archive_any archiver_enc bp_cutil bp_crypto bp_entropy bp_entropy_os_posix bp_ascon_c89 bp_password bp_s1 monocypher"
+
+build_enc_objs() {
+    arch_flag="$1"
+    outdir="$2"
+    objdir="$outdir/enc"
+    ENC_OBJS=""
+    [ "$ENABLE_ENCRYPTION" = "1" ] || return 0
+    mkdir -p "$objdir"
+    for f in archive_any archiver_enc; do
+        "$COMPILER" -ansi -pedantic -Wall -Wextra -Wno-unused-function -O2 -arch "$arch_flag" $ENC_DEFS \
+            -Isrc/core -c "src/core/$f.c" -o "$objdir/$f.o"
+    done
+    for f in bp_cutil bp_crypto bp_entropy bp_entropy_os_posix bp_ascon_c89 bp_password bp_s1; do
+        "$COMPILER" -std=c99 -O2 -arch "$arch_flag" -DBP_CRYPTO_S1 -Isrc/core/crypto \
+            -c "src/core/crypto/$f.c" -o "$objdir/$f.o"
+    done
+    "$COMPILER" -std=c99 -O2 -arch "$arch_flag" \
+        -c src/core/crypto/vendor/monocypher/monocypher.c -o "$objdir/monocypher.o"
+    for f in $ENC_NAMES; do ENC_OBJS="$ENC_OBJS $objdir/$f.o"; done
+}
+
 build_cli() {
     arch_flag="$1"
     creator_cpu="$2"
@@ -123,14 +149,15 @@ build_cli() {
 
     echo "Building $label CLI with $COMPILER..."
 
-    "$COMPILER" $CLI_CFLAGS $EXTRA_CLI_DEFS \
+    build_enc_objs "$arch_flag" "$outdir"
+    "$COMPILER" $CLI_CFLAGS $EXTRA_CLI_DEFS $ENC_DEFS \
         -arch "$arch_flag" \
         -DBP_CREATOR_CPU=$creator_cpu \
         -Isrc/core  \
         src/core/archiver.c src/core/compress.c src/core/boltlite.c \
         src/core/fluff.c src/core/bp_codepage.c \
         src/core/boltlz.c \
-        src/frontend/macosx/main.c \
+        src/frontend/macosx/main.c $ENC_OBJS \
         -framework CoreFoundation \
         -o "$outdir/boltpack"
 
@@ -170,7 +197,8 @@ build_gui() {
         -c src/core/fluff_fast.c \
         -o "$fast_fluff_obj"
 
-    "$OBJC_COMPILER" $GUI_CFLAGS \
+    build_enc_objs "$arch_flag" "$outdir"
+    "$OBJC_COMPILER" $GUI_CFLAGS $ENC_DEFS \
         -arch "$arch_flag" \
         -DBOLTPACK_FAST_FLUFF \
         -DBP_CREATOR_CPU=$creator_cpu \
@@ -178,7 +206,7 @@ build_gui() {
         src/core/archiver.c src/core/compress.c src/core/boltlite.c \
         src/core/fluff.c src/core/bp_codepage.c \
         src/core/boltlz.c \
-        "$fast_fluff_obj" \
+        "$fast_fluff_obj" $ENC_OBJS \
         src/frontend/macosx_gui/main.m \
         -framework Cocoa -fopenmp \
         -o "$bundle_exec"
@@ -248,6 +276,10 @@ build_legacy_gui() {
 build_target() {
     case "$1" in
         ppc)
+            if [ "$ENABLE_ENCRYPTION" = "1" ]; then
+                echo "Encrypted archives are not built for PowerPC (big-endian is untested); build ppc without ENABLE_ENCRYPTION." >&2
+                return 1
+            fi
             # PowerPC Macs run at most Mac OS X 10.5, which has no openat()
             # family; legacy_at.h emulates it (see src/frontend/posix).
             EXTRA_CLI_DEFS="-DBP_FORCE_LEGACY_AT"
@@ -269,16 +301,16 @@ build_target() {
             ;;
         intel)
             build_cli x86_64 BP_CPU_X86_64 \
-                "${INTEL_CLI_OUTDIR:-build/macosx-intel}" "Intel macOS"
+                "${INTEL_CLI_OUTDIR:-build/macosx-intel$ENC_SUFFIX}" "Intel macOS"
             build_gui x86_64 BP_CPU_X86_64 \
-                "${INTEL_GUI_OUTDIR:-build/macosx-gui-intel}" "Intel macOS" \
+                "${INTEL_GUI_OUTDIR:-build/macosx-gui-intel$ENC_SUFFIX}" "Intel macOS" \
                 "com.boltpack.BoltPackIntel" "10.9"
             ;;
         arm64)
             build_cli arm64 BP_CPU_ARM64 \
-                "${ARM64_CLI_OUTDIR:-build/macosx-arm64}" "Apple Silicon macOS"
+                "${ARM64_CLI_OUTDIR:-build/macosx-arm64$ENC_SUFFIX}" "Apple Silicon macOS"
             build_gui arm64 BP_CPU_ARM64 \
-                "${ARM64_GUI_OUTDIR:-build/macosx-gui-arm64}" \
+                "${ARM64_GUI_OUTDIR:-build/macosx-gui-arm64$ENC_SUFFIX}" \
                 "Apple Silicon macOS" \
                 "com.boltpack.BoltPackARM64" "11.0"
             ;;
@@ -298,7 +330,15 @@ GUI_CFLAGS="${GUI_CFLAGS:--ObjC -fobjc-arc -Wall -Wextra -Wno-unused-function -O
 LEGACY_GUI_CFLAGS="${LEGACY_GUI_CFLAGS:--ObjC -Wall -Wextra -Wno-unused-function -O2 -mmacosx-version-min=10.5}"
 LEGACY_INTEL_ARCH="${LEGACY_INTEL_ARCH:-i386}"
 BUILD_GUI="${BUILD_GUI:-1}"
+ENABLE_ENCRYPTION="${ENABLE_ENCRYPTION:-0}"
 TARGET="${1:-}"
+ENC_SUFFIX=""
+ENC_DEFS=""
+ENC_OBJS=""
+if [ "$ENABLE_ENCRYPTION" = "1" ]; then
+    ENC_SUFFIX="-enc"
+    ENC_DEFS="-DBOLTPACK_ENCRYPTION -DBP_CRYPTO_S1 -DBP_ENC_CODECS"
+fi
 
 case "$TARGET" in
     ppc|legacy-ppc|legacy-intel|intel|arm64)
@@ -306,7 +346,9 @@ case "$TARGET" in
         ;;
     all)
         status=0
-        for target in ppc intel arm64; do
+        all_targets="ppc intel arm64"
+        [ "$ENABLE_ENCRYPTION" = "1" ] && all_targets="intel arm64"
+        for target in $all_targets; do
             if ! build_target "$target"; then
                 status=1
                 echo "Failed target: $target" >&2

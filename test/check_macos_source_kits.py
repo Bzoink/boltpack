@@ -90,6 +90,21 @@ def main():
             check(r.returncode == 0,
                   name + ": CLI compiles with the pre-10.10 *at emulation",
                   "; ".join(errors[:3]))
+            if "arm64" in name or "intel" in name:
+                # the kit's own script, with encryption, builds the CLI from the kit alone (a stand-in compiler on this host)
+                fake = Path(scratch) / "fakecc"
+                fake.write_text('#!/bin/sh\nargs=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n'
+                                '  case "$a" in -arch|-framework) skip=1;; -fopenmp) ;; *) args="$args $a";; esac\ndone\n'
+                                'exec gcc -U__linux__ -D_GNU_SOURCE $args -lm\n')
+                fake.chmod(0o755)
+                arch = "arm64" if "arm64" in name else "intel"
+                r = subprocess.run(["sh", "scripts/macos/build-native.sh", arch], cwd=top, capture_output=True, text=True,
+                                   env=dict(os.environ, CC=str(fake), BUILD_GUI="0", ENABLE_ENCRYPTION="1"))
+                outdir = "build/macosx-arm64-enc" if arch == "arm64" else "build/macosx-intel-enc"
+                check(r.returncode == 0 and (top / outdir / "boltpack").is_file(),
+                      name + ": the kit's script builds the encrypting CLI from the kit alone",
+                      "; ".join([l for l in r.stderr.splitlines() if "error" in l][:3]))
+                check((top / "docs/encryption.md").is_file(), name + ": the encryption guide is in the kit")
     print("\nResults: %d passed, %d failed" % (passes, len(failures)))
     return 1 if failures else 0
 

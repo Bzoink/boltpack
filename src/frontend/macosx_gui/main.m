@@ -78,6 +78,27 @@
 #endif
 
 /* ====================================================================== */
+/*  Encrypted archives (format 8, experimental)                           */
+/* ====================================================================== */
+
+/* Only the modern GUI, and only in a build with BOLTPACK_ENCRYPTION (make ENABLE_ENCRYPTION=1 macosx-gui, or
+ * ENABLE_ENCRYPTION=1 sh scripts/macos/build-native.sh arm64).  The plain-C part is gui_enc_mac.h; the dialogs are below.
+ * The bpm_* names are the plain calls in any other build. */
+#if defined(BOLTPACK_ENCRYPTION) && !BP_LEGACY_COCOA
+#define BP_GUI_ENC 1
+#include "gui_enc_mac.h"
+#define BP_ENC_ACTIVE (g_bpm_wr != NULL)
+#else
+#define BP_GUI_ENC 0
+#define bpm_info                bp_archive_info
+#define bpm_list                bp_archive_list
+#define bpm_test_progress       bp_archive_test_progress
+#define bpm_extract_all_ex      bp_archive_extract_all_ex
+#define bpm_finalize            bp_archive_finalize
+#define BP_ENC_ACTIVE 0
+#endif
+
+/* ====================================================================== */
 /*  File I/O adapter (same pattern as CLI frontend)                       */
 /* ====================================================================== */
 
@@ -134,6 +155,11 @@ static const char *bp_strerror_local(int code)
     case BP_ERR_NOT_FOUND:          return "entry not found";
     case BP_ERR_INVALID_ARG:        return "invalid argument";
     case BP_ERR_VOLUME:       return "this archive is split over several volumes; use the command-line tool to read it";
+    case BP_ERR_PASSWORD:           return "wrong password or key (or the archive's key header was altered)";
+    case BP_ERR_NOT_ENCRYPTED:      return "this archive is not encrypted";
+    case BP_ERR_UNSUPPORTED_CIPHER: return "this archive uses an encryption suite or a key-derivation cost this build does not support";
+    case BP_ERR_ENTROPY:            return "no strong random source is available, so no encrypted archive can be made";
+    case BP_ERR_KEY_BUDGET:         return "the key-use limit of this archive is reached";
     default:                        return "unknown error";
     }
 }
@@ -255,6 +281,13 @@ static NSString * const kPrefsFluffMT     = @"FluffMultithread";
 static NSString * const kPrefsInterchange = @"InterchangeProfile1";
 static NSString * const kPrefsWindowFrame = @"WindowFrame";
 static NSString * const kPrefsColumnWidths = @"ColumnWidths";
+#if BP_GUI_ENC
+static NSString * const kPrefsEncChoice  = @"EncryptionChoice";   /* 0-2 password (fast, standard, strong), 3 key file */
+static NSString * const kPrefsEncKeyFile = @"EncryptionKeyFile";  /* the path of the key file last used (never a password) */
+static int        g_enc_choice = 1;                               /* the Create dialog's choice, remembered */
+static int        g_encrypt_on = 0;                               /* encrypt the next archive: asked each time */
+static NSString  *g_enc_keyfile = nil;
+#endif
 
 static bp_uint32 level_to_block_size(int method, int level)
 {
@@ -326,6 +359,18 @@ static void load_compression_prefs(void)
         NSInteger v = [interchange integerValue];
         g_interchange_profile = (v != 0) ? 1 : 0;
     }
+#if BP_GUI_ENC
+    {
+        NSNumber *choice = [defs objectForKey:kPrefsEncChoice];
+        NSString *keyfile = [defs stringForKey:kPrefsEncKeyFile];
+        g_enc_choice = 1;
+        if (choice) {
+            NSInteger v = [choice integerValue];
+            if (v >= 0 && v <= 3) g_enc_choice = (int)v;
+        }
+        g_enc_keyfile = (keyfile != nil && [keyfile length] > 0) ? [keyfile copy] : nil;
+    }
+#endif
 }
 
 static void save_compression_prefs(void)
@@ -335,6 +380,11 @@ static void save_compression_prefs(void)
     [defs setInteger:g_compression_level forKey:kPrefsLevel];
     [defs setInteger:g_fluff_multithread forKey:kPrefsFluffMT];
     [defs setInteger:g_interchange_profile forKey:kPrefsInterchange];
+#if BP_GUI_ENC
+    [defs setInteger:g_enc_choice forKey:kPrefsEncChoice];
+    if (g_enc_keyfile != nil) [defs setObject:g_enc_keyfile forKey:kPrefsEncKeyFile];
+    else [defs removeObjectForKey:kPrefsEncKeyFile];
+#endif
 }
 
 static void bp_begin_progress_window(NSWindow *parent, NSWindow *child)
@@ -417,6 +467,174 @@ static void bp_set_save_panel_name(NSSavePanel *panel, NSString *name)
     [panel setNameFieldStringValue:name];
 #endif
 }
+
+#if BP_GUI_ENC
+/* ---- encryption dialogs (the plain-C side is gui_enc_mac.h) ---------------------------------------------------------- */
+
+static void bp_enc_alert(NSString *message, NSString *info)
+{
+    NSAlert *a = [[NSAlert alloc] init];
+    [a setMessageText:message];
+    if (info != nil)
+        [a setInformativeText:info];
+    [a runModal];
+}
+
+/* A password typed in a secure field (twice when confirm); nil if cancelled.  The text passes through NSString and the
+ * field, which this program cannot wipe; it empties the fields before they go. */
+static NSString *bp_ask_password(NSString *message, NSString *info, BOOL confirm)
+{
+    for (;;) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        CGFloat height = confirm ? 56.0 : 24.0;
+        NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, height)];
+        NSSecureTextField *first = [[NSSecureTextField alloc]
+            initWithFrame:NSMakeRect(0, confirm ? 32.0 : 0.0, 300, 24)];
+        NSSecureTextField *second = nil;
+        NSString *result;
+        NSInteger answer;
+
+        [alert setMessageText:message];
+        [alert setInformativeText:info];
+        [alert addButtonWithTitle:@"OK"];
+        [alert addButtonWithTitle:@"Cancel"];
+        [[first cell] setPlaceholderString:@"Password"];
+        [view addSubview:first];
+        if (confirm) {
+            second = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 0, 300, 24)];
+            [[second cell] setPlaceholderString:@"Again"];
+            [view addSubview:second];
+        }
+        [alert setAccessoryView:view];
+        [[alert window] setInitialFirstResponder:first];
+
+        answer = [alert runModal];
+        if (answer != NSAlertFirstButtonReturn) {
+            [first setStringValue:@""];
+            if (second != nil)
+                [second setStringValue:@""];
+            return nil;
+        }
+        result = [[first stringValue] copy];
+        if (confirm && ![result isEqualToString:[second stringValue]]) {
+            [first setStringValue:@""];
+            [second setStringValue:@""];
+            bp_enc_alert(@"The two passwords differ", @"Type the same password twice.");
+            continue;
+        }
+        [first setStringValue:@""];
+        if (second != nil)
+            [second setStringValue:@""];
+        if ([result length] == 0) {
+            bp_enc_alert(@"A password cannot be empty", nil);
+            continue;
+        }
+        return result;
+    }
+}
+
+static NSString *bp_choose_key_file(NSString *message)
+{
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    [panel setCanChooseFiles:YES];
+    [panel setCanChooseDirectories:NO];
+    [panel setMessage:message];
+    if ([panel runModal] != BP_MODAL_RESPONSE_OK)
+        return nil;
+    return bp_open_panel_first_path(panel);
+}
+
+/* A new random key file; an existing file is never replaced.  nil if cancelled or it could not be made. */
+static NSString *bp_make_key_file(void)
+{
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    NSString *path;
+    [panel setMessage:@"Name the new key file. An existing file is never replaced."];
+    bp_set_save_panel_name(panel, @"boltpack.key");
+    if ([panel runModal] != BP_MODAL_RESPONSE_OK)
+        return nil;
+    path = bp_save_panel_path(panel);
+    if (path == nil)
+        return nil;
+    if (bpm_make_key_file([path fileSystemRepresentation]) != 0) {
+        bp_enc_alert(@"The key file could not be made",
+                     @"A file of that name may already exist; an existing file is never replaced.");
+        return nil;
+    }
+    return path;
+}
+
+/* The secret for a new encrypted archive, from the Create dialog's choice: a password typed twice, or a key file. */
+static BOOL bp_acquire_new_secret(void)
+{
+    if (g_enc_choice == 3) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        NSString *path = nil;
+        NSInteger answer;
+        [alert setMessageText:@"Key file"];
+        [alert setInformativeText:@"The archive is encrypted with a key file instead of a password. Anyone with the key file can open the archive, and without it the files cannot be recovered: keep it safe."];
+        [alert addButtonWithTitle:@"Choose Key File..."];
+        [alert addButtonWithTitle:@"Make New Key File..."];
+        [alert addButtonWithTitle:@"Cancel"];
+        answer = [alert runModal];
+        if (answer == NSAlertFirstButtonReturn)
+            path = bp_choose_key_file(@"Choose the key file for the new archive");
+        else if (answer == NSAlertSecondButtonReturn)
+            path = bp_make_key_file();
+        if (path == nil)
+            return NO;
+        if (bpm_load_key_file([path fileSystemRepresentation]) != 0) {
+            bp_enc_alert(@"That is not a key file", @"A key file holds 32 bytes or 64 hexadecimal digits.");
+            return NO;
+        }
+        g_enc_keyfile = [path copy];
+        save_compression_prefs();
+        return YES;
+    } else {
+        NSString *password = bp_ask_password(@"New password",
+            @"The names, sizes and contents of the archive are encrypted with it. There is no way to recover the files if it is lost.", YES);
+        if (password == nil)
+            return NO;
+        if (bpm_set_password([password UTF8String]) != 0) {
+            bp_enc_alert(@"That password cannot be used", @"It must not be empty or longer than 1,024 bytes.");
+            return NO;
+        }
+        return YES;
+    }
+}
+
+/* The secret of an encrypted archive that is being opened: the key file named last, then a file chooser; or a password.
+ * NO if cancelled or unusable.  wrong: the secret tried before did not open the archive. */
+static BOOL bp_ask_archive_secret(NSString *archive, int kdf, BOOL wrong)
+{
+    if (kdf == 0) {
+        NSString *path;
+        if (!wrong && g_enc_keyfile != nil && bpm_load_key_file([g_enc_keyfile fileSystemRepresentation]) == 0)
+            return YES;
+        path = bp_choose_key_file(@"Choose the key file of this archive");
+        if (path == nil)
+            return NO;
+        if (bpm_load_key_file([path fileSystemRepresentation]) != 0) {
+            bp_enc_alert(@"That is not a key file", @"A key file holds 32 bytes or 64 hexadecimal digits.");
+            return NO;
+        }
+        g_enc_keyfile = [path copy];
+        save_compression_prefs();
+        return YES;
+    } else {
+        NSString *info = [NSString stringWithFormat:@"%@%@ is encrypted. Enter its password.",
+            wrong ? @"That password does not open this archive. " : @"", [archive lastPathComponent]];
+        NSString *password = bp_ask_password(wrong ? @"Wrong password" : @"Password needed", info, NO);
+        if (password == nil)
+            return NO;
+        if (bpm_set_password([password UTF8String]) != 0) {
+            bp_enc_alert(@"That password cannot be used", @"It must not be empty or longer than 1,024 bytes.");
+            return NO;
+        }
+        return YES;
+    }
+}
+#endif /* BP_GUI_ENC */
 
 static int bp_running_from_app_bundle(void)
 {
@@ -1337,7 +1555,7 @@ static int cocoa_extract_preflight(bp_io_t *io, NSArray *filters,
                                              sizeof(*pre.items));
         if (pre.items == NULL) return BP_ERR_NOMEM;
     }
-    rc = bp_archive_list(io, cocoa_name_preflight_cb, &pre);
+    rc = bpm_list(io, cocoa_name_preflight_cb, &pre);
     if (pre.error != BP_OK) rc = pre.error;
     if (rc == BP_OK && check_collisions) {
         qsort(pre.items, pre.count, sizeof(*pre.items),
@@ -2158,6 +2376,10 @@ static int list_callback(const bp_entry_t *entry, void *user_data)
 {
     bp_gui_dev_log("doOpenPath: %s", bp_gui_dev_path(path));
 
+#if BP_GUI_ENC
+    /* a secret typed or made for this very archive is kept; any other is dropped */
+    bpm_secret_keep_only_for([path fileSystemRepresentation]);
+#endif
     [self closeArchive];
     [_entries removeAllObjects];
 
@@ -2177,30 +2399,69 @@ static int list_callback(const bp_entry_t *entry, void *user_data)
     bp_archive_info_t info;
     memset(&info, 0, sizeof(info));
 
+#if BP_GUI_ENC
+    int rc;
+    int secretTries = 0;
+    for (;;) {
+        rc = bpm_info(&io, &info);
+        if (rc == BP_ERR_PASSWORD && secretTries < 4) {
+            /* an encrypted archive: ask for its password or key file (again if the one given was wrong) */
+            int kdf = 0;
+            BOOL wrong = g_bpm_sec.have ? YES : NO;
+            (void)bpm_peek(&io, &kdf);
+            bpm_secret_wipe();
+            if (!bp_ask_archive_secret(path, kdf, wrong)) {
+                bpm_secret_wipe();
+                [self doClose];
+                return;
+            }
+            secretTries++;
+            fseeko(_archiveFp, 0, SEEK_SET);
+            io = make_io(_archiveFp);
+            memset(&info, 0, sizeof(info));
+            continue;
+        }
+        break;
+    }
+#else
     int rc = bp_archive_info(&io, &info);
+#endif
     if (rc != BP_OK) {
         bp_gui_dev_log("doOpenPath: bp_archive_info failed rc=%d (%s)",
                        rc, bp_strerror_local(rc));
         NSAlert *a = [[NSAlert alloc] init];
-        [a setMessageText:@"Not a valid BoltPack archive"];
+        [a setMessageText:rc == BP_ERR_PASSWORD ? @"Wrong password or key"
+                                               : @"Not a valid BoltPack archive"];
+        if (rc == BP_ERR_PASSWORD)
+            [a setInformativeText:[NSString stringWithFormat:@"%s", bp_strerror_local(rc)]];
         [a runModal];
-        [self closeArchive];
+#if BP_GUI_ENC
+        bpm_secret_wipe();
+#endif
+        [self doClose];       /* also empties the window, which still showed the archive that was closed on entry */
         return;
     }
+#if BP_GUI_ENC
+    bpm_secret_set_path([path fileSystemRepresentation]);
+#endif
 
     _archiveInfo = info;
 
     fseeko(_archiveFp, 0, SEEK_SET);
     io = make_io(_archiveFp);
-    rc = bp_archive_list(&io, list_callback,
-                         BP_TO_VOID(_entries));
+    rc = bpm_list(&io, list_callback,
+                  BP_TO_VOID(_entries));
     if (rc != BP_OK) {
         bp_gui_dev_log("doOpenPath: bp_archive_list failed rc=%d (%s)",
                        rc, bp_strerror_local(rc));
         NSAlert *a = [[NSAlert alloc] init];
         [a setMessageText:@"Error reading archive contents"];
+        [a setInformativeText:[NSString stringWithFormat:@"%s", bp_strerror_local(rc)]];
         [a runModal];
-        [self closeArchive];
+#if BP_GUI_ENC
+        bpm_secret_wipe();
+#endif
+        [self doClose];       /* also empties the window, which still showed the archive that was closed on entry */
         return;
     }
 
@@ -2279,7 +2540,7 @@ static int list_callback(const bp_entry_t *entry, void *user_data)
             rc = BP_ERR_IO;
         }
         if (rc == BP_OK) {
-            rc = bp_archive_extract_all_ex(&io,
+            rc = bpm_extract_all_ex(&io,
                 cocoa_extract_open, cocoa_extract_done,
                 cocoa_extract_progress, &ctx);
             rc = cocoa_finish_extract(&ctx, rc);
@@ -2425,7 +2686,7 @@ static int list_callback(const bp_entry_t *entry, void *user_data)
             rc = BP_ERR_IO;
         }
         if (rc == BP_OK) {
-            rc = bp_archive_extract_all_ex(&io,
+            rc = bpm_extract_all_ex(&io,
                 cocoa_extract_open, cocoa_extract_done,
                 cocoa_extract_progress, &ctx);
             rc = cocoa_finish_extract(&ctx, rc);
@@ -2507,8 +2768,8 @@ static int list_callback(const bp_entry_t *entry, void *user_data)
     ctx.ok_count = 0;
     ctx.fail_count = 0;
 
-    int rc = bp_archive_test_progress(&io, cocoa_validate_entry, &ctx,
-                                      cocoa_validate_progress, &ctx);
+    int rc = bpm_test_progress(&io, cocoa_validate_entry, &ctx,
+                               cocoa_validate_progress, &ctx);
 
     bp_end_progress_window(self, prog);
 
@@ -2596,6 +2857,7 @@ typedef struct {
     double total_bytes;
     unsigned long total_files;
     unsigned long current_file;
+    double done_bytes;          /* bytes added so far, for the progress of an encrypted archive (no byte-level progress there) */
 } cocoa_create_ctx;
 
 static void cocoa_count_input_recursive(const char *path, double *bytes,
@@ -2752,6 +3014,12 @@ static int cocoa_add_path_to_archive(bp_archive_t *ar, const char *disk_path,
                                           u64_to_double(ar->archive_orig_done)) != 0)
                 return BP_ERR_ABORTED;
         }
+        if (rc == BP_OK && ctx != NULL && BP_ENC_ACTIVE) {
+            /* an encrypted archive reports no bytes while it is written: one step per file */
+            ctx->done_bytes += u64_to_double(fsize);
+            if (cocoa_update_create_panel(ctx, arc_name, ctx->done_bytes) != 0)
+                return BP_ERR_ABORTED;
+        }
         return rc;
     }
 }
@@ -2822,10 +3090,23 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
                    g_compression_level,
                    g_interchange_profile);
 
+#if BP_GUI_ENC
+    /* the archive on screen stays open while this runs: its secret is put aside and comes back unless the new archive is opened */
+    BOOL encrypt = (g_encrypt_on && !g_interchange_profile) ? YES : NO;
+    bpm_secret_t secretAside;
+    bpm_secret_aside(&secretAside);
+    if (encrypt && !bp_acquire_new_secret()) {
+        bpm_secret_back(&secretAside, 1);
+        return;
+    }
+#endif
     FILE *outFp = fopen([outPath fileSystemRepresentation], "wb");
     if (!outFp) {
         bp_gui_dev_log("doCreateFromPaths: cannot open output %s",
                        bp_gui_dev_path(outPath));
+#if BP_GUI_ENC
+        bpm_secret_back(&secretAside, 1);
+#endif
         NSAlert *a = [[NSAlert alloc] init];
         [a setMessageText:@"Cannot create output file"];
         [a runModal];
@@ -2836,7 +3117,18 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
     bp_archive_t ar;
     memset(&ar, 0, sizeof(ar));
 
-    int rc = g_interchange_profile
+    int rc;
+#if BP_GUI_ENC
+    if (encrypt) {
+        int codecLevel = g_compression_method == BP_METHOD_BOLTLZ
+            ? (g_compression_level == 0 ? 1 : 2)
+            : (g_compression_method == BP_METHOD_FLUFF
+                   ? fluff_gui_level(g_compression_level) : 0);
+        rc = bpm_open_writer(&outIo, g_compression_method, codecLevel,
+                             g_enc_choice <= 2 ? g_enc_choice : 1);
+    } else
+#endif
+    rc = g_interchange_profile
         ? bp_archive_create_profile(&ar, &outIo, BP_PROFILE_INTERCHANGE_1)
         : bp_archive_create(&ar, &outIo,
                             level_to_block_size(g_compression_method,
@@ -2846,6 +3138,17 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
         bp_gui_dev_log("doCreateFromPaths: bp_archive_create failed rc=%d (%s)",
                        rc, bp_strerror_local(rc));
         fclose(outFp);
+        unlink([outPath fileSystemRepresentation]);
+#if BP_GUI_ENC
+        bpm_secret_back(&secretAside, 1);
+#endif
+        if (rc != BP_ERR_INVALID_ARG) {
+            NSAlert *a = [[NSAlert alloc] init];
+            [a setMessageText:@"Error creating archive"];
+            [a setInformativeText:
+                [NSString stringWithFormat:@"%s", bp_strerror_local(rc)]];
+            [a runModal];
+        }
         return;
     }
     /* Fast preset selects Fast; Normal and Best select Balanced. */
@@ -2857,7 +3160,9 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
     }
 
 #ifdef BOLTPACK_FAST_FLUFF
-    if (!g_interchange_profile &&
+    if (BP_ENC_ACTIVE) {
+        /* the encrypted writer is sequential */
+    } else if (!g_interchange_profile &&
         g_compression_method == BP_METHOD_FLUFF && g_fluff_multithread) {
         int nthreads = fast_fluff_thread_count();
         if (nthreads > 1)
@@ -2878,6 +3183,7 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
     ctx.total_bytes = 0.0;
     ctx.total_files = 0;
     ctx.current_file = 0;
+    ctx.done_bytes = 0.0;
 
     for (i = 0; i < [sourcePaths count]; i++) {
         NSString *path = [sourcePaths objectAtIndex:i];
@@ -2902,10 +3208,13 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
     }
 
     if (!prog.cancelled)
-        rc = bp_archive_finalize(&ar);
+        rc = bpm_finalize(&ar);
     else
         rc = BP_ERR_ABORTED;
     bp_archive_close(&ar);
+#if BP_GUI_ENC
+    bpm_writer_abandon();
+#endif
     fclose(outFp);
 
     bp_end_progress_window(self, prog);
@@ -2914,6 +3223,9 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
         bp_gui_dev_log("doCreateFromPaths: cancelled after %lu/%lu file(s)",
                        ctx.current_file, ctx.total_files);
         unlink([outPath fileSystemRepresentation]);
+#if BP_GUI_ENC
+        bpm_secret_back(&secretAside, 1);
+#endif
         NSAlert *a = [[NSAlert alloc] init];
         [a setMessageText:@"Archive creation cancelled"];
         [a runModal];
@@ -2921,6 +3233,9 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
         bp_gui_dev_log("doCreateFromPaths: failed rc=%d (%s)",
                        rc, bp_strerror_local(rc));
         unlink([outPath fileSystemRepresentation]);
+#if BP_GUI_ENC
+        bpm_secret_back(&secretAside, 1);
+#endif
         NSAlert *a = [[NSAlert alloc] init];
         [a setMessageText:@"Error creating archive"];
         [a setInformativeText:
@@ -2929,6 +3244,11 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
     } else {
         bp_gui_dev_log("doCreateFromPaths: complete output=%s",
                        bp_gui_dev_path(outPath));
+#if BP_GUI_ENC
+        bpm_secret_back(&secretAside, 0);
+        if (encrypt)
+            bpm_secret_set_path([outPath fileSystemRepresentation]);   /* opened below without asking again */
+#endif
         [self doOpenPath:outPath];
     }
 }
@@ -2971,6 +3291,9 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
 - (void)doClose
 {
     [self closeArchive];
+#if BP_GUI_ENC
+    bpm_secret_wipe();       /* the secret of the archive that was on screen */
+#endif
     [_entries removeAllObjects];
     [_tableView reloadData];
     [_scrollView setHidden:YES];
@@ -2994,6 +3317,10 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
     g_compression_level = 1;
     g_fluff_multithread = 0;
     g_interchange_profile = 0;
+#if BP_GUI_ENC
+    g_enc_choice = 1;
+    g_enc_keyfile = nil;
+#endif
 
     [self setFrame:NSMakeRect(0, 0, 720, 480) display:YES];
     [self center];
@@ -3016,6 +3343,7 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
     CGFloat levelPopupY = 100.0;
     CGFloat profileButtonY = 64.0;
     CGFloat noteHeight = 56.0;
+    CGFloat dy = 0.0;               /* room added at the bottom for the Encryption controls */
     NSButton *profileButton;
 #ifdef BOLTPACK_FAST_FLUFF
     NSButton *fastFluffButton;
@@ -3024,6 +3352,17 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
     methodPopupY = 160.0;
     levelLabelY = 132.0;
     levelPopupY = 128.0;
+#endif
+#if BP_GUI_ENC
+    NSButton *encButton;
+    NSPopUpButton *encPopup;
+    dy = 64.0;
+    viewHeight += dy;
+    methodLabelY += dy;
+    methodPopupY += dy;
+    levelLabelY += dy;
+    levelPopupY += dy;
+    profileButtonY += dy;
 #endif
 
     NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 320, viewHeight)];
@@ -3052,7 +3391,7 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
         @"Fast", @"Normal", @"Best", nil]];
     [levelPopup selectItemAtIndex:g_compression_level];
 
-    NSTextField *noteLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 310, noteHeight)];
+    NSTextField *noteLabel = [[NSTextField alloc] initWithFrame:NSMakeRect(0, dy, 310, noteHeight)];
     [noteLabel setBezeled:NO];
     [noteLabel setDrawsBackground:NO];
     [noteLabel setEditable:NO];
@@ -3065,7 +3404,7 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
     [[noteLabel cell] setLineBreakMode:NSLineBreakByWordWrapping];
 
 #ifdef BOLTPACK_FAST_FLUFF
-    fastFluffButton = [[NSButton alloc] initWithFrame:NSMakeRect(0, 94, 310, 22)];
+    fastFluffButton = [[NSButton alloc] initWithFrame:NSMakeRect(0, 94 + dy, 310, 22)];
     [fastFluffButton setButtonType:NSSwitchButton];
     [fastFluffButton setTitle:@"Use multi-threaded Fluff (faster, slightly larger archives)"];
     [fastFluffButton setState:g_fluff_multithread ? NSOnState : NSOffState];
@@ -3086,6 +3425,19 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
 #endif
     [view addSubview:profileButton];
     [view addSubview:noteLabel];
+#if BP_GUI_ENC
+    encButton = [[NSButton alloc] initWithFrame:NSMakeRect(0, 34, 310, 22)];
+    [encButton setButtonType:NSSwitchButton];
+    [encButton setTitle:@"Encrypt the archive (experimental)"];
+    [encButton setState:NSOffState];
+    encPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 4, 310, 26) pullsDown:NO];
+    [encPopup addItemsWithTitles:[NSArray arrayWithObjects:
+        @"Password (fast, 19 MiB of memory)", @"Password (standard, 64 MiB)",
+        @"Password (strong, 256 MiB)", @"Key file", nil]];
+    [encPopup selectItemAtIndex:g_enc_choice];
+    [view addSubview:encButton];
+    [view addSubview:encPopup];
+#endif
     [alert setAccessoryView:view];
 
     if ([alert runModal] != NSAlertFirstButtonReturn) {
@@ -3096,6 +3448,14 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
     g_compression_method = (int)[methodPopup indexOfSelectedItem];
     g_compression_level = (int)[levelPopup indexOfSelectedItem];
     g_interchange_profile = ([profileButton state] == NSOnState) ? 1 : 0;
+#if BP_GUI_ENC
+    g_encrypt_on = ([encButton state] == NSOnState) ? 1 : 0;
+    g_enc_choice = (int)[encPopup indexOfSelectedItem];
+    if (g_enc_choice < 0 || g_enc_choice > 3)
+        g_enc_choice = 1;
+    if (g_encrypt_on)
+        g_interchange_profile = 0;      /* an encrypted archive has no compatibility profile; the method choice stays */
+#endif
     if (g_interchange_profile) {
         g_compression_method = BP_METHOD_BOLTLITE;
         g_compression_level = 1;
@@ -3256,6 +3616,9 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
 {
     (void)note;
     bp_gui_dev_log("shutdown");
+#if BP_GUI_ENC
+    bpm_secret_wipe();
+#endif
     bp_gui_dev_close_log();
 }
 

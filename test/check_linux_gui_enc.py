@@ -19,6 +19,7 @@ import tempfile
 PW = "pässwörd-東京"
 FAILED = 0
 CHECKS = 0
+NO_NETX = "--no-netx" in sys.argv       # the macOS GUI core tool has no network receive entry
 WINDOWS = "--windows" in sys.argv       # the fixture is the Windows GUI's, run under Wine: extraction may report a partial result
 
 
@@ -202,11 +203,12 @@ def part1(fixture, cli, root):
         check("the Information dialog's data (gui_info) is the command line's (%s)" % kind,
               rc == 0 and crc == 0 and "version=8 entries=1 dirs=0 sidecars=0 orig=%d" % len(data) in out and "Format version: 8" in cout and
               "Entries:        1 (1 file, 0 directories)" in cout, out + cout + err)
-        outn = root / ("gui-net-" + kind)
-        outn.mkdir()
-        rc, out, err = run([str(fixture), "netx", str(arc), str(outn), kind, str(secret)])
-        check("the network receive entry refuses an encrypted archive even when the open archive's secret would fit (%s)" % kind,
-              rc == 1 and "result: -18" in err and not any(outn.iterdir()), out + err)
+        if not NO_NETX:
+            outn = root / ("gui-net-" + kind)
+            outn.mkdir()
+            rc, out, err = run([str(fixture), "netx", str(arc), str(outn), kind, str(secret)])
+            check("the network receive entry refuses an encrypted archive even when the open archive's secret would fit (%s)" % kind,
+                  rc == 1 and "result: -18" in err and not any(outn.iterdir()), out + err)
         outd = root / ("gui-x-" + kind)
         outd.mkdir()
         rc, out, err = run([str(fixture), "x", str(arc), str(outd), kind, str(secret)])
@@ -291,6 +293,7 @@ def main():
     ap.add_argument("--cli", type=pathlib.Path, required=True)
     ap.add_argument("--no-gui", action="store_true", help="only the part that needs no display")
     ap.add_argument("--windows", action="store_true", help="the fixture is the Windows GUI's, run under Wine")
+    ap.add_argument("--no-netx", action="store_true", help="the fixture has no network receive entry (the macOS GUI core tool)")
     a = ap.parse_args()
     fixture, gui, cli = a.fixture.resolve(), a.gui.resolve(), a.cli.resolve()
     root = pathlib.Path(tempfile.mkdtemp(prefix="bpguienc-"))
