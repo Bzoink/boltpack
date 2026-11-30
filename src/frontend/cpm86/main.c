@@ -451,6 +451,9 @@ static void usage(void)
     fputs("Compression:\n"
           "  create:   store (0), BoltLite (1)\n"
           "  extract:  store (0), BoltLite (1), boltlz (2)\n", stderr);
+#ifdef BP_MINI_ENCRYPTION
+    bp_mini_crypto_usage();
+#endif
 }
 
 /* ---- main -------------------------------------------------------------- */
@@ -464,7 +467,11 @@ static int option_is(const char *argument, const char *option)
     return *argument == '\0';
 }
 
+#ifdef BP_MINI_ENCRYPTION
+static int mini_main(int argc, char **argv)
+#else
 int main(int argc, char **argv)
+#endif
 {
     int i;
     int files_start;
@@ -474,6 +481,8 @@ int main(int argc, char **argv)
      * together in one 64 KiB far-heap segment. */
     bp_uint32 block_size = BP_BLOCK_16K;
     bp_uint8  method     = BP_METHOD_BOLTLITE;
+
+    if (argc > 1 && bp_mini_crypto_options(&argc, argv) != 0) return 1;
 
     if (argc < 3) { usage(); return 1; }
 
@@ -514,3 +523,12 @@ int main(int argc, char **argv)
         return 1;
     }
 }
+
+#ifdef BP_MINI_ENCRYPTION
+int main(int argc, char **argv)
+{
+    int result = mini_main(argc, argv);
+    bp_mini_crypto_clear();
+    return result;
+}
+#endif

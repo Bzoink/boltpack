@@ -27,6 +27,11 @@
 #include "compress.h"
 #include "boltlite.h"
 #include "fluff.h"
+#elif defined(BP_MINI_ENCRYPTION)
+#include "mini/compress.h"
+#ifdef BP_CRYPTO_S1
+#error "Mini's in-place frame buffers require an S2-only build"
+#endif
 #endif
 
 #define ENC_VH        32U   /* volume header */
@@ -46,6 +51,8 @@ static bp_uint32 enc_crc32(bp_uint32 crc, const bp_uint8 *data, bp_uint32 len)
 {
 #ifdef BP_ENC_CODECS
     return bp_crc32(crc, data, len);
+#elif defined(BP_MINI_ENCRYPTION)
+    return bp_mini_crc32(crc, data, len);
 #else
     static bp_uint32 table[256];
     static int ready;
@@ -205,7 +212,9 @@ static void enc_free(encr_t *r)
         r->recs = NULL;
     }
     free(r->wire);
+#ifndef BP_MINI_ENCRYPTION
     free(r->plain);
+#endif
     free(r->chunk_counts);
     r->chunk_counts = NULL;
     r->wire = r->plain = NULL;
@@ -226,12 +235,23 @@ static int enc_reserve(bp_uint8 **buf, bp_uint32 *cap, bp_uint32 need)
     bp_uint8 *p;
     if (need <= *cap && *buf != NULL) return BP_OK;
     if ((bp_uint32)(size_t)need != need) return BP_ERR_NOMEM;
+#ifdef BP_MINI_ENCRYPTION
+    /* These are scratch buffers. Release the old allocation before growing. */
+    free(*buf);
+    *buf = NULL;
+    *cap = 0;
+#endif
     p = (bp_uint8 *)malloc((size_t)need);
     if (p == NULL) return BP_ERR_NOMEM;
     free(*buf);
     *buf = p;
     *cap = need;
     return BP_OK;
+}
+
+static int enc_array_fits(bp_uint32 count, size_t item_size)
+{
+    return count <= (size_t)-1 / item_size;
 }
 
 /* ---- volumes ------------------------------------------------------------- */
@@ -348,6 +368,7 @@ static int enc_load(encr_t *r, bp_uint16 req)
             return BP_OK;
         }
         if (r->src.close != NULL) r->src.close(r->src.user, io);
+        if (rc == BP_ERR_UNSUPPORTED_CIPHER) return rc;
         reason = rc;
     }
 }
@@ -447,10 +468,18 @@ static int enc_read_frame(encr_t *r, int kinds, bp_uint32 max_pt, enc_frame *f)
 /* Open the frame just read into r->plain. */
 static int enc_open(encr_t *r, const enc_frame *f, const bp_uint8 *extra, bp_uint32 extra_len)
 {
+#ifdef BP_MINI_ENCRYPTION
+    /* The S2 implementation supports exact in-place opening. The nonce and
+     * tag are outside the ciphertext, so both remain available after open. */
+    r->plain = f->ct;
+    return enc_map_crypto(bp_frame_open(&r->keys, f->env, extra, extra_len,
+                          f->nonce, f->ct, f->pt_len, f->tag, r->plain));
+#else
     int rc = enc_reserve(&r->plain, &r->plain_cap, f->pt_len != 0 ? f->pt_len : 1U);
     if (rc != BP_OK) return rc;
     rc = bp_frame_open(&r->keys, f->env, extra, extra_len, f->nonce, f->ct, f->pt_len, f->tag, r->plain);
     return enc_map_crypto(rc);
+#endif
 }
 
 /* ---- opening a set ------------------------------------------------------- */
@@ -646,6 +675,7 @@ static int enc_read_table(encr_t *r)
             bp_uint8 (*n)[16];
             bp_uint32 nc = cap == 0 ? 8U : cap * 2U;
             if (nc > 0x0FFFFFFFUL / 16U) { rc = BP_ERR_CORRUPT; goto done; }
+            if (!enc_array_fits(nc, sizeof *tags)) { rc = BP_ERR_NOMEM; goto done; }
             n = (bp_uint8 (*)[16])realloc(tags, (size_t)nc * 16U);
             if (n == NULL) { rc = BP_ERR_NOMEM; goto done; }
             tags = n;
@@ -665,6 +695,8 @@ static int enc_read_table(encr_t *r)
     r->chunks = ntags;
 
     /* pass 2 */
+    if (!enc_array_fits(r->entry_count, sizeof *r->recs) ||
+        !enc_array_fits(ntags, sizeof *r->chunk_counts)) { rc = BP_ERR_NOMEM; goto done; }
     r->recs = (enc_rec *)calloc(r->entry_count != 0 ? r->entry_count : 1U, sizeof(enc_rec));
     r->chunk_counts = (bp_uint32 *)calloc(ntags, sizeof(bp_uint32));
     if (r->recs == NULL || r->chunk_counts == NULL) { rc = BP_ERR_NOMEM; goto done; }
@@ -902,11 +934,16 @@ static int enc_entry_data(encr_t *r, enc_rec *rec, enc_entry_t *st, const bp_ent
             if (dfctx == NULL) { rc = BP_ERR_NOMEM; goto done; }
             fluff_ctx_reset_decode(dfctx);
         }
+#elif defined(BP_MINI_ENCRYPTION)
+        if (remaining.hi != 0) { rc = BP_ERR_OVERFLOW; goto done; }
+        if (rec->e.method > BP_METHOD_BOLTLZ) { rc = BP_ERR_UNSUPPORTED_METHOD; goto done; }
 #else
         if (rec->e.method != BP_METHOD_STORED) { rc = BP_ERR_UNSUPPORTED_METHOD; goto done; }
 #endif
+#ifndef BP_MINI_ENCRYPTION
         dec = (bp_uint8 *)malloc((size_t)block_size);
         if (dec == NULL) { rc = BP_ERR_NOMEM; goto done; }
+#endif
     }
 
     for (;;) {
@@ -918,6 +955,7 @@ static int enc_entry_data(encr_t *r, enc_rec *rec, enc_entry_t *st, const bp_ent
         bp_hash_update(&st->hc, f.tag, 16);
         if (f.kind == BP_KIND_BLOCK) {
             bp_uint32 orig, comp;
+            const bp_uint8 *decoded = dec;
             if (prev_last || nb == 0xFFFFFFFFUL) { rc = BP_ERR_CORRUPT; goto done; }
             memcpy(extra, st->entry_id, 16);
             bp_write_le32(extra + 16, nb);
@@ -937,14 +975,30 @@ static int enc_entry_data(encr_t *r, enc_rec *rec, enc_entry_t *st, const bp_ent
             if (prev_last != bp_u64_is_zero(remaining)) { rc = BP_ERR_CORRUPT; goto done; }
 #ifdef BP_ENC_CODECS
             rc = enc_decode_block(rec->e.method, r->plain + 8, comp, dec, orig, dfctx);
+#elif defined(BP_MINI_ENCRYPTION)
+            if (comp == orig) {
+                decoded = r->plain + 8;
+                rc = BP_OK;
+            } else if (rec->e.method == BP_METHOD_STORED) {
+                rc = BP_ERR_CORRUPT;
+            } else {
+                bp_uint32 dl = orig;
+                if (dec == NULL) {
+                    dec = (bp_uint8 *)malloc((size_t)block_size);
+                    if (dec == NULL) { rc = BP_ERR_NOMEM; goto done; }
+                }
+                decoded = dec;
+                rc = bp_mini_decompress_block(r->plain + 8, comp, dec, &dl, rec->e.method);
+                if (rc == BP_OK && dl != orig) rc = BP_ERR_CORRUPT;
+            }
 #else
             if (comp != orig) rc = BP_ERR_CORRUPT;
             else { memcpy(dec, r->plain + 8, (size_t)orig); rc = BP_OK; }
 #endif
             if (rc != BP_OK) goto done;
-            crc = enc_crc32(crc, dec, orig);
+            crc = enc_crc32(crc, decoded, orig);
             if (out != NULL) {
-                rc = enc_io_write(out, dec, orig);
+                rc = enc_io_write(out, decoded, orig);
                 if (rc != BP_OK) goto done;
             }
             nb++;
@@ -1545,7 +1599,9 @@ void bp_enc_close(bp_enc_writer_t *w)
     if (w->sfctx != NULL) fluff_ctx_free((fluff_ctx_t *)w->sfctx);
 #endif
     free(w->wire);
+#ifndef BP_MINI_ENCRYPTION
     free(w->pt);
+#endif
     free(w);
 }
 
@@ -1568,9 +1624,29 @@ int bp_enc_set_method(bp_enc_writer_t *w, bp_uint8 method, bp_uint8 level)
         if (level > 9) return BP_ERR_INVALID_ARG;              /* Fluff levels are 1 to 9; 0 means the default */
         w->method = method; w->level = level; return BP_OK;
     }
+#elif defined(BP_MINI_ENCRYPTION)
+    if (method == BP_METHOD_BOLTLITE
+#if !defined(SIZEOF_INT) || SIZEOF_INT >= 4
+        || method == BP_METHOD_BOLTLZ
+#endif
+    ) {
+        w->method = method;
+        return BP_OK;
+    }
 #endif
     (void)level;
     return BP_ERR_UNSUPPORTED_METHOD;
+}
+
+static int enc_w_reserve_plain(bp_enc_writer_t *w, bp_uint32 need)
+{
+#ifdef BP_MINI_ENCRYPTION
+    int rc = enc_reserve(&w->wire, &w->wire_cap, need + bp_frame_overhead(w->aead));
+    if (rc == BP_OK) w->pt = w->wire + 8U + w->nl;
+    return rc;
+#else
+    return enc_reserve(&w->pt, &w->pt_cap, need);
+#endif
 }
 
 /* Seal the plaintext in w->pt (pt_len bytes) as one frame, place it, write it; return its tag and nonce.
@@ -1592,8 +1668,12 @@ static int enc_w_frame(bp_enc_writer_t *w, int kind, int fflags, const bp_uint8 
     if (rc != 1) return rc == 0 ? BP_ERR_KEY_BUDGET : enc_map_crypto(rc);
     rc = enc_w_place(w, size);
     if (rc != BP_OK) return rc;
+#ifndef BP_MINI_ENCRYPTION
     rc = enc_reserve(&w->wire, &w->wire_cap, size);
     if (rc != BP_OK) return rc;
+#else
+    if (size > w->wire_cap) return BP_ERR_INVALID_ARG;
+#endif
     env[0] = (bp_uint8)kind; env[1] = (bp_uint8)fflags; env[2] = 0; env[3] = 0;
     bp_write_le32(env + 4, ln);
     memcpy(w->wire, env, 8);
@@ -1613,22 +1693,37 @@ static int enc_w_frame(bp_enc_writer_t *w, int kind, int fflags, const bp_uint8 
     return BP_OK;
 }
 
-#ifdef BP_ENC_CODECS
+#if defined(BP_ENC_CODECS) || defined(BP_MINI_ENCRYPTION)
 /* Compress, seal and write the blocks of one entry (method != stored).  Blocks are independent, so a block
  * that does not fit the space left in the volume is cut: a raw piece fills the volume, the rest of the bytes
  * begins the next block (which may again be a full block). */
 static int enc_w_compressed_blocks(bp_enc_writer_t *w, bp_io_t *file_io, bp_uint64 file_size, const bp_uint8 *entry_id,
                                    bp_hash_ctx *hc, bp_uint32 *nb, bp_uint64 *comp, bp_uint32 *crc)
 {
-    bp_uint32 bs = w->block_size, ov = 8U + w->nl + 8U + 16U + 4U, carry = 0, bound, i;
+    bp_uint32 bs = w->block_size, ov = 8U + w->nl + 8U + 16U + 4U, carry = 0, bound;
     bp_uint64 unread = file_size;
     bp_uint8 extra[20], tag[16];
+    bp_uint8 *source;
     int rc;
 
-    bound = w->method == BP_METHOD_BOLTLZ ? boltlz_compress_bound(bs) : bs + bs / 8U + 16U;
+    bound = bs + bs / 8U + 16U;
+#ifdef BP_ENC_CODECS
+    if (w->method == BP_METHOD_BOLTLZ) bound = boltlz_compress_bound(bs);
+#endif
     if (bound < bs) bound = bs;
-    rc = enc_reserve(&w->src, &w->src_cap, bs);
+#ifdef BP_MINI_ENCRYPTION
+    if (!w->limited) {
+        /* A block cannot carry unconsumed bytes across volumes here. */
+        source = w->pt + 8;
+        rc = BP_OK;
+    } else
+#endif
+    {
+        rc = enc_reserve(&w->src, &w->src_cap, bs);
+        source = w->src;
+    }
     if (rc == BP_OK) rc = enc_reserve(&w->cbuf, &w->cbuf_cap, bound);
+#ifdef BP_ENC_CODECS
     if (rc == BP_OK && w->work == NULL) {
         {   /* sized for the larger codec, so a method change between entries cannot overrun it */
             bp_uint32 a = (bp_uint32)bp_compress_work_size(), b = (bp_uint32)BOLTLITE_WORK_SIZE;
@@ -1636,30 +1731,36 @@ static int enc_w_compressed_blocks(bp_enc_writer_t *w, bp_io_t *file_io, bp_uint
         }
         if (w->work == NULL) rc = BP_ERR_NOMEM;
     }
+#endif
     if (rc != BP_OK) return rc;
-    (void)i;
     while (!bp_u64_is_zero(unread) || carry != 0) {
         bp_uint32 take = bs - carry, n, clen, piece;
         const bp_uint8 *data;
         long got;
         if (unread.hi == 0 && unread.lo < take) take = unread.lo;   /* a file of 4 GiB or more has far more than a block left */
         if (take != 0) {
-            got = file_io->read(file_io->handle, w->src + carry, take);
+            got = file_io->read(file_io->handle, source + carry, take);
             if (got != (long)take) return BP_ERR_IO;
-            *crc = enc_crc32(*crc, w->src + carry, take);
+            *crc = enc_crc32(*crc, source + carry, take);
             unread = bp_u64_sub(unread, bp_u64_from_u32(take));
         }
         n = carry + take;
         carry = 0;
+#ifdef BP_MINI_ENCRYPTION
+        clen = w->cbuf_cap;
+        rc = bp_mini_compress_block(source, n, w->cbuf, &clen, w->method);
+        if (rc != BP_OK) return rc;
+#else
         if (w->method == BP_METHOD_BOLTLITE) {
-            clen = boltlite_compress(w->src, n, w->cbuf, w->work);
+            clen = boltlite_compress(source, n, w->cbuf, w->work);
             if (clen == 0) clen = n;
         } else {
             clen = w->cbuf_cap;
-            rc = bp_compress_block_work(w->src, n, w->cbuf, &clen, w->work, w->level);
+            rc = bp_compress_block_work(source, n, w->cbuf, &clen, w->work, w->level);
             if (rc != BP_OK) return rc;
         }
-        if (clen >= n - n / 100U) { data = w->src; clen = n; }   /* saves less than 1%: stored raw */
+#endif
+        if (clen >= n - n / 100U) { data = source; clen = n; }   /* saves less than 1%: stored raw */
         else data = w->cbuf;
         piece = n;
         if (w->limited) {
@@ -1669,14 +1770,14 @@ static int enc_w_compressed_blocks(bp_enc_writer_t *w, bp_io_t *file_io, bp_uint
             if (want < clen) {
                 /* cut: a raw piece fills the volume exactly; the rest begins the next block */
                 piece = want;
-                data = w->src;
+                data = source;
                 clen = piece;
                 carry = n - piece;
             }
         }
         bp_write_le32(w->pt, piece);
         bp_write_le32(w->pt + 4, clen);
-        memcpy(w->pt + 8, data, (size_t)clen);
+        if (data != w->pt + 8) memcpy(w->pt + 8, data, (size_t)clen);
         memcpy(extra, entry_id, 16);
         bp_write_le32(extra + 16, *nb);
         rc = enc_w_frame(w, BP_KIND_BLOCK, (bp_u64_is_zero(unread) && carry == 0) ? 1 : 0, extra, 20, 8U + clen, tag, NULL);
@@ -1684,11 +1785,12 @@ static int enc_w_compressed_blocks(bp_enc_writer_t *w, bp_io_t *file_io, bp_uint
         bp_hash_update(hc, tag, 16);
         *comp = enc_add32(*comp, ov + clen);
         (*nb)++;
-        if (carry != 0) memmove(w->src, w->src + piece, (size_t)carry);
+        if (carry != 0) memmove(source, source + piece, (size_t)carry);
     }
     return BP_OK;
 }
 
+#ifdef BP_ENC_CODECS
 /* One block frame: orig_len original bytes in data (clen bytes, raw when clen == orig_len). */
 static int enc_w_put_block(bp_enc_writer_t *w, const bp_uint8 *data, bp_uint32 orig_len, bp_uint32 clen, int last,
                            const bp_uint8 *entry_id, bp_hash_ctx *hc, bp_uint32 *nb, bp_uint64 *comp)
@@ -1767,6 +1869,7 @@ static int enc_w_fluff_blocks(bp_enc_writer_t *w, bp_io_t *file_io, bp_uint64 fi
     }
     return BP_OK;
 }
+#endif
 #else
 static int enc_w_compressed_blocks(bp_enc_writer_t *w, bp_io_t *file_io, bp_uint64 file_size, const bp_uint8 *entry_id,
                                    bp_hash_ctx *hc, bp_uint32 *nb, bp_uint64 *comp, bp_uint32 *crc)
@@ -1794,6 +1897,9 @@ int bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, 
     if (bp_frame_body_limits(w->aead, BP_KIND_ENTRY_HEADER, &lo, &hi) != BP_CRYPTO_OK || 27U + nlen > hi) return BP_ERR_NAME_TOO_LONG;
     if (!bp_u64_is_zero(file_size) && (file_io == NULL || file_io->read == NULL)) return BP_ERR_INVALID_ARG;
     if (w->entries == 0xFFFFFFFFUL) return BP_ERR_OVERFLOW;
+#ifdef BP_MINI_ENCRYPTION
+    if (!enc_array_fits(w->entries + 1U, sizeof(enc_rec))) return BP_ERR_NOMEM;
+#endif
     /* the rules of the format 7 writer: names and types, timestamps, directories without data, sidecars after their subject */
     if (entry_type > BP_TYPE_DIR || !bp_archive_name_type_valid(name, nlen, entry_type) ||
         (!(flags & BP_ENTRY_FLAG_MTIME_VALID) && !bp_u64_is_zero(mtime)) ||
@@ -1812,7 +1918,7 @@ int bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, 
 
     /* the header frame */
     hdr_pt = 27U + nlen;
-    rc = enc_reserve(&w->pt, &w->pt_cap, hdr_pt > 8U + bs ? hdr_pt : 8U + bs);
+    rc = enc_w_reserve_plain(w, hdr_pt > 8U + bs ? hdr_pt : 8U + bs);
     if (rc != BP_OK) return rc;
     bp_write_le16(w->pt, (bp_uint16)nlen);
     memcpy(w->pt + 2, name, nlen);
@@ -1880,7 +1986,9 @@ int bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, 
         if (w->rec_len + rl > w->rec_cap) {
             bp_uint32 nc = w->rec_cap == 0 ? 4096U : w->rec_cap;
             bp_uint8 *nr;
+            if (!enc_array_fits(w->rec_len + rl, 1U)) return BP_ERR_NOMEM;
             while (nc < w->rec_len + rl) { if (nc > 0x7FFFFFFFUL) return BP_ERR_NOMEM; nc *= 2U; }
+            if (!enc_array_fits(nc, 1U)) nc = w->rec_len + rl;
             nr = (bp_uint8 *)realloc(w->rec, (size_t)nc);
             if (nr == NULL) return BP_ERR_NOMEM;
             w->rec = nr;
@@ -1888,7 +1996,9 @@ int bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, 
         }
         if (w->entries >= w->lens_cap) {
             bp_uint32 nc = w->lens_cap == 0 ? 64U : w->lens_cap * 2U;
-            bp_uint32 *nl2 = (bp_uint32 *)realloc(w->lens, (size_t)nc * sizeof(bp_uint32));
+            bp_uint32 *nl2;
+            if (nc <= w->entries || !enc_array_fits(nc, sizeof *nl2)) return BP_ERR_NOMEM;
+            nl2 = (bp_uint32 *)realloc(w->lens, (size_t)nc * sizeof *nl2);
             if (nl2 == NULL) return BP_ERR_NOMEM;
             w->lens = nl2;
             w->lens_cap = nc;
@@ -1934,6 +2044,11 @@ int bp_enc_finalize(bp_enc_writer_t *w)
 
     if (w == NULL || w->failed || w->finalized) return BP_ERR_INVALID_ARG;
     w->failed = 1;
+#ifdef BP_MINI_ENCRYPTION
+    free(w->src);
+    free(w->cbuf);
+    w->src = w->cbuf = NULL;
+#endif
     /* A table chunk frame must fit an empty volume body (it is one structure), so with a volume size the chunks are packed to the
      * smaller of the suite's limit and the space a body has for a frame's plaintext. */
     climit = w->chunk_limit;
@@ -1945,7 +2060,9 @@ int bp_enc_finalize(bp_enc_writer_t *w)
     if (climit <= ENC_TABLE_HDR) return BP_ERR_INVALID_ARG;     /* a volume too small to hold the table header and a record */
     /* the chunks: a record never splits, chunk 0 carries the 16-byte header; the chunks of a set being appended to
      * keep their records, and the new records go into the last chunk if they fit or into new ones (draft 6) */
-    counts = (bp_uint32 *)calloc((size_t)w->old_n + w->entries + 1U, sizeof(bp_uint32));
+    if (w->entries >= 0xFFFFFFFFUL - w->old_n ||
+        !enc_array_fits(w->old_n + w->entries + 1U, sizeof *counts)) return BP_ERR_NOMEM;
+    counts = (bp_uint32 *)calloc((size_t)(w->old_n + w->entries + 1U), sizeof *counts);
     if (counts == NULL) return BP_ERR_NOMEM;
     {
         bp_uint32 sizes_last = ENC_TABLE_HDR, ri = 0;
@@ -1967,9 +2084,10 @@ int bp_enc_finalize(bp_enc_writer_t *w)
             counts[nchunks - 1]++;
         }
     }
-    tags = (bp_uint8 (*)[16])malloc((size_t)nchunks * 16U);
+    if (!enc_array_fits(nchunks, sizeof *tags)) { free(counts); return BP_ERR_NOMEM; }
+    tags = (bp_uint8 (*)[16])malloc((size_t)nchunks * sizeof *tags);
     if (tags == NULL) { free(counts); return BP_ERR_NOMEM; }
-    rc = enc_reserve(&w->pt, &w->pt_cap, climit);
+    rc = enc_w_reserve_plain(w, climit);
     if (rc != BP_OK) { free(tags); free(counts); return rc; }
     for (ci = 0; ci < nchunks; ci++) {
         bp_uint32 len = 0;

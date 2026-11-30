@@ -5,6 +5,13 @@
 #include <string.h>
 #include <unistd.h>
 
+#ifdef __WATCOMC__
+#include <io.h>
+typedef const char *guest_arg_t;
+#else
+typedef char *guest_arg_t;
+#endif
+
 int main(void)
 {
     FILE *input = fopen("COMMANDS.TXT", "r");
@@ -15,7 +22,7 @@ int main(void)
 
     if (!input || !results || !freopen("NUL", "r", stdin)) return 2;
     while (fgets(line, sizeof line, input)) {
-        char *args[24];
+        guest_arg_t args[24];
         char *token;
         unsigned count = 1;
         int log, rc;

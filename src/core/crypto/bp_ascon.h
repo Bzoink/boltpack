@@ -15,15 +15,15 @@
 
 #include "../bp_types.h"
 
-/* Ascon-AEAD128: key, nonce and tag are 16 bytes.  ct has pt_len bytes and must
- * not overlap pt. */
+/* Ascon-AEAD128: key, nonce and tag are 16 bytes. ct has pt_len bytes.
+ * The C89 backend supports ct == pt. Other overlap is invalid. */
 void bp_ascon_aead_seal(const bp_uint8 key[16], const bp_uint8 nonce[16],
                         const bp_uint8 *ad, bp_uint32 ad_len,
                         const bp_uint8 *pt, bp_uint32 pt_len,
                         bp_uint8 *ct, bp_uint8 tag[16]);
 
 /* Returns 0 if the tag verifies (pt then holds the plaintext), -1 otherwise
- * (pt is wiped).  pt must not overlap ct. */
+ * (pt is wiped). The C89 backend supports pt == ct. Other overlap is invalid. */
 int bp_ascon_aead_open(const bp_uint8 key[16], const bp_uint8 nonce[16],
                        const bp_uint8 *ad, bp_uint32 ad_len,
                        const bp_uint8 *ct, bp_uint32 ct_len, const bp_uint8 tag[16],

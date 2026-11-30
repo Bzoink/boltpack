@@ -23,6 +23,13 @@
 #include "bp_ascon.h"
 #include "bp_crypto.h"
 
+/* The CP/M-86 runtime has no clock(). Its writers use imported entropy. */
+#if defined(BP_MINI_ENCRYPTION) && BP_CREATOR_OS == BP_OS_CPM86
+#define BP_ENT_CLOCK() ((clock_t)0)
+#else
+#define BP_ENT_CLOCK() clock()
+#endif
+
 #define NSRC 6   /* source ids 1..5 */
 
 /* labels of the S2 keyed hash, no terminator; the pool state is its key */
@@ -159,7 +166,7 @@ void bp_entropy_add_weak(void)
     memset(buf, 0, sizeof buf);
     v = BP_ENT_TIME();
     bp_write_le32(buf, (bp_uint32)(v & 0xFFFFFFFFUL));
-    v = (unsigned long)clock();
+    v = (unsigned long)BP_ENT_CLOCK();
     bp_write_le32(buf + 4, (bp_uint32)(v & 0xFFFFFFFFUL));
     v = (unsigned long)(size_t)&local;
     bp_write_le32(buf + 8, (bp_uint32)(v & 0xFFFFFFFFUL));
@@ -184,10 +191,10 @@ bp_uint32 bp_entropy_gather(void)
     unsigned i;
     unsigned long j;
 
-    prev = clock();
+    prev = BP_ENT_CLOCK();
     for (i = 0; i < 128; i++) {
         for (j = 0; j < 40UL + (unsigned long)(i % 7) * 31UL; j++) sink += j ^ i;
-        now = clock();
+        now = BP_ENT_CLOCK();
         d = (bp_uint32)(now - prev);
         prev = now;
         if (i != 0 && d != last) changed++;

@@ -962,11 +962,18 @@ static void usage(void)
           "  create:   stored (0), BoltLite (1), boltlz (2)\n"
           "  extract:  stored (0), BoltLite (1), boltlz (2)\n",
           stderr);
+#ifdef BP_MINI_ENCRYPTION
+    bp_mini_crypto_usage();
+#endif
 }
 
 /* ---- main -------------------------------------------------------------- */
 
+#ifdef BP_MINI_ENCRYPTION
+static int mini_main(int argc, char **argv)
+#else
 int main(int argc, char **argv)
+#endif
 {
     int i;
     int files_start;
@@ -977,6 +984,8 @@ int main(int argc, char **argv)
     int profile = 0;
     int block_size_explicit = 0;
     int method_explicit = 0;
+
+    if (argc > 1 && bp_mini_crypto_options(&argc, argv) != 0) return 1;
 
     {
         int out = 1;
@@ -1100,3 +1109,12 @@ int main(int argc, char **argv)
         return 1;
     }
 }
+
+#ifdef BP_MINI_ENCRYPTION
+int main(int argc, char **argv)
+{
+    int result = mini_main(argc, argv);
+    bp_mini_crypto_clear();
+    return result;
+}
+#endif

@@ -27,6 +27,9 @@
 #include "stack_probe.h"
 #include <stdlib.h>
 #include <string.h>
+#ifdef BP_MINI_ENCRYPTION
+#include "encryption.h"
+#endif
 #ifndef BP_MINI_QUIET
 #include <stdio.h>
 #endif
@@ -487,6 +490,9 @@ int bp_mini_archive_create(bp_mini_archive_t *ar, bp_io_t *io,
     if (ar == NULL || io == NULL) return BP_ERR_INVALID_ARG;
     rc = mini_init(ar, block_size, method);
     if (rc != BP_OK) return rc;
+#ifdef BP_MINI_ENCRYPTION
+    if (mini_encrypt) return mini_enc_create(ar, io, NULL, 0);
+#endif
     ar->io = io;
     ar->vol_open = 1;
     m7_vol_header(h, ar);
@@ -509,6 +515,9 @@ int bp_mini_archive_create_volumes(bp_mini_archive_t *ar,
         return BP_ERR_INVALID_ARG;
     rc = mini_init(ar, block_size, method);
     if (rc != BP_OK) return rc;
+#ifdef BP_MINI_ENCRYPTION
+    if (mini_encrypt) return mini_enc_create(ar, NULL, sink, volume_size);
+#endif
     ar->multi = 1;
     ar->sink = *sink;
     ar->limit = volume_size;
@@ -552,6 +561,10 @@ int bp_mini_archive_add_entry_ex(bp_mini_archive_t *ar, const char *name,
 #endif
         return BP_ERR_OVERFLOW;
     }
+#ifdef BP_MINI_ENCRYPTION
+    if (ar->enc != NULL)
+        return mini_enc_add(ar, name, entry_type, platform, file_io, file_size, mtime, flags);
+#endif
     if ((unsigned long)strlen(name) > BP_MAX_NAME_LEN) return BP_ERR_NAME_TOO_LONG;
     name_len = (bp_uint16)strlen(name);
     if (!bp_archive_name_valid(name, (bp_uint32)name_len) ||
@@ -697,6 +710,13 @@ int bp_mini_archive_finalize(bp_mini_archive_t *ar)
     BP_STACK_PROBE();
 
     if (ar == NULL || ar->finalized || !ar->vol_open) return BP_ERR_INVALID_ARG;
+#ifdef BP_MINI_ENCRYPTION
+    if (ar->enc != NULL) {
+        rc = bp_enc_finalize(ar->enc);
+        if (rc == BP_OK) { ar->finalized = 1; ar->vol_open = 0; }
+        return rc;
+    }
+#endif
     {
         bp_metadata_group_t group = { NULL, 0, 0, NULL, 0 };
         for (i = 0; i < ar->entries_written; i++) {
@@ -780,6 +800,14 @@ void bp_mini_archive_close(bp_mini_archive_t *ar)
     bp_uint32 i;
 
     if (ar == NULL) return;
+#ifdef BP_MINI_ENCRYPTION
+    if (ar->enc != NULL) {
+        bp_enc_close(ar->enc);
+        ar->enc = NULL;
+        ar->vol_open = 0;
+        return;
+    }
+#endif
     if (ar->multi && ar->vol_open) {
         (void)ar->sink.finish(ar->sink.user, ar->io, ar->number, 0,
                               BP_ERR_ABORTED);
@@ -790,6 +818,14 @@ void bp_mini_archive_close(bp_mini_archive_t *ar)
         free(ar->entry_list);
         ar->entry_list = NULL;
     }
+}
+
+const bp_mini_entry_t *bp_mini_archive_last_entry(const bp_mini_archive_t *ar)
+{
+#ifdef BP_MINI_ENCRYPTION
+    if (ar->enc != NULL) return &ar->last_encrypted_entry;
+#endif
+    return &ar->entry_list[ar->entries_written - 1];
 }
 
 /* ---- reading: volumes -------------------------------------------------- */
@@ -1517,7 +1553,7 @@ static int mvr_list_record(mvr_t *vr, bp_mini_entry_t *e, bp_uint32 i,
     return l->fn(e, l->user) != 0 ? 1 : BP_OK;
 }
 
-int bp_mini_archive_list_volumes(const bp_volume_source_t *src,
+static int mini_list_plain(const bp_volume_source_t *src,
                                  bp_mini_list_fn fn, void *user_data)
 {
     mvr_t vr;
@@ -1538,6 +1574,31 @@ int bp_mini_archive_list_volumes(const bp_volume_source_t *src,
     }
     mvr_free(&vr);
     return rc;
+}
+
+int bp_mini_archive_list_volumes(const bp_volume_source_t *src,
+                                 bp_mini_list_fn fn, void *user_data)
+{
+#ifdef BP_MINI_ENCRYPTION
+    peek_t peek;
+    bp_volume_source_t wrapped;
+    mini_enc_list_t list;
+    int ver, rc;
+    if (src == NULL || src->open == NULL) return BP_ERR_INVALID_ARG;
+    ver = peek_source(src, &peek, &wrapped);
+    list.fn = fn;
+    list.user = user_data;
+    if (ver == 8)
+        rc = bp_enc_list_volumes(&wrapped, &mini_secret, mini_enc_report_list, &list);
+    else if (ver == BP_FORMAT7_VERSION && mini_secret.secret != NULL && !mini_allow_plain)
+        rc = BP_ERR_NOT_ENCRYPTED;
+    else
+        rc = mini_list_plain(&wrapped, fn, user_data);
+    peek_release(&peek);
+    return rc;
+#else
+    return mini_list_plain(src, fn, user_data);
+#endif
 }
 
 int bp_mini_archive_list(bp_io_t *io, bp_mini_list_fn fn, void *user_data)
@@ -1561,7 +1622,7 @@ static int mvr_info_record(mvr_t *vr, bp_mini_entry_t *e, bp_uint32 i,
     return BP_OK;
 }
 
-int bp_mini_archive_info_volumes(const bp_volume_source_t *src,
+static int mini_info_plain(const bp_volume_source_t *src,
                                  bp_mini_archive_info_t *info)
 {
     mvr_t vr;
@@ -1589,6 +1650,29 @@ int bp_mini_archive_info_volumes(const bp_volume_source_t *src,
     return rc;
 }
 
+int bp_mini_archive_info_volumes(const bp_volume_source_t *src,
+                                 bp_mini_archive_info_t *info)
+{
+#ifdef BP_MINI_ENCRYPTION
+    peek_t peek;
+    bp_volume_source_t wrapped;
+    int ver, rc;
+    if (src == NULL || src->open == NULL || info == NULL) return BP_ERR_INVALID_ARG;
+    memset(info, 0, sizeof *info);
+    ver = peek_source(src, &peek, &wrapped);
+    if (ver == 8)
+        rc = mini_enc_info(&wrapped, info);
+    else if (ver == BP_FORMAT7_VERSION && mini_secret.secret != NULL && !mini_allow_plain)
+        rc = BP_ERR_NOT_ENCRYPTED;
+    else
+        rc = mini_info_plain(&wrapped, info);
+    peek_release(&peek);
+    return rc;
+#else
+    return mini_info_plain(src, info);
+#endif
+}
+
 int bp_mini_archive_info(bp_io_t *io, bp_mini_archive_info_t *info)
 {
     bp_volume_source_t src;
@@ -1599,7 +1683,7 @@ int bp_mini_archive_info(bp_io_t *io, bp_mini_archive_info_t *info)
 
 /* ---- extraction -------------------------------------------------------- */
 
-static int mini_extract_impl(const bp_volume_source_t *src,
+static int mini_extract_plain(const bp_volume_source_t *src,
                              bp_mini_extract_fn open_fn,
                              bp_mini_extract_done_fn done_fn,
                              bp_mini_extract_done_status_fn status_fn,
@@ -1716,6 +1800,44 @@ static int mini_extract_impl(const bp_volume_source_t *src,
     return partial ? BP_ERR_PARTIAL : BP_OK;
 }
 
+static int mini_extract_impl(const bp_volume_source_t *src,
+                             bp_mini_extract_fn open_fn,
+                             bp_mini_extract_done_fn done_fn,
+                             bp_mini_extract_done_status_fn status_fn,
+                             bp_mini_metadata_fn metadata_fn,
+                             bp_mini_extract_directory_fn directory_fn,
+                             void *user_data)
+{
+#ifdef BP_MINI_ENCRYPTION
+    peek_t peek;
+    bp_volume_source_t wrapped;
+    int ver, rc;
+    if (src == NULL || src->open == NULL) return BP_ERR_INVALID_ARG;
+    ver = peek_source(src, &peek, &wrapped);
+    if (ver == 8) {
+        mini_enc_extract_t x;
+        memset(&x, 0, sizeof x);
+        x.open_fn = open_fn;
+        x.done_fn = done_fn;
+        x.status_fn = status_fn;
+        x.metadata_fn = metadata_fn;
+        x.directory_fn = directory_fn;
+        x.user = user_data;
+        rc = bp_enc_extract_volumes(&wrapped, &mini_secret, mini_enc_extract_open,
+                                    mini_enc_extract_done, NULL, &x);
+    } else if (ver == BP_FORMAT7_VERSION && mini_secret.secret != NULL && !mini_allow_plain)
+        rc = BP_ERR_NOT_ENCRYPTED;
+    else
+        rc = mini_extract_plain(&wrapped, open_fn, done_fn, status_fn, metadata_fn,
+                                directory_fn, user_data);
+    peek_release(&peek);
+    return rc;
+#else
+    return mini_extract_plain(src, open_fn, done_fn, status_fn, metadata_fn,
+                              directory_fn, user_data);
+#endif
+}
+
 int bp_mini_archive_extract_volumes(const bp_volume_source_t *src,
                                     bp_mini_extract_fn open_fn,
                                     bp_mini_extract_done_status_fn done_fn,
@@ -1779,7 +1901,7 @@ int bp_mini_archive_extract_all_with_directories(bp_io_t *io,
 
 /* ---- test -------------------------------------------------------------- */
 
-int bp_mini_archive_test_volumes(const bp_volume_source_t *src,
+static int mini_test_plain(const bp_volume_source_t *src,
                                  bp_mini_test_fn fn, void *user_data)
 {
     mvr_t vr;
@@ -1857,6 +1979,32 @@ int bp_mini_archive_test_volumes(const bp_volume_source_t *src,
     mvr_free(&vr);
     if (rc != BP_OK && overall == BP_OK) overall = rc;
     return overall;
+}
+
+int bp_mini_archive_test_volumes(const bp_volume_source_t *src,
+                                 bp_mini_test_fn fn, void *user_data)
+{
+#ifdef BP_MINI_ENCRYPTION
+    peek_t peek;
+    bp_volume_source_t wrapped;
+    mini_enc_test_t test;
+    int ver, rc;
+    if (src == NULL || src->open == NULL) return BP_ERR_INVALID_ARG;
+    ver = peek_source(src, &peek, &wrapped);
+    test.fn = fn;
+    test.user = user_data;
+    if (ver == 8)
+        rc = bp_enc_test_volumes(&wrapped, &mini_secret,
+                                 fn != NULL ? mini_enc_report_test : NULL, &test, NULL, NULL);
+    else if (ver == BP_FORMAT7_VERSION && mini_secret.secret != NULL && !mini_allow_plain)
+        rc = BP_ERR_NOT_ENCRYPTED;
+    else
+        rc = mini_test_plain(&wrapped, fn, user_data);
+    peek_release(&peek);
+    return rc;
+#else
+    return mini_test_plain(src, fn, user_data);
+#endif
 }
 
 int bp_mini_archive_test(bp_io_t *io, bp_mini_test_fn fn, void *user_data)

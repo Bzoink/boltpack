@@ -646,7 +646,7 @@ static int add_one_file(bp_mini_archive_t *ar, const char *arc_name,
         unsigned int pct;
         pct = 0;
         if (rc == BP_OK && ar->entries_written > 0) {
-            bp_mini_entry_t *ent = &ar->entry_list[ar->entries_written - 1];
+            const bp_mini_entry_t *ent = bp_mini_archive_last_entry(ar);
             if (ent->original_size.lo > 0 && ent->original_size.hi == 0) {
                 unsigned long orig = (unsigned long)ent->original_size.lo;
                 unsigned long comp = (unsigned long)ent->compressed_size.lo;
@@ -1722,11 +1722,18 @@ static void usage(void)
           "  extract:  store (0), BoltLite (1), boltlz (2)\n",
           stderr);
 #endif
+#ifdef BP_MINI_ENCRYPTION
+    bp_mini_crypto_usage();
+#endif
 }
 
 /* ---- main -------------------------------------------------------------- */
 
+#ifdef BP_MINI_ENCRYPTION
+static int mini_main(int argc, char **argv)
+#else
 int main(int argc, char **argv)
+#endif
 {
     int i;
     int files_start;
@@ -1748,6 +1755,8 @@ int main(int argc, char **argv)
     BP_STACK_PROBE();
     atexit(bp_test_stack_report);
 #endif
+
+    if (argc > 1 && bp_mini_crypto_options(&argc, argv) != 0) return 1;
 
     if (argc < 3) {
         usage();
@@ -1890,3 +1899,12 @@ int main(int argc, char **argv)
         return 1;
     }
 }
+
+#ifdef BP_MINI_ENCRYPTION
+int main(int argc, char **argv)
+{
+    int result = mini_main(argc, argv);
+    bp_mini_crypto_clear();
+    return result;
+}
+#endif

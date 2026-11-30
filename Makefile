@@ -320,6 +320,8 @@ $(BUILDDIR)/core/bp_codepage.o: $(COREDIR)/bp_sjis_table.h
 $(BUILDDIR)/core/archive_any.o $(BUILDDIR)/core/archiver_enc.o: $(BUILDDIR)/core/%.o: $(COREDIR)/%.c $(BUILDDIR)/.config | $(BUILDDIR)/core
 	$(CC) $(CFLAGS) $(ENC_CPPFLAGS) -I$(COREDIR) -c -o $@ $<
 
+$(BUILDDIR)/core/archive_any.o: $(COREDIR)/archive_peek.h
+
 $(BUILDDIR)/crypto/bp_s1.o: $(CRYPTODIR)/bp_s1.c $(BUILDDIR)/.config | $(BUILDDIR)/crypto
 	$(CC) -std=c99 -O2 -ffunction-sections -fdata-sections -DBP_CRYPTO_S1 -I$(CRYPTODIR) -c -o $@ $<
 
@@ -2832,6 +2834,27 @@ MINI_INCS    = -i=$(WATCOM_ROOT)/h -i=src/core -i=src/core/mini -i=src/frontend/
 MINI_COREDIR  = src/core/mini
 MINI_SHARED   = src/frontend/mini_shared
 
+ifeq ($(ENABLE_ENCRYPTION),1)
+MINI_ENC_SUFFIX = -enc
+MINI_ENC_FLAGS = -DBP_MINI_ENCRYPTION -DBP_ASCON_WORD16 -DBP_ASCON_LIMB_SHORT
+MINI_ENC_WATCOM_MODEL = -ml
+MINI_ENC_ASM_FLAGS = -dBOLTLITE_FAR_CODE
+MINI_ENC_SRCS = $(COREDIR)/archiver_enc.c $(CRYPTODIR)/bp_ascon_c89.c $(CRYPTODIR)/bp_cutil.c \
+                $(CRYPTODIR)/bp_crypto.c $(CRYPTODIR)/bp_entropy.c $(CRYPTODIR)/bp_entropy_os_none.c
+endif
+MINI_CORE_FLAGS += $(MINI_ENC_FLAGS)
+MINI_FRONT_FLAGS += $(MINI_ENC_FLAGS)
+
+# $(1) compiler and environment, $(2) flags/includes, $(3) output directory.
+define mini_enc_watcom
+$(if $(MINI_ENC_SRCS),for src in $(MINI_ENC_SRCS); do \
+    obj=$${src##*/}; $(1) $(2) -fo="$(3)/$${obj%.c}.obj" "$$src"; \
+done)
+endef
+mini_enc_watcom_files = $(foreach name,$(notdir $(MINI_ENC_SRCS:.c=.obj)),file {$(1)/$(name)})
+
+MINI_WATCOM_MODEL = $(or $(MINI_ENC_WATCOM_MODEL),-mc)
+
 # ---- mini-test: Linux build to verify C89 syntax (no 16-bit flags) ------
 # Core sources are compiled with strict -ansi -pedantic to confirm C89 compliance.
 # Frontend sources are compiled with -Wall only (frontends may use C99 snprintf etc.)
@@ -2866,7 +2889,7 @@ mini-test:
 # ---- linuxmini: 32-bit Linux bpmini (mini archiver, POSIX filesystem) ----
 # Mirrors the dos16/win16 mini builds but compiled natively for Linux -m32.
 # Useful for testing the mini archiver without DOS/Windows emulation.
-LINUXMINI_BDIR  = build/linux32mini
+LINUXMINI_BDIR  = build/linux32mini$(MINI_ENC_SUFFIX)
 LINUXMINI_EXE   = $(LINUXMINI_BDIR)/bpmini
 LINUXMINI_CFLAGS = -ansi -pedantic -Wall -Wextra -Wno-unused-function -Os \
                    -ffunction-sections -fdata-sections -m32 \
@@ -2879,6 +2902,9 @@ LINUXMINI_FFLAGS = -Wall -Wextra -Wno-unused-function -Wno-format-truncation -Os
                    -fno-stack-protector -fno-ident \
                    -DBP_MINI -DBP_CREATOR_OS=BP_OS_LINUX $(MINI_BP_VER_DEFS)
 
+LINUXMINI_CFLAGS += $(MINI_ENC_FLAGS)
+LINUXMINI_FFLAGS += $(MINI_ENC_FLAGS)
+
 .PHONY: linuxmini
 linuxmini:
 	mkdir -p $(LINUXMINI_BDIR)
@@ -2890,22 +2916,22 @@ linuxmini:
 	$(CC) $(LINUXMINI_CFLAGS) -I$(COREDIR) -c -o $(LINUXMINI_BDIR)/bp_codepage.o $(COREDIR)/bp_codepage.c
 	$(CC) $(LINUXMINI_FFLAGS) -I$(COREDIR) -I$(MINI_COREDIR) -I$(MINI_SHARED) \
 	    -c -o $(LINUXMINI_BDIR)/main.o src/frontend/linuxmini/main.c
-	$(CC) -m32 -fuse-ld=bfd -Wl,--gc-sections \
+	$(CC) $(LINUXMINI_CFLAGS) -fuse-ld=bfd -Wl,--gc-sections \
 	    -Wl,--strip-all -Wl,--build-id=none -Wl,-z,noseparate-code \
 	    -o $(LINUXMINI_EXE) \
 	    $(LINUXMINI_BDIR)/archiver.o $(LINUXMINI_BDIR)/compress.o \
 	    $(LINUXMINI_BDIR)/boltlite.o $(LINUXMINI_BDIR)/boltlz.o \
-	    $(LINUXMINI_BDIR)/mini_common.o $(LINUXMINI_BDIR)/bp_codepage.o $(LINUXMINI_BDIR)/main.o
+	    $(LINUXMINI_BDIR)/mini_common.o $(LINUXMINI_BDIR)/bp_codepage.o $(LINUXMINI_BDIR)/main.o $(MINI_ENC_SRCS)
 	@echo "  OK    $(LINUXMINI_EXE)"
 
 # ---- dos16: Open Watcom, 16-bit DOS compact model -----------------------
 DOS16_CODEPAGE_FLAGS ?=
 DOS16_TEST_FLAGS ?=
-DOS16_CORE  = -bt=dos -mc -0 $(MINI_CORE_FLAGS)  -DBP_CREATOR_OS=BP_OS_DOS $(DOS16_CODEPAGE_FLAGS)
-DOS16_FRONT = -bt=dos -mc -0 $(MINI_FRONT_FLAGS) -DBP_CREATOR_OS=BP_OS_DOS $(DOS16_CODEPAGE_FLAGS) $(DOS16_TEST_FLAGS)
-DOS16_BDIR   = build/dos16
+DOS16_CORE  = -bt=dos $(MINI_WATCOM_MODEL) -0 $(MINI_CORE_FLAGS) -DBP_CREATOR_OS=BP_OS_DOS $(DOS16_CODEPAGE_FLAGS)
+DOS16_FRONT = -bt=dos $(MINI_WATCOM_MODEL) -0 $(MINI_FRONT_FLAGS) -DBP_CREATOR_OS=BP_OS_DOS $(DOS16_CODEPAGE_FLAGS) $(DOS16_TEST_FLAGS)
+DOS16_BDIR   = build/dos16$(MINI_ENC_SUFFIX)
 DOS16_EXE    = $(DOS16_BDIR)/bpmini.exe
-DOS16_OPT_BDIR = build/dos16-optimized
+DOS16_OPT_BDIR = build/dos16-optimized$(MINI_ENC_SUFFIX)
 DOS16_BOLTLITE_ASM ?= 0
 ifeq ($(DOS16_BOLTLITE_ASM),1)
 DOS16_BOLTLITE_FLAGS = -DBOLTLITE_8086_ASM
@@ -2932,6 +2958,7 @@ dos16: $(DOS16_BOLTLITE_OBJ)
 	$(MINI_ENV) $(WCC16) $(DOS16_FRONT) $(MINI_INCS) -fo=$(DOS16_BDIR)/mini_common.obj $(MINI_SHARED)/mini_common.c
 	$(MINI_ENV) $(WCC16) $(DOS16_CORE)  $(MINI_INCS) -fo=$(DOS16_BDIR)/bp_codepage.obj $(COREDIR)/bp_codepage.c
 	$(MINI_ENV) $(WCC16) $(DOS16_FRONT) $(MINI_INCS) -fo=$(DOS16_BDIR)/main.obj       src/frontend/dos16/main.c
+	$(call mini_enc_watcom,$(MINI_ENV) $(WCC16),$(DOS16_CORE) $(MINI_INCS),$(DOS16_BDIR))
 	$(MINI_ENV) $(WLINK16) @$(WATCOM_BIN)/wlink.lnk system dos option eliminate \
 	    option stack=$(DOS16_STACK_BYTES) \
 	    option map=$(DOS16_BDIR)/bpmini.map \
@@ -2943,6 +2970,7 @@ dos16: $(DOS16_BOLTLITE_OBJ)
 	    file {$(DOS16_BDIR)/mini_common.obj} \
 	    file {$(DOS16_BDIR)/bp_codepage.obj} \
 	    file {$(DOS16_BDIR)/main.obj} \
+	    $(call mini_enc_watcom_files,$(DOS16_BDIR)) \
 	    name $(DOS16_EXE)
 	@echo "  OK    $(DOS16_EXE)"
 
@@ -3043,7 +3071,7 @@ dos16-cp850-crash-hook:
 # segment. Use the large code model for Win16 while retaining 16-bit data.
 WIN16_CORE  = -bt=windows -ml -0 $(MINI_CORE_FLAGS)  -DBP_CREATOR_OS=BP_OS_WIN16
 WIN16_FRONT = -bt=windows -ml -0 $(MINI_FRONT_FLAGS) -DBP_CREATOR_OS=BP_OS_WIN16
-WIN16_BDIR   = build/win16
+WIN16_BDIR   = build/win16$(MINI_ENC_SUFFIX)
 WIN16_EXE    = $(WIN16_BDIR)/bpmini.exe
 ifeq ($(WIN16_BOLTLITE_ASM),1)
 WIN16_BOLTLITE_FLAGS = -DBOLTLITE_8086_ASM
@@ -3052,7 +3080,7 @@ endif
 
 .PHONY: win16 win16-optimized
 win16-optimized:
-	$(MAKE) win16 WIN16_BDIR=build/win16-optimized WIN16_BOLTLITE_ASM=1
+	$(MAKE) win16 WIN16_BDIR=build/win16-optimized$(MINI_ENC_SUFFIX) WIN16_BOLTLITE_ASM=1
 
 win16: $(WIN16_BOLTLITE_OBJ)
 	mkdir -p $(WIN16_BDIR)
@@ -3063,6 +3091,7 @@ win16: $(WIN16_BOLTLITE_OBJ)
 	$(MINI_ENV) $(WCC16) $(WIN16_FRONT) $(MINI_INCS) -fo=$(WIN16_BDIR)/mini_common.obj $(MINI_SHARED)/mini_common.c
 	$(MINI_ENV) $(WCC16) $(WIN16_CORE)  $(MINI_INCS) -fo=$(WIN16_BDIR)/bp_codepage.obj $(COREDIR)/bp_codepage.c
 	$(MINI_ENV) $(WCC16) $(WIN16_FRONT) $(MINI_INCS) -fo=$(WIN16_BDIR)/main.obj       src/frontend/win16/main.c
+	$(call mini_enc_watcom,$(MINI_ENV) $(WCC16),$(WIN16_CORE) $(MINI_INCS),$(WIN16_BDIR))
 	$(MINI_ENV) $(WCC16) $(WIN16_FRONT) $(MINI_INCS) \
 	    -fo=$(WIN16_BDIR)/resource_layout.obj test/unit/mini_test_resource16.c
 	$(MINI_ENV) $(WLINK16) @$(WATCOM_BIN)/wlink.lnk system windows option eliminate \
@@ -3075,15 +3104,16 @@ win16: $(WIN16_BOLTLITE_OBJ)
 	    file {$(WIN16_BDIR)/mini_common.obj} \
 	    file {$(WIN16_BDIR)/bp_codepage.obj} \
 	    file {$(WIN16_BDIR)/main.obj} \
+	    $(call mini_enc_watcom_files,$(WIN16_BDIR)) \
 	    name $(WIN16_EXE)
 	@echo "  OK    $(WIN16_EXE)"
 
 # ---- os2-16: Open Watcom, 16-bit OS/2 1.x compact model ----------------
 # OS/2 1.x headers are in a separate subdirectory from OS/2 2.x headers.
-OS2_16_CORE  = -bt=os2 -mc -0 $(MINI_CORE_FLAGS)  -DBP_CREATOR_OS=BP_OS_OS2
-OS2_16_FRONT = -bt=os2 -mc -0 $(MINI_FRONT_FLAGS) -DBP_CREATOR_OS=BP_OS_OS2
+OS2_16_CORE  = -bt=os2 $(MINI_WATCOM_MODEL) -0 $(MINI_CORE_FLAGS) -DBP_CREATOR_OS=BP_OS_OS2
+OS2_16_FRONT = -bt=os2 $(MINI_WATCOM_MODEL) -0 $(MINI_FRONT_FLAGS) -DBP_CREATOR_OS=BP_OS_OS2
 OS2_16_INCS  = $(MINI_INCS) -i=$(WATCOM_ROOT)/h/os21x
-OS2_16_BDIR  = build/os2-16
+OS2_16_BDIR  = build/os2-16$(MINI_ENC_SUFFIX)
 OS2_16_EXE   = $(OS2_16_BDIR)/bpmini.exe
 ifeq ($(OS2_16_BOLTLITE_ASM),1)
 OS2_16_BOLTLITE_FLAGS = -DBOLTLITE_8086_ASM
@@ -3092,7 +3122,7 @@ endif
 
 .PHONY: os2-16 os2-16-optimized
 os2-16-optimized:
-	$(MAKE) os2-16 OS2_16_BDIR=build/os2-16-optimized OS2_16_BOLTLITE_ASM=1
+	$(MAKE) os2-16 OS2_16_BDIR=build/os2-16-optimized$(MINI_ENC_SUFFIX) OS2_16_BOLTLITE_ASM=1
 
 os2-16: $(OS2_16_BOLTLITE_OBJ)
 	mkdir -p $(OS2_16_BDIR)
@@ -3103,6 +3133,7 @@ os2-16: $(OS2_16_BOLTLITE_OBJ)
 	$(MINI_ENV) $(WCC16) $(OS2_16_FRONT) $(OS2_16_INCS) -fo=$(OS2_16_BDIR)/mini_common.obj $(MINI_SHARED)/mini_common.c
 	$(MINI_ENV) $(WCC16) $(OS2_16_CORE)  $(OS2_16_INCS) -fo=$(OS2_16_BDIR)/bp_codepage.obj $(COREDIR)/bp_codepage.c
 	$(MINI_ENV) $(WCC16) $(OS2_16_FRONT) $(OS2_16_INCS) -fo=$(OS2_16_BDIR)/main.obj       src/frontend/os2_16/main.c
+	$(call mini_enc_watcom,$(MINI_ENV) $(WCC16),$(OS2_16_CORE) $(OS2_16_INCS),$(OS2_16_BDIR))
 	$(MINI_ENV) $(WCC16) $(OS2_16_FRONT) $(OS2_16_INCS) \
 	    -fo=$(OS2_16_BDIR)/resource_layout.obj test/unit/mini_test_resource16.c
 	$(MINI_ENV) $(WLINK16) @$(WATCOM_BIN)/wlink.lnk system os2 option eliminate \
@@ -3115,12 +3146,13 @@ os2-16: $(OS2_16_BOLTLITE_OBJ)
 	    file {$(OS2_16_BDIR)/mini_common.obj} \
 	    file {$(OS2_16_BDIR)/bp_codepage.obj} \
 	    file {$(OS2_16_BDIR)/main.obj} \
+	    $(call mini_enc_watcom_files,$(OS2_16_BDIR)) \
 	    name $(OS2_16_EXE)
 	@echo "  OK    $(OS2_16_EXE)"
 
 $(DOS16_BDIR)/bl8086.obj $(OS2_16_BDIR)/bl8086.obj: $(COREDIR)/boltlite_8086.asm
 	mkdir -p $(@D)
-	$(MINI_ENV) $(WASM16) -0 -we -fo=$@ $<
+	$(MINI_ENV) $(WASM16) -0 -we $(MINI_ENC_ASM_FLAGS) -fo=$@ $<
 
 $(WIN16_BDIR)/bl8086.obj: $(COREDIR)/boltlite_8086.asm
 	mkdir -p $(@D)
@@ -3131,9 +3163,10 @@ CPM86_WATCOM_ROOT ?= /opt/watcom-cpm86
 CPM86_WATCOM_BIN = $(CPM86_WATCOM_ROOT)/binl64
 CPM86_ENV = WATCOM=$(CPM86_WATCOM_ROOT) INCLUDE=$(CPM86_WATCOM_ROOT)/h
 CPM86_LIB = $(CPM86_WATCOM_ROOT)/lib286/cpm86
-CPM86_FLAGS = -bt=cpm86 -mc -0 -DBP_CREATOR_OS=BP_OS_CPM86
+CPM86_FLAGS = -bt=cpm86 $(MINI_WATCOM_MODEL) -0 -DBP_CREATOR_OS=BP_OS_CPM86
+CPM86_MODEL = $(if $(MINI_ENC_SUFFIX),l,c)
 CPM86_INCS = -i=$(CPM86_WATCOM_ROOT)/h -i=$(COREDIR) -i=$(MINI_COREDIR) -i=$(MINI_SHARED)
-CPM86_BDIR = build/cpm86
+CPM86_BDIR = build/cpm86$(MINI_ENC_SUFFIX)
 # A 64 KiB reserve gives the CP/M runtime one far-heap segment on loaders
 # without dynamic segment allocation.
 CPM86_FARHEAP ?= 0x10000
@@ -3145,7 +3178,7 @@ endif
 
 .PHONY: cpm86 cpm86-optimized cpm86-boltlite-asm-test
 cpm86-optimized:
-	$(MAKE) cpm86 CPM86_BDIR=build/cpm86-optimized CPM86_BOLTLITE_ASM=1
+	$(MAKE) cpm86 CPM86_BDIR=build/cpm86-optimized$(MINI_ENC_SUFFIX) CPM86_BOLTLITE_ASM=1
 
 cpm86: $(CPM86_BOLTLITE_OBJ)
 	mkdir -p $(CPM86_BDIR)
@@ -3156,17 +3189,19 @@ cpm86: $(CPM86_BOLTLITE_OBJ)
 	$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wcc $(CPM86_FLAGS) $(MINI_CORE_FLAGS) $(CPM86_INCS) -fo=$(CPM86_BDIR)/bp_codepage.obj $(COREDIR)/bp_codepage.c
 	$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wcc $(CPM86_FLAGS) $(MINI_FRONT_FLAGS) $(CPM86_INCS) -fo=$(CPM86_BDIR)/mini_common.obj $(MINI_SHARED)/mini_common.c
 	$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wcc $(CPM86_FLAGS) $(MINI_FRONT_FLAGS) $(CPM86_INCS) -fo=$(CPM86_BDIR)/main.obj src/frontend/cpm86/main.c
+	$(call mini_enc_watcom,$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wcc,$(CPM86_FLAGS) $(MINI_CORE_FLAGS) $(CPM86_INCS),$(CPM86_BDIR))
 	$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wlink @$(CPM86_WATCOM_BIN)/wlink.lnk system cpm86 option eliminate \
 	    option start=_cstart_ option farheap=$(CPM86_FARHEAP) option map=$(CPM86_BDIR)/bpmini.map \
-	    file $(CPM86_LIB)/cstartcm.obj \
+	    file $(CPM86_LIB)/cstart$(CPM86_MODEL)m.obj \
 	    file {$(addprefix $(CPM86_BDIR)/,archiver.obj compress.obj boltlite.obj boltlz_decomp.obj bp_codepage.obj mini_common.obj main.obj)} \
 	    $(if $(CPM86_BOLTLITE_OBJ),file {$(CPM86_BOLTLITE_OBJ)}) \
-	    library $(CPM86_LIB)/clibc.lib name $(CPM86_BDIR)/BPMINI.CMD
+	    $(call mini_enc_watcom_files,$(CPM86_BDIR)) \
+	    library $(CPM86_LIB)/clib$(CPM86_MODEL).lib name $(CPM86_BDIR)/BPMINI.CMD
 	@echo "  OK    $(CPM86_BDIR)/BPMINI.CMD"
 
 $(CPM86_BDIR)/bl8086.obj: $(COREDIR)/boltlite_8086.asm
 	mkdir -p $(@D)
-	$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wasm -0 -we -fo=$@ $<
+	$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wasm -0 -we $(MINI_ENC_ASM_FLAGS) -fo=$@ $<
 
 cpm86-boltlite-asm-test: modern cpm86 cpm86-optimized
 	python3 test/check_cpm86_boltlite.py --emu2 "$(CPM86_EMULATOR)" \
@@ -3175,12 +3210,12 @@ cpm86-boltlite-asm-test: modern cpm86 cpm86-optimized
 
 # Host-run policy fixture for the CP/M-86 frontend. This validates the C89
 # frontend logic, not CP/M-86 filesystem or runtime behavior.
-CPM86_HOST_DIR = build/cpm86-host
+CPM86_HOST_DIR = build/cpm86-host$(MINI_ENC_SUFFIX)
 CPM86_HOST_BIN = $(CPM86_HOST_DIR)/bpmini
 .PHONY: cpm86-host-test
 cpm86-host-test:
 	mkdir -p $(CPM86_HOST_DIR)
-	$(CC) $(filter-out $(BP_VER_DEFS),$(CFLAGS)) $(MINI_BP_VER_DEFS) -DBP_MINI \
+	$(CC) $(filter-out $(BP_VER_DEFS),$(CFLAGS)) $(MINI_BP_VER_DEFS) -DBP_MINI $(MINI_ENC_FLAGS) \
 	    -DBP_CREATOR_OS=BP_OS_CPM86 -DBP_CREATOR_CPU=BP_CPU_8086 \
 	    -I$(COREDIR) -I$(MINI_COREDIR) -I$(MINI_SHARED) \
 	    -o $(CPM86_HOST_BIN) \
@@ -3188,13 +3223,32 @@ cpm86-host-test:
 	    $(MINI_COREDIR)/boltlz_decomp.c $(COREDIR)/boltlite.c \
 	    $(COREDIR)/boltlz.c \
 	    $(MINI_SHARED)/mini_common.c $(COREDIR)/bp_codepage.c \
-	    src/frontend/cpm86/main.c
+	    src/frontend/cpm86/main.c $(MINI_ENC_SRCS)
 	python3 test/check_cpm86_host.py $(CPM86_HOST_BIN)
 
 # ---- mini-all: build all cross-compilable mini targets ------------------
 .PHONY: mini-all
 mini-all: mini-test dos16 win16 os2-16
 	@echo "Mini builds complete."
+
+.PHONY: mini-enc-full-build linuxmini-enc-test dos16-enc-test cpm86-enc-test
+mini-enc-full-build:
+	$(MAKE) ENABLE_ENCRYPTION=1 BUILDDIR=build/linux-enc TARGET=build/linux-enc/boltpack all
+
+linuxmini-enc-test: mini-enc-full-build
+	$(MAKE) ENABLE_ENCRYPTION=1 linuxmini
+	python3 -I test/check_mini_enc.py --platform linux --mini build/linux32mini-enc/bpmini \
+	    --full build/linux-enc/boltpack --runner "$(LINUXMINI_RUNNER)"
+
+dos16-enc-test: mini-enc-full-build
+	$(MAKE) ENABLE_ENCRYPTION=1 dos16
+	python3 -I test/check_mini_enc.py --platform dos --mini build/dos16-enc/bpmini.exe \
+	    --full build/linux-enc/boltpack --watcom "$(WATCOM_ROOT)" --dosbox "$(DOSBOX_X)"
+
+cpm86-enc-test: mini-enc-full-build
+	$(MAKE) ENABLE_ENCRYPTION=1 cpm86
+	python3 -I test/check_mini_enc.py --platform cpm86 --mini build/cpm86-enc/BPMINI.CMD \
+	    --full build/linux-enc/boltpack --emu2 "$(CPM86_EMULATOR)"
 
 # ---- GUI frontends --------------------------------------------------------
 

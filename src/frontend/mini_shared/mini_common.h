@@ -131,6 +131,13 @@ void print_utf8_safe(const char *name, unsigned int len);
 /* Return a constant string for a BP_ERR_* code. */
 const char *bp_mini_strerror(int code);
 
+/* Consume encryption options before the platform's ordinary parsing. */
+int bp_mini_crypto_options(int *argc, char **argv);
+#ifdef BP_MINI_ENCRYPTION
+void bp_mini_crypto_usage(void);
+void bp_mini_crypto_clear(void);
+#endif
+
 /* Write a human-readable size (e.g. "4 KB", "1 MB") to buf[32].
  * buf must be at least 32 bytes. */
 void format_size64_mini(bp_uint64 v, char *buf);

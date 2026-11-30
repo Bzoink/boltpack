@@ -64,7 +64,19 @@ typedef struct {
     int               vol_open;
     int               finalized;
     bp_uint64         set_id;
+#ifdef BP_MINI_ENCRYPTION
+    struct bp_enc_writer *enc;
+    bp_mini_entry_t last_encrypted_entry;
+#endif
 } bp_mini_archive_t;
+
+/* The last successfully written entry, valid until another write or close. */
+const bp_mini_entry_t *bp_mini_archive_last_entry(const bp_mini_archive_t *ar);
+
+#ifdef BP_MINI_ENCRYPTION
+/* The command retains the caller-owned 32-byte key until it clears it. */
+void bp_mini_archive_set_encryption(const bp_uint8 *key, int encrypt, int allow_plain);
+#endif
 
 /* ---- Archive info (for 'i' command) ------------------------------------ */
 

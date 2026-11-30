@@ -515,6 +515,13 @@ const char *bp_mini_strerror(int code)
     case BP_ERR_INVALID_ARG:         return "invalid argument";
     case BP_ERR_PARTIAL:             return "some entries or attributes were not restored";
     case BP_ERR_VOLUME:              return "volume missing or from another archive";
+#ifdef BP_MINI_ENCRYPTION
+    case BP_ERR_PASSWORD:            return "encrypted archive needs the right --key-file";
+    case BP_ERR_UNSUPPORTED_CIPHER:  return "format 8 cipher unsupported (Mini opens Ascon/S2, XChaCha20/S1 requires full BoltPack)";
+    case BP_ERR_NOT_ENCRYPTED:       return "archive is plain; use --allow-plaintext to open it with a key file";
+    case BP_ERR_ENTROPY:              return "no usable random source; supply --entropy-file";
+    case BP_ERR_KEY_BUDGET:           return "encrypted archive key budget exhausted";
+#endif
     default:                          return "unknown error";
     }
 }
@@ -742,3 +749,188 @@ void bp_epoch_to_dos(unsigned long epoch, unsigned *dos_date, unsigned *dos_time
 }
 
 #endif /* __WATCOMC__ */
+
+/* DOS and CP/M command processors can supply uppercase options. */
+static int mini_option_is(const char *arg, const char *option)
+{
+    while (*option != '\0') {
+        int c = (unsigned char)*arg++;
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (c != (unsigned char)*option++) return 0;
+    }
+    return *arg == '\0';
+}
+
+#ifdef BP_MINI_ENCRYPTION
+#include "../../core/crypto/bp_crypto.h"
+#include "../../core/crypto/bp_entropy.h"
+
+static bp_uint8 mini_key[32];
+
+void bp_mini_crypto_clear(void)
+{
+    bp_mini_archive_set_encryption(NULL, 0, 0);
+    bp_wipe(mini_key, sizeof mini_key);
+}
+
+static int mini_hex(int c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+static int mini_key_tail(int c)
+{
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') return 1;
+#if BP_CREATOR_OS == BP_OS_CPM86
+    if (c == 0x1a) return 1; /* CP/M binary files can be padded to a record. */
+#endif
+    return 0;
+}
+
+static int mini_load_key(const char *path)
+{
+    FILE *fp = fopen(path, "rb");
+    bp_uint8 raw[64];
+    size_t n;
+    int rc = -1;
+
+    if (fp == NULL) return -1;
+    n = fread(raw, 1, sizeof raw, fp);
+    if (n == sizeof mini_key && feof(fp)) {
+        memcpy(mini_key, raw, sizeof mini_key);
+        rc = 0;
+    } else if (n == sizeof raw) {
+        unsigned i;
+        int c;
+        rc = 0;
+        for (i = 0; i < sizeof mini_key; i++) {
+            int hi = mini_hex(raw[2 * i]), lo = mini_hex(raw[2 * i + 1]);
+            if (hi < 0 || lo < 0) { rc = -1; break; }
+            mini_key[i] = (bp_uint8)((hi << 4) | lo);
+        }
+        while (rc == 0 && (c = fgetc(fp)) != EOF)
+            if (!mini_key_tail(c)) rc = -1;
+    }
+    if (ferror(fp)) rc = -1;
+    if (fclose(fp) != 0) rc = -1;
+    bp_wipe(raw, sizeof raw);
+    if (rc != 0) bp_wipe(mini_key, sizeof mini_key);
+    return rc;
+}
+
+static int mini_load_entropy(const char *path)
+{
+    FILE *fp = fopen(path, "rb");
+    bp_uint8 buf[256], seen[32];
+    size_t n;
+    unsigned i, distinct = 0;
+    int failed;
+
+    if (fp == NULL) return -1;
+    n = fread(buf, 1, sizeof buf, fp);
+    failed = ferror(fp);
+    if (fclose(fp) != 0) failed = 1;
+    memset(seen, 0, sizeof seen);
+    for (i = 0; i < n && i < 64; i++) {
+        unsigned index = buf[i] >> 3;
+        unsigned bit = 1U << (buf[i] & 7U);
+        if (!(seen[index] & bit)) {
+            seen[index] |= (bp_uint8)bit;
+            distinct++;
+        }
+    }
+    if (n < 32 || distinct < 20) failed = 1;
+    if (!failed) {
+        (void)bp_entropy_import(buf, (bp_uint32)n);
+        bp_entropy_add_weak();
+    }
+    bp_wipe(buf, sizeof buf);
+    return failed ? -1 : 0;
+}
+
+void bp_mini_crypto_usage(void)
+{
+    fputs("Experimental format 8, Ascon key files\n"
+          "  --key-file FILE        32 raw bytes or 64 hex digits\n"
+          "  --encrypt              create an encrypted archive\n"
+          "  --entropy-file FILE    fresh random bytes for create (at least 32)\n"
+          "  --allow-plaintext      accept a plain archive with a key file\n", stderr);
+}
+#endif
+
+int bp_mini_crypto_options(int *argc, char **argv)
+{
+    int i;
+#ifdef BP_MINI_ENCRYPTION
+    int out = 2, encrypt = 0, allow_plain = 0, profile = 0;
+    int create = argv[1][0] == 'c' || argv[1][0] == 'C';
+    const char *key = NULL, *entropy = NULL;
+#endif
+
+    for (i = 2; i < *argc; i++) {
+        const char *a = argv[i];
+        int is_key = mini_option_is(a, "--key-file");
+        int is_entropy = mini_option_is(a, "--entropy-file");
+        int is_encrypt = mini_option_is(a, "--encrypt");
+        int is_allow = mini_option_is(a, "--allow-plaintext");
+        if (a[0] == '-' && a[1] == '-' && strchr(a, '=') != NULL) {
+            fputs("bpmini: give option values as separate arguments\n", stderr);
+            return 1;
+        }
+#ifdef BP_MINI_ENCRYPTION
+        if (is_key || is_entropy) {
+            if (++i >= *argc) {
+                fprintf(stderr, "bpmini: %s requires a file name\n", a);
+                return 1;
+            }
+            if (is_key) key = argv[i];
+            else entropy = argv[i];
+        } else if (is_encrypt) {
+            encrypt = 1;
+        } else if (is_allow) {
+            allow_plain = 1;
+        } else {
+            if (mini_option_is(a, "--interchange-profile-1")) profile = 1;
+            argv[out++] = argv[i];
+        }
+#else
+        if (is_key || is_entropy || is_encrypt || is_allow) {
+            fputs("bpmini: encryption is unavailable in this build\n", stderr);
+            return 1;
+        }
+#endif
+        if (mini_option_is(a, "--cipher") || mini_option_is(a, "--password-file") ||
+            mini_option_is(a, "--password-fd") || mini_option_is(a, "--password-env") ||
+            mini_option_is(a, "--key-fd") || mini_option_is(a, "--kdf-profile")) {
+            fputs("bpmini: format 8 supports only Ascon with --key-file\n", stderr);
+            return 1;
+        }
+    }
+#ifdef BP_MINI_ENCRYPTION
+    if (encrypt && (!create || profile || key == NULL || entropy == NULL)) {
+        fputs("bpmini: --encrypt requires create, --key-file and --entropy-file; omit the interchange profile\n", stderr);
+        return 1;
+    }
+    if (!encrypt && (entropy != NULL || (key != NULL && create))) {
+        fputs("bpmini: create with a key or entropy file requires --encrypt\n", stderr);
+        return 1;
+    }
+    if (encrypt && mini_load_entropy(entropy) != 0) {
+        fputs("bpmini: --entropy-file needs at least 32 bytes of fresh randomness\n", stderr);
+        return 1;
+    }
+    if (key != NULL) {
+        if (mini_load_key(key) != 0) {
+            fputs("bpmini: cannot read key file; use 32 raw bytes or 64 hex digits\n", stderr);
+            return 1;
+        }
+    }
+    bp_mini_archive_set_encryption(key != NULL ? mini_key : NULL, encrypt, allow_plain);
+    *argc = out;
+    argv[out] = NULL;
+#endif
+    return 0;
+}
