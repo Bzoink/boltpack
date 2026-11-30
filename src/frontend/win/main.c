@@ -379,6 +379,7 @@ static fast_thread_policy_t g_fast_thread_policy = FAST_THREAD_AUTO;
 
 /* Encrypted archives (format 8): the secret options, the prompt, the cli_* wrappers.  After the fopen and open
  * redefinitions above (key and password files are opened by UTF-8 path) and before the first add_entry_ex call. */
+#define ENC_SEQUENTIAL() (g_fast_thread_policy = FAST_THREAD_SINGLE)
 #include "../common/enc_cli.h"
 
 typedef struct {

@@ -110,6 +110,9 @@
 #include <CoreFoundation/CoreFoundation.h>
 #endif
 
+/* Encrypted archives (format 8): the secret options, the prompt, the cli_* wrappers.  Before the first add_entry_ex call. */
+#include "../common/enc_cli.h"
+
 /* 64-bit builds default to Fluff (256 KiB blocks); 32-bit keeps BoltLZ. */
 #if defined(__LP64__) || defined(_LP64)
 #define BP_DEFAULT_METHOD BP_METHOD_FLUFF
@@ -501,7 +504,16 @@ static const char *bp_strerror(int code)
     case BP_ERR_IO:                return "I/O error";
     case BP_ERR_NOMEM:             return "out of memory";
     case BP_ERR_MAGIC:             return "not a BoltPack archive (bad magic)";
+#ifdef BOLTPACK_ENCRYPTION
+    case BP_ERR_VERSION:           return "unsupported archive version (this build reads archive formats 7 and 8)";
+    case BP_ERR_PASSWORD:          return "wrong or missing password or key";
+    case BP_ERR_UNSUPPORTED_CIPHER:return "unsupported encryption settings (or a cost above this reader's limits)";
+    case BP_ERR_NOT_ENCRYPTED:     return "the archive is not encrypted";
+    case BP_ERR_ENTROPY:           return "no random source is available for encryption";
+    case BP_ERR_KEY_BUDGET:        return "this archive has used up its key budget: extract it and create it again";
+#else
     case BP_ERR_VERSION:           return "unsupported archive version";
+#endif
     case BP_ERR_CHECKSUM:          return "checksum mismatch";
     case BP_ERR_CORRUPT:           return "archive is corrupt";
     case BP_ERR_TRUNCATED:         return "unexpected end of file";
@@ -661,6 +673,7 @@ static char parse_command_name(const char *s)
 {
     if (s == NULL || s[0] == '\0') return '\0';
     if (s[1] == '\0') return s[0];
+    if (strcmp(s, "keygen") == 0) return 'K';
     if (strcmp(s, "create") == 0) return 'c';
     if (strcmp(s, "add") == 0) return 'a';
     if (strcmp(s, "extract") == 0) return 'x';
@@ -1775,7 +1788,7 @@ static int extract_preflight(const bp_volume_source_t *src, const char *out_dir)
     pre.items = (mac_name_key_t *)calloc(MACOS_NAME_PREFLIGHT_MAX,
                                          sizeof(mac_name_key_t));
     if (pre.items == NULL) return BP_ERR_NOMEM;
-    rc = bp_archive_list_volumes(src, mac_name_preflight_cb, &pre);
+    rc = cli_list_volumes(src, mac_name_preflight_cb, &pre);
     if (pre.error != 0) rc = pre.error;
     if (rc == BP_OK) {
         qsort(pre.items, pre.count, sizeof(mac_name_key_t),
@@ -3532,7 +3545,7 @@ static int extract_run(const bp_volume_source_t *src, extract_ctx_t *ctx,
         ctx->root_fd = extract_open_root(root);
         if (ctx->root_fd < 0) return BP_ERR_IO;
     }
-    rc = bp_archive_extract_volumes(src, extract_open, extract_done,
+    rc = cli_extract_volumes(src, extract_open, extract_done,
                                     progress_fn, ctx);
     if ((rc == BP_OK || rc == BP_ERR_PARTIAL) && ctx->open_error != BP_OK)
         rc = ctx->open_error;
@@ -3681,7 +3694,7 @@ static int cmd_info(const char *archive_name)
     int rc;
 
     if (vol_source_open(&vf, &src, archive_name, g_pause) != 0) return 1;
-    rc = bp_archive_info_volumes(&src, &info, NULL);
+    rc = cli_info_volumes(&src, &info, NULL);
     vol_source_done(&vf);
 
     if (rc != BP_OK) {
@@ -3766,6 +3779,9 @@ static int cmd_delete(int argc, char **argv)
     int stage_fd;
     bp_uint32 deleted = 0;
     int rc, close_rc;
+#ifdef BOLTPACK_ENCRYPTION
+    int enc_refuse = 0;
+#endif
 
     if (argc < 2) {
         fprintf(stderr, "boltpack: delete requires archive name and file(s)\n");
@@ -3806,6 +3822,9 @@ static int cmd_delete(int argc, char **argv)
     bp_io_from_file(&dst_io, dst_fp);
     rc = bp_archive_delete(&src_io, &dst_io, del_names, (bp_uint32)del_count,
                            &deleted);
+#ifdef BOLTPACK_ENCRYPTION
+    enc_refuse = rc == BP_ERR_VERSION && archive_is_encrypted(&src_io);   /* before the source is closed */
+#endif
     close_rc = fclose(src_fp) == 0 ? BP_OK : BP_ERR_IO;
 
     if (rc == BP_ERR_VOLUME) {
@@ -3816,6 +3835,14 @@ static int cmd_delete(int argc, char **argv)
         remove(tmp_name);
         return 1;
     }
+#ifdef BOLTPACK_ENCRYPTION
+    if (enc_refuse) {
+        fprintf(stderr, "boltpack: entries cannot be deleted from an encrypted archive; create a new archive with the files you want to keep\n");
+        fclose(dst_fp);
+        remove(tmp_name);
+        return 1;
+    }
+#endif
     if (rc != BP_OK) {
         fprintf(stderr, "boltpack: delete failed: %s\n", bp_strerror(rc));
         fclose(dst_fp);
@@ -3871,6 +3898,9 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size, bp_uint8 method,
     mode_t stage_mode;
     int stage_fd;
     int rc, i, ar_open;
+#ifdef BOLTPACK_ENCRYPTION
+    int enc_add = 0;
+#endif
 
     if (argc < 2) {
         fprintf(stderr, "boltpack: add requires archive name and files\n");
@@ -3921,7 +3951,15 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size, bp_uint8 method,
         return 1;
     }
     bp_io_from_file(&io, fp);
+#ifdef BOLTPACK_ENCRYPTION
+    rc = enc_add_open(&ar, &io, &method, level, interchange_profile,
+                      macos_target_profile || classic_hfs_profile || amiga_profile ||
+                      dos_profile != MAC_DOS_PROFILE_NONE || g_mac_auto_profile != TARGET_PROFILE_NONE, &enc_add);
+    if (rc == BP_OK && !enc_add)
+        rc = bp_archive_open_append(&ar, &io, block_size, method);
+#else
     rc = bp_archive_open_append(&ar, &io, block_size, method);
+#endif
     if (rc == BP_ERR_VOLUME) {
         fprintf(stderr,
                 "boltpack: %s is part of a multi-volume archive; add works on single-volume archives only\n",
@@ -4059,7 +4097,7 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size, bp_uint8 method,
             goto add_failed;
         }
     }
-    rc = bp_archive_finalize(&ar);
+    rc = cli_finalize(&ar);
     if (rc == BP_OK && g_target_cpm86)
         rc = mac_cpm86_archive_size_check(fp);
     bp_archive_close(&ar);
@@ -4090,6 +4128,9 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size, bp_uint8 method,
     return 0;
 
 add_failed:
+#ifdef BOLTPACK_ENCRYPTION
+    enc_writer_abandon();
+#endif
     if (ar_open) bp_archive_close(&ar);
     fclose(fp);
     unlink(tmp_name);
@@ -4104,6 +4145,9 @@ static bp_vol_files_t g_create_vf;
  * remove the volumes already written. */
 static void create_abort(FILE *fp, const char *tmp_name)
 {
+#ifdef BOLTPACK_ENCRYPTION
+    enc_writer_abandon();
+#endif
     if (fp != NULL) fclose(fp);
     if (tmp_name[0] != '\0') unlink(tmp_name);
     if (g_volume_mode) vol_remove_written(&g_create_vf);
@@ -4170,6 +4214,14 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
         }
         vf->pause = g_pause;
         vol_sink_init(vf, &vsink);
+#ifdef BOLTPACK_ENCRYPTION
+        if (g_enc_encrypt) {
+            memset(&ar, 0, sizeof(ar));
+            ar.method = method;
+            ar.block_size = block_size;
+            rc = enc_open_writer(&vsink, g_volume_size, NULL, block_size, method, level);
+        } else
+#endif
         rc = bp_archive_create_volumes(&ar, &vsink, g_volume_size,
                                        interchange_profile ? BP_BLOCK_16K : block_size,
                                        interchange_profile ? BP_METHOD_BOLTLITE : method);
@@ -4199,6 +4251,14 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
             return 1;
         }
         bp_io_from_file(&aio, fp);
+#ifdef BOLTPACK_ENCRYPTION
+        if (g_enc_encrypt) {
+            memset(&ar, 0, sizeof(ar));
+            ar.method = method;
+            ar.block_size = block_size;
+            rc = enc_open_writer(NULL, bp_u64_from_u32(0), &aio, block_size, method, level);
+        } else
+#endif
         rc = interchange_profile
             ? bp_archive_create_profile(&ar, &aio, BP_PROFILE_INTERCHANGE_1)
             : bp_archive_create(&ar, &aio, block_size, method);
@@ -4332,7 +4392,7 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
             bp_archive_close(&ar); create_abort(fp, tmp_name); return 1;
         }
     }
-    rc = bp_archive_finalize(&ar);
+    rc = cli_finalize(&ar);
     if (rc == BP_OK && g_target_cpm86 && !g_volume_mode)
         rc = mac_cpm86_archive_size_check(fp);
     if (rc != BP_OK) {
@@ -4436,7 +4496,7 @@ static int cmd_list(const char *archive_name)
     printf("%10s %10s  %s  %s\n", "Size", "Compressed", "Type", "Name");
 
     memset(&ctx, 0, sizeof(ctx));
-    rc = bp_archive_list_volumes(&src, list_cb, &ctx);
+    rc = cli_list_volumes(&src, list_cb, &ctx);
     vol_source_done(&vf);
     if (rc != BP_OK) {
         vol_report(&vf, rc, bp_strerror);
@@ -4483,7 +4543,7 @@ static int cmd_extract(const char *archive_name, const char *out_dir,
         /* Nobody can be asked for media: make sure every volume is here
          * before anything is written. */
         bp_archive_info_t vinfo;
-        rc = bp_archive_info_volumes(&src, &vinfo, NULL);
+        rc = cli_info_volumes(&src, &vinfo, NULL);
         vol_source_done(&vf);
         if (rc == BP_OK && !vol_all_present(&vf, vinfo.volume_count))
             return 1;
@@ -4554,7 +4614,7 @@ static int cmd_test(const char *archive_name)
     }
     if (vol_source_open(&vf, &src, archive_name, g_pause) != 0) return 1;
     memset(&ctx, 0, sizeof(ctx));
-    rc = bp_archive_test_volumes(&src, test_cb, &ctx, NULL, NULL);
+    rc = cli_test_volumes(&src, test_cb, &ctx, NULL, NULL);
     vol_source_done(&vf);
 
     if (rc != BP_OK && rc != BP_ERR_CHECKSUM) {
@@ -4719,6 +4779,9 @@ static void usage_advanced(void)
         "  --dry-run        Long-form alias for -n\n"
         "  --quiet          Long-form alias for -q\n"
         "  --silent         Long-form alias for -qq\n");
+#ifdef BOLTPACK_ENCRYPTION
+    usage_encryption();
+#endif
 }
 
 static void usage_targets(void)
@@ -4737,7 +4800,19 @@ static void usage(void)
 
 /* ---- main -------------------------------------------------------------- */
 
+#ifdef BOLTPACK_ENCRYPTION
+static int cli_main(int argc, char **argv);
+
 int main(int argc, char **argv)
+{
+    int r = cli_main(argc, argv);
+    return (r != 0 && g_enc_exit != 0) ? g_enc_exit : r;
+}
+
+static int cli_main(int argc, char **argv)
+#else
+int main(int argc, char **argv)
+#endif
 {
     char command;
     bp_uint32 block_size = 0;
@@ -4764,6 +4839,9 @@ int main(int argc, char **argv)
     int target_name_report = 0;
     int codec_given = 0;
     int i;
+#ifdef BOLTPACK_ENCRYPTION
+    int enc_opt;
+#endif
 
     if (argc < 2) { usage(); return 1; }
 
@@ -5043,6 +5121,10 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--pause") == 0) {
             g_pause = 1;
             i++;
+#ifdef BOLTPACK_ENCRYPTION
+        } else if ((enc_opt = enc_cli_take_option(&i, argc, argv)) != 0) {
+            if (enc_opt < 0) return 1;
+#endif
 #ifdef BOLTPACK_NET
         } else if (bp_net_cli_take_option(&i, argc, argv)) {
             /* consumed a network option */
@@ -5052,6 +5134,18 @@ int main(int argc, char **argv)
             usage(); return 1;
         }
     }
+
+#ifdef BOLTPACK_ENCRYPTION
+    if (enc_cli_prepare_create(command, interchange_profile,
+                               macos_target_profile || classic_hfs_profile || amiga_profile || cpm86_profile ||
+                               atari_profile || ql_profile || riscos_profile || x68000_profile ||
+                               dos_profile != MAC_DOS_PROFILE_NONE || utf8_profile != TARGET_PROFILE_NONE ||
+                               auto_profile != TARGET_PROFILE_NONE,
+                               &method, &block_size, codec_given))
+        return 1;
+    g_enc_codec_given = codec_given;
+    g_enc_user_block = block_size;
+#endif
 
     if (opt_level < 0) {
         if (method == BP_METHOD_BOLTLZ)
@@ -5347,6 +5441,17 @@ int main(int argc, char **argv)
         }
         return cmd_info(argv[i]);
     case 'd': return cmd_delete(argc - i, argv + i);
+    case 'K':
+#ifdef BOLTPACK_ENCRYPTION
+        if (i >= argc) {
+            fprintf(stderr, "boltpack: keygen requires the name of the key file to write\n");
+            return 1;
+        }
+        return cmd_keygen(argv[i], force);
+#else
+        fprintf(stderr, "boltpack: encryption support not compiled in (rebuild with ENABLE_ENCRYPTION=1)\n");
+        return 1;
+#endif
 #ifdef BOLTPACK_NET
     case 'L': return cmd_listen(out_dir, force);
     case 'S': return cmd_scan();

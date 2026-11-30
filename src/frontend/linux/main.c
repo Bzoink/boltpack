@@ -205,6 +205,7 @@ static fast_thread_policy_t g_fast_thread_policy = FAST_THREAD_AUTO;
 #ifdef BOLTPACK_NET
 #include "../common/bp_net_cli.h"
 #endif
+#define ENC_SEQUENTIAL() (g_fast_thread_policy = FAST_THREAD_SINGLE)
 #include "../common/enc_cli.h"
 
 /*

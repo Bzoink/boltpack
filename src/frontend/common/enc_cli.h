@@ -39,6 +39,11 @@
 #include "../../core/crypto/bp_password.h"
 #include "../../core/crypto/bp_entropy.h"
 
+/* A frontend with parallel compression defines this (before including the header) to force one thread; others have none. */
+#ifndef ENC_SEQUENTIAL
+#define ENC_SEQUENTIAL() ((void)0)
+#endif
+
 #define EXIT_NEEDS_SECRET   3
 #define EXIT_NOT_ENCRYPTED  4
 #define ENC_SECRET_MAX      1024U
@@ -740,7 +745,7 @@ static int enc_add_open(bp_archive_t *ar, bp_io_t *io, bp_uint8 *method, int lev
     memset(ar, 0, sizeof *ar);
     ar->method = *method;
     ar->block_size = g_enc_user_block;
-    g_fast_thread_policy = FAST_THREAD_SINGLE;     /* the encrypted writer is sequential */
+    ENC_SEQUENTIAL();                              /* the encrypted writer is sequential */
     *encrypted = 1;
     return BP_OK;
 }
