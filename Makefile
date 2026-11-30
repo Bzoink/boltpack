@@ -188,6 +188,20 @@ dos-host-test:
 	python3 test/check_volumes.py --boltpack build/dos-host-test/boltpack \
 	    --flavor dos
 
+# BoltPack Micro reference code (experimental, src/core/micro): host tests under AddressSanitizer and UBSan,
+# with the production BoltLite codec as the independent reference. Also compiles the three Micro sources as strict C89.
+.PHONY: micro-test
+micro-test:
+	mkdir -p build/micro
+	for f in micro_crc micro_dec micro_enc; do \
+	    $(CC) -std=c89 -pedantic -Wall -Wextra -c -I$(COREDIR)/micro $(COREDIR)/micro/$$f.c -o build/micro/$$f.o || exit 1; \
+	done
+	$(CC) -std=gnu99 -O1 -g -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+	    -I$(COREDIR) -I$(COREDIR)/micro test/test_micro.c $(COREDIR)/micro/micro_crc.c \
+	    $(COREDIR)/micro/micro_dec.c $(COREDIR)/micro/micro_enc.c $(COREDIR)/boltlite.c \
+	    -o build/micro/test_micro
+	build/micro/test_micro
+
 # The Linux CLI with encryption (opt-in build, experimental): reading encrypted archives through every secret
 # route (key file, descriptor, password file, environment, terminal prompt), exit statuses, keygen, and that a default
 # build is unchanged.  Also run under AddressSanitizer and UBSan.
