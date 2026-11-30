@@ -94,6 +94,20 @@ archives. The vendored code and its licences are listed in A.9. The independent 
 
 **Amiga and Atari command lines (68000; key files only).** `make ENABLE_ENCRYPTION=1 amiga-cli` and `atari-cli` build `build/amiga-enc/boltpack` and `build/atari-enc/boltpack.tos`; the plain builds are unchanged. They share `src/frontend/common/enc_cli.h` with the Linux program, in a key-file-only variant (C89): `--key-file FILE`, `--entropy-file FILE`, `--allow-plaintext`, `create --encrypt` (`c --encrypt` on these programs), `add` and `list`, `test`, `info`, `extract` on encrypted archives and volume sets, with the same exit statuses (3: the archive needs a key or the key is wrong; 4: a key was given for an archive that is not encrypted; on the Amiga the shell sees them as return codes below WARN). Not there: passwords, `--key-fd`, `--cipher xchacha`, `--kdf-profile`, and `keygen` (these machines have no 256-bit random source: make the key with `boltpack keygen` elsewhere and copy it over). `create` and `add` need `--entropy-file` with at least 32 random bytes (use each file once), or they stop with a message and leave nothing behind. Blocks are 32 KiB; `-b` above that is refused with encryption, and `-F` without `-b` works. `delete` is not supported on encrypted archives, as everywhere. **What ran, in emulators only:** `make atari-cli-enc-test` (Hatari, 64 checks) and `make amiga-cli-enc-test` (FS-UAE, 54 checks; the Amiga shell cannot redirect stderr, so the messages are checked on the Atari only): a Linux key archive and an encrypted volume set listed, tested, extracted; no key and a wrong key (3); a password archive refused; a plain archive with a key (4, and read with `--allow-plaintext`); archives made by the 68000 in BoltLZ, Fluff, stored and as a volume set, verified and extracted by the Linux program; `add`, checked the same way; the refusals leave no file and no staging file behind and do not change the archives they point at. The existing volume-set tests of both command lines pass on the plain and the encrypting builds. These are emulator runs, not real machines. The AmigaOS 4, AROS and MorphOS builds include the Amiga source but have no encryption build.
 
+**32-bit DOS and OS/2 command lines (key files only).** Build DOS with `make ENABLE_ENCRYPTION=1 dos-djgpp`
+(`build/dos-djgpp-enc/boltpack.exe`) and OS/2 with `make ENABLE_ENCRYPTION=1 os2-watcom`
+(`build/os2-watcom-enc/boltpack.exe`). The `os2` target also accepts the switch with `os2-gcc`
+(`build/os2-enc/boltpack.exe`). Use `c --encrypt --key-file FILE --entropy-file RANDOM.BIN` to create
+an Ascon-AEAD128 archive or volume set. Use `--key-file` with `l`, `i`, `t` and `x`, and supply a
+fresh `--entropy-file` for each create or single-volume add. Make the key and the files of random
+bytes on another system. Blocks can be up to 32 KiB. The key and plaintext-refusal exit statuses
+are 3 and 4, respectively. Passwords and `keygen` are unavailable in these builds.
+
+The DOS CLI was tested under DOSBox-X with `make dos-djgpp-enc-test CWSDPMI=/path/to/CWSDPMI.EXE`.
+The suite exchanges archives and volume sets with Linux, checks raw key and entropy files, and
+verifies that refused writes preserve their targets. The OS/2 CLI was cross-built with Open Watcom.
+OS/2 runtime testing and the `os2-gcc` build are pending.
+
 ## A.3 Quick start
 
 With a **key file** (no password to remember; protect the file as you would protect the data):
@@ -242,8 +256,9 @@ whole volumes (availability), and can do the following, which **no offline file 
 9. **Hostile key headers.** A key header is untrusted input before the password is checked. The program refuses an
    Argon2id cost above 256 MiB, 8 passes or 4 lanes before any allocation; a header just under these limits still
    costs one key derivation (about 0.7 s and 256 MiB) before the program can tell the password is wrong.
-10. **Other programs.** Only the Linux CLI, its POSIX wrappers, the macOS CLI, the Windows CLI, the Total Commander plugin and the Linux and Windows FLTK GUIs, the macOS Cocoa GUI and the Amiga and Atari command lines and GUIs (A.2) of an `ENABLE_ENCRYPTION=1` build read format 8. A format 8 archive is
-    opened by nothing else yet (not the .NET and Haiku GUIs, the DOS and the other retro command lines, the AmigaOS 4, AROS and MorphOS builds or `boltpack-recover`). The archive code (reader, writer) has run on big-endian hardware only in emulators: on an emulated 68000 under Hatari (Atari, TOS 1.62) and FS-UAE (Amiga, Kickstart 2.04), through the code the Amiga and Atari GUIs use and through the two command lines (A.2), with archives exchanged with the Linux program in both directions; it has not run on real big-endian machines or on the 16-bit
+10. **Other programs.** The `ENABLE_ENCRYPTION=1` builds in A.2 read format 8. Frontends without support include the
+    native Win32 and .NET GUIs, Haiku CLI and GUI, the 16-bit builds, and the AmigaOS 4, AROS and MorphOS builds.
+    `boltpack-recover` also lacks format 8 support. The archive code (reader, writer) has run on big-endian hardware only in emulators: on an emulated 68000 under Hatari (Atari, TOS 1.62) and FS-UAE (Amiga, Kickstart 2.04), through the code the Amiga and Atari GUIs use and through the two command lines (A.2), with archives exchanged with the Linux program in both directions; it has not run on real big-endian machines or on the 16-bit
     builds. The S2 crypto layer has run on an emulated 8086 under DOSBox-X (both limb widths) and on an emulated 68000
     and 68030 (big-endian) under Hatari, where the golden key derivations, sealed frames, commitments and entropy pool,
     all computed with Ascon-Prf, pass. The 1,025 Ascon-Prf vectors themselves were run on 32-bit hosts, including builds
