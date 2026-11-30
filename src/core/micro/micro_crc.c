@@ -14,6 +14,7 @@
 
 /* ------------------------------------------------------------------ CRC-16 */
 
+#ifndef MU_ASM_CRC16
 static const mu_u16 mu_crc_tab[16] = {
     0x0000U, 0x1021U, 0x2042U, 0x3063U, 0x4084U, 0x50A5U, 0x60C6U, 0x70E7U,
     0x8108U, 0x9129U, 0xA14AU, 0xB16BU, 0xC18CU, 0xD1ADU, 0xE1CEU, 0xF1EFU
@@ -32,6 +33,7 @@ mu_u16 mu_crc16(mu_u16 crc, const mu_u8 *buf, unsigned n)
     }
     return (mu_u16)c;
 }
+#endif /* MU_ASM_CRC16 */
 
 /* ------------------------------------------------------------------- names */
 

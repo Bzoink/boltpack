@@ -14,6 +14,7 @@
 
 /* --------------------------------------------------------------- BoltLite */
 
+#ifndef MU_ASM_LITE_DECODE
 int mu_lite_decode(const mu_u8 *src, unsigned src_len, mu_u8 *dst, unsigned dst_len)
 {
     unsigned in = 0U, out = 0U, flags = 0U, count = 0U;
@@ -56,6 +57,7 @@ int mu_lite_decode(const mu_u8 *src, unsigned src_len, mu_u8 *dst, unsigned dst_
     }
     return in == src_len ? MU_OK : MU_ERR_CORRUPT;
 }
+#endif /* MU_ASM_LITE_DECODE */
 
 /* ------------------------------------------------------------------ reader */
 

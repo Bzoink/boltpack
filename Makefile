@@ -202,6 +202,16 @@ micro-test:
 	    -o build/micro/test_micro
 	build/micro/test_micro
 
+# Micro 6502 assembly (experimental): builds the extractor pieces with cc65 and runs the assembly decoder and CRC against
+# the C reference in sim65. Needs cc65 and sim65. The sources are copied first because cl65 writes object files beside them.
+.PHONY: micro-6502-test
+micro-6502-test:
+	rm -rf build/micro6502 && mkdir -p build/micro6502
+	cp $(COREDIR)/micro/* test/micro_sim_diff.c test/micro_sim_ref_c.c build/micro6502/
+	(cd build/micro6502 && cl65 -t sim6502 -Osir -I. -DMU_ASM_CRC16 -DMU_ASM_LITE_DECODE -o simdiff \
+	    micro_sim_diff.c micro_sim_ref_c.c micro_crc.c micro_dec.c micro_enc.c micro_asm_6502_glue.c micro_asm_6502.s)
+	sim65 build/micro6502/simdiff
+
 # The Linux CLI with encryption (opt-in build, experimental): reading encrypted archives through every secret
 # route (key file, descriptor, password file, environment, terminal prompt), exit statuses, keygen, and that a default
 # build is unchanged.  Also run under AddressSanitizer and UBSan.
