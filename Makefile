@@ -80,17 +80,29 @@ endif
 # a Linux host only (docs/encryption.md).  The ones for old compilers (hpux irix nextstep sco tru64) and Haiku, which has its
 # own main.c, do not.
 ENABLE_ENCRYPTION ?= 0
-ENC_FRONTENDS = linux aix freebsd hurd illumos netbsd openbsd qnx solaris zos
+# ENC_S1=0 builds only the key-file suite (S2, Ascon, strict C89): no password archives (Argon2id) and no XChaCha20, so no
+# C99 compiler is needed.  It is the default for the wrappers whose compilers are old (hpux irix nextstep sco tru64), which
+# are in ENC_FRONTENDS for that reason; the others default to 1, the full build.
+ENC_S1_DEFAULT = $(if $(filter hpux irix nextstep sco tru64,$(FRONTEND)),0,1)
+ENC_S1 ?= $(ENC_S1_DEFAULT)
+ENC_FRONTENDS = linux aix freebsd hurd illumos netbsd openbsd qnx solaris zos hpux irix nextstep sco tru64
 ENC_CPPFLAGS =
 ENC_OBJS     =
+ENC_S1_DEF   =
 CRYPTODIR    = $(COREDIR)/crypto
 ifneq ($(filter $(FRONTEND),$(ENC_FRONTENDS)),)
 ifeq ($(ENABLE_ENCRYPTION),1)
-ENC_CPPFLAGS = -DBOLTPACK_ENCRYPTION -DBP_CRYPTO_S1 -DBP_ENC_CODECS
+ifeq ($(ENC_S1),1)
+ENC_S1_DEF   = -DBP_CRYPTO_S1
+ENC_S1_OBJS  = $(BUILDDIR)/crypto/bp_s1.o $(BUILDDIR)/crypto/monocypher.o
+else
+ENC_S1_OBJS  =
+endif
+ENC_CPPFLAGS = -DBOLTPACK_ENCRYPTION -DBP_ENC_CODECS $(ENC_S1_DEF)
 ENC_OBJS     = $(BUILDDIR)/core/archive_any.o $(BUILDDIR)/core/archiver_enc.o \
                $(BUILDDIR)/crypto/bp_cutil.o $(BUILDDIR)/crypto/bp_crypto.o $(BUILDDIR)/crypto/bp_entropy.o \
                $(BUILDDIR)/crypto/bp_entropy_os_posix.o $(BUILDDIR)/crypto/bp_ascon_c89.o $(BUILDDIR)/crypto/bp_password.o \
-               $(BUILDDIR)/crypto/bp_s1.o $(BUILDDIR)/crypto/monocypher.o
+               $(ENC_S1_OBJS)
 endif
 endif
 
@@ -126,7 +138,7 @@ $(BUILDDIR)/.config: FORCE_CONFIG | $(BUILDDIR)
 	@printf '%s\n' \
 	    'CC=$(CC)' 'CFLAGS=$(CFLAGS)' 'LDFLAGS=$(LDFLAGS)' \
 	    'ENABLE_FAST_FLUFF=$(ENABLE_FAST_FLUFF)' \
-	    'ENABLE_NET=$(ENABLE_NET)' 'ENABLE_ENCRYPTION=$(ENABLE_ENCRYPTION)' \
+	    'ENABLE_NET=$(ENABLE_NET)' 'ENABLE_ENCRYPTION=$(ENABLE_ENCRYPTION)' 'ENC_S1=$(ENC_S1)' \
 	    'FAST_FLUFF_CPPFLAGS=$(FAST_FLUFF_CPPFLAGS)' \
 	    'FAST_FLUFF_LDFLAGS=$(FAST_FLUFF_LDFLAGS)' \
 	    'FLUFF_NATIVE_FLAGS=$(FLUFF_NATIVE_FLAGS)' \
@@ -136,7 +148,7 @@ $(BUILDDIR)/.config: FORCE_CONFIG | $(BUILDDIR)
 	    | cmp -s - $@ || printf '%s\n' \
 	    'CC=$(CC)' 'CFLAGS=$(CFLAGS)' 'LDFLAGS=$(LDFLAGS)' \
 	    'ENABLE_FAST_FLUFF=$(ENABLE_FAST_FLUFF)' \
-	    'ENABLE_NET=$(ENABLE_NET)' 'ENABLE_ENCRYPTION=$(ENABLE_ENCRYPTION)' \
+	    'ENABLE_NET=$(ENABLE_NET)' 'ENABLE_ENCRYPTION=$(ENABLE_ENCRYPTION)' 'ENC_S1=$(ENC_S1)' \
 	    'FAST_FLUFF_CPPFLAGS=$(FAST_FLUFF_CPPFLAGS)' \
 	    'FAST_FLUFF_LDFLAGS=$(FAST_FLUFF_LDFLAGS)' \
 	    'FLUFF_NATIVE_FLAGS=$(FLUFF_NATIVE_FLAGS)' \
@@ -324,7 +336,7 @@ $(BUILDDIR)/crypto/vendor_monocypher_dummy:
 	@true
 
 $(BUILDDIR)/crypto/%.o: $(CRYPTODIR)/%.c $(BUILDDIR)/.config | $(BUILDDIR)/crypto
-	$(CC) $(CFLAGS) -DBP_CRYPTO_S1 -I$(CRYPTODIR) -I$(CRYPTODIR)/vendor/ascon-c/ref -c -o $@ $<
+	$(CC) $(CFLAGS) $(ENC_S1_DEF) -I$(CRYPTODIR) -I$(CRYPTODIR)/vendor/ascon-c/ref -c -o $@ $<
 
 $(BUILDDIR)/crypto:
 	mkdir -p $@
@@ -1171,6 +1183,13 @@ macosx: $(MACOSX_ENC_OBJS)
 	    $(BOLTLZDIR)/boltlz.c $(MACOSX_ENC_OBJS) \
 	    -framework CoreFoundation \
 	    -o $(MACOSX_BUILDDIR)/boltpack
+
+# The key-file-only build (ENC_S1=0, strict C89, the default for hpux irix nextstep sco tru64) built on this host for one of those
+# wrappers and run through its CLI checks, with archives exchanged with the full Linux program in both directions.
+.PHONY: s2only-cli-test
+s2only-cli-test: enc-cli-test
+	$(MAKE) FRONTEND=hpux ENABLE_ENCRYPTION=1 all
+	python3 -I test/check_enc_cli_s2only.py build/hpux/boltpack build/linux-enc/boltpack
 
 # The macOS CLI with encryption built on this host (the POSIX parts, no Apple APIs) and run through the CLI checks.
 .PHONY: macosx-enc-host-test

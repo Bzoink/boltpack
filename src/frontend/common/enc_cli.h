@@ -157,6 +157,10 @@ static void usage_encryption(void)
         "  profiles are not available for them, add works, and delete is not supported.\n"
         "  Exit status 3: the archive needs a password or key (none or a wrong one); 4: a\n"
         "  password or key was given for an archive that is not encrypted.\n");
+#ifndef BP_CRYPTO_S1
+    fprintf(stderr,
+        "  This build has only the key-file suite (Ascon-AEAD128): passwords and --cipher xchacha are not available.\n");
+#endif
 }
 
 /* ---- the operating-system parts: files by a UTF-8 path, the environment, the terminal prompt ---------------------- */
@@ -509,6 +513,11 @@ static void enc_note_rc(int rc)
                             "--password-env, or type it when asked on a terminal) or its key (--key-file, --key-fd)\n");
         else
             fprintf(stderr, "boltpack: that password or key does not open this archive (or its key header was altered)\n");
+#ifndef BP_CRYPTO_S1
+    } else if (rc == BP_ERR_UNSUPPORTED_CIPHER) {
+        fprintf(stderr, "boltpack: this build has only the key-file suite (Ascon-AEAD128): an archive made with a password or with "
+                        "XChaCha20-Poly1305 needs a build with ENC_S1=1 (C99)\n");
+#endif
     } else if (rc == BP_ERR_NOT_ENCRYPTED) {
         g_enc_exit = EXIT_NOT_ENCRYPTED;
         fprintf(stderr, "boltpack: this archive is not encrypted, but a password or key was given; "
@@ -529,7 +538,7 @@ static void enc_note_rc(int rc)
                 if (pr_ == 0) { tries_++; continue; }                             \
                 if (pr_ == -2) { g_enc_exit = 1; return BP_ERR_INVALID_ARG; }     \
             }                                                                     \
-            if (rc_ == BP_ERR_PASSWORD || rc_ == BP_ERR_NOT_ENCRYPTED) enc_note_rc(rc_); \
+            if (rc_ == BP_ERR_PASSWORD || rc_ == BP_ERR_NOT_ENCRYPTED || rc_ == BP_ERR_UNSUPPORTED_CIPHER) enc_note_rc(rc_); \
             return rc_;                                                           \
         }                                                                         \
     }
@@ -583,6 +592,13 @@ static int enc_cli_prepare_create(char command, int interchange, int target, bp_
         return 1;
     }
     if (*method == BP_METHOD_FLUFF && !codec_given) *method = BP_METHOD_BOLTLZ;
+#ifndef BP_CRYPTO_S1
+    if (!key || (g_enc_cipher != NULL && strcmp(g_enc_cipher, "xchacha") == 0)) {
+        fprintf(stderr, "boltpack: this build has only the key-file suite (Ascon-AEAD128): use --key-file or --key-fd, not a password "
+                        "or --cipher xchacha (they need a build with ENC_S1=1, which needs a C99 compiler)\n");
+        return 1;
+    }
+#endif
     if (g_enc_cipher != NULL && strcmp(g_enc_cipher, "ascon") == 0 && !key) {
         fprintf(stderr, "boltpack: a password needs --cipher xchacha (Argon2id with XChaCha20-Poly1305); Ascon is for key files\n");
         return 1;

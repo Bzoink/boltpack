@@ -2,7 +2,7 @@
 
 > **Status: experimental and opt-in.** Encryption is built only with `make ENABLE_ENCRYPTION=1` and only the
 > **Linux command-line program**, the POSIX command lines that wrap it (FreeBSD, NetBSD, OpenBSD, Solaris, illumos,
-> Hurd, AIX, z/OS, QNX), the **macOS command line** and the **Windows command line** (32 and 64 bit) read and write
+> Hurd, AIX, z/OS, QNX; HP-UX, IRIX, NeXTSTEP, SCO and Tru64 with key files only), the **macOS command line** and the **Windows command line** (32 and 64 bit) read and write
 > encrypted archives. None of the others has been run on its own system: the POSIX ones and the macOS one are tested on a
 > Linux host, the Windows ones under Wine (see A.2). Every other BoltPack program (the GUIs, the DOS and retro command
 > lines, the mini builds, the Total Commander plugin, `boltpack-recover`) reads only format 7 and refuses a format 8 archive with `BP_ERR_VERSION`
@@ -46,7 +46,14 @@ C89. The POSIX command lines that are thin wrappers around the Linux program tak
 are tested **on a Linux host only**: each wrapper is built there (with its own operating-system macros) and the CLI checks of A.8 run
 against it, and the non-Linux random source (`/dev/urandom`) has a small host test. None of them has been built or run on its own
 operating system, and they use `/dev/urandom` instead of `getrandom`/`getentropy`. The wrappers for old compilers (HP-UX, IRIX, NeXTSTEP,
-SCO, Tru64, which cannot build suite S1) and Haiku (its own `main.c`) do not take the switch yet.
+SCO, Tru64, which cannot build suite S1) build the **key-file-only** variant by default (`ENC_S1=0`, written `make FRONTEND=hpux
+ENABLE_ENCRYPTION=1`): only suite S2 (Ascon, strict C89), so key files work, with every codec, volume sets and `add`, but a
+password, `--cipher xchacha` and a password archive are refused with a message that says so (a build with `ENC_S1=1` and a C99
+compiler has both suites; Haiku, with its own `main.c`, has neither yet). `make s2only-cli-test` builds one of them on a Linux host,
+runs 42 checks and exchanges archives with the full Linux program in both directions; none of them has been built with the real
+compiler or run on the real system. These systems may have no `/dev/urandom` (older HP-UX, IRIX, Tru64, NeXTSTEP): then writing an
+encrypted archive, or `keygen`, fails closed with "no random source", and reading, `test` and `extract` still work; an
+`--entropy-file` option that would supply random bytes there is not written.
 
 **macOS.** The macOS command line (`make ENABLE_ENCRYPTION=1 macosx`, macOS 11 or later) has the same options, prompts and exit
 statuses as the Linux one. It has been **built and tested on a Linux host only**: `make macosx-enc-host-test` compiles its `main.c`
