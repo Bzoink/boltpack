@@ -27,6 +27,18 @@ def build(work, main, out, defs):
     sh(["sdcc", "-mz80", "--no-std-crt0", "--code-loc", "0x100", "--data-loc", "0x8000", "micro_z80_crt0.rel"] + rels +
        ["-o", out + ".ihx"], work)
 
+def build_name(work, defs):
+    d = ["-DMU_ASM_CRC16", "-DMU_ASM_NAME"]
+    sh(["sdcc", "-mz80", "-c"] + d + defs + ["-I.", "micro_z80_name.c"], work)
+    for f in ("micro_z80_ref_name", "micro_crc", "micro_asm_z80_name_glue", "micro_asm_z80_crc_glue"):
+        sh(["sdcc", "-mz80", "-c"] + d + ["-I.", f + ".c"], work)
+    sh(["sdasz80", "-plosgff", "micro_asm_z80_name.s"], work)
+    sh(["sdasz80", "-plosgff", "micro_asm_z80_crc.s"], work)
+    sh(["sdasz80", "-plosgff", "micro_z80_crt0.s"], work)
+    sh(["sdcc", "-mz80", "--no-std-crt0", "--code-loc", "0x100", "--data-loc", "0x8000", "micro_z80_crt0.rel", "micro_z80_name.rel",
+        "micro_z80_ref_name.rel", "micro_crc.rel", "micro_asm_z80_name_glue.rel", "micro_asm_z80_crc_glue.rel",
+        "micro_asm_z80_name.rel", "micro_asm_z80_crc.rel", "-o", "name.ihx"], work)
+
 def run(work, ihx, timeout):
     p = subprocess.run(["ucsim_z80", "-q", "-c", "-", ihx], cwd=work, input="run\nstate\ndump 0xFF00 0xFF09\nquit\n",
                        capture_output=True, text=True, timeout=timeout)
@@ -51,7 +63,7 @@ def main():
     os.makedirs(work)
     for f in os.listdir(a.src):
         shutil.copy(os.path.join(a.src, f), work)
-    for f in ("micro_z80_diff.c", "micro_z80_crc.c", "micro_z80_crt0.s", "micro_z80_ref_c.c"):
+    for f in ("micro_z80_diff.c", "micro_z80_crc.c", "micro_z80_crt0.s", "micro_z80_ref_c.c", "micro_z80_name.c", "micro_z80_ref_name.c"):
         shutil.copy(os.path.join(a.test, f), work)
     quick = [] if a.full else ["-DNRANDOM=300U", "-DNLONG=40U", "-DNENC=10U"]
     fails = 0
@@ -70,6 +82,12 @@ def main():
     w, clk, halted = run(work, "diff.ihx", 1200)
     check(halted and w(0xFF08) == 0xD0E5, "decoder test ran to the end (%d million cycles)" % (clk // 1000000))
     check(w(0xFF02) == 0 and w(0xFF06) == 0, "assembly and C decoders agree on random, constructed and encoder streams (%d constructed streams, 0 mismatches)" % w(0xFF04))
+    build_name(work, [] if a.full else ["-DNAME_QUICK"])
+    w, clk, halted = run(work, "name.ihx", 1500)
+    tested = w(0xFF00) | (w(0xFF02) << 16)
+    bad = w(0xFF04) | (w(0xFF06) << 16)
+    check(halted and w(0xFF08) == 0xD0E5, "name check test ran to the end (%d million cycles)" % (clk // 1000000))
+    check(bad == 0 and tested > 100000, "assembly and C name checks agree on %d names (every byte, every pair, triples and quadruples of UTF-8-sensitive bytes, random names, length limits), %d mismatches" % (tested, bad))
     print("%d failures" % fails)
     return 1 if fails else 0
 
