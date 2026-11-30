@@ -17,6 +17,17 @@
 #ifndef BP_ENC_CLI_H
 #define BP_ENC_CLI_H
 
+/* An option as it may be shown in a message: the name only, never what follows an '=' (a mistyped --password=SECRET would
+ * otherwise be copied to the terminal or a log, as well as having been on the command line). */
+static const char *cli_option_label(const char *arg, char *buf, unsigned cap)
+{
+    unsigned n = 0;
+    while (arg[n] != '\0' && arg[n] != '=' && n + 5 < cap) { buf[n] = arg[n]; n++; }
+    buf[n] = '\0';
+    if (arg[n] == '=') { buf[n++] = '='; buf[n++] = '.'; buf[n++] = '.'; buf[n++] = '.'; buf[n] = '\0'; }
+    return buf;
+}
+
 #ifndef BOLTPACK_ENCRYPTION
 
 #define cli_list_volumes    bp_archive_list_volumes
@@ -69,9 +80,10 @@ static int         g_enc_prompted = 0;         /* the current secret was typed (
 
 static void enc_forget_secret(void)
 {
-    memset(g_enc_secret, 0, sizeof g_enc_secret);
+    bp_wipe(g_enc_secret, (bp_uint32)sizeof g_enc_secret);
     g_enc_secret_len = 0;
     g_enc_have_secret = 0;
+    bp_enc_forget_keys();
 }
 
 /* Options of the encryption feature.  Returns 1 if argv[*i] was one (and advances *i), 0 if not, -1 on a bad value. */
@@ -223,7 +235,7 @@ static long enc_getenv(const char *name, char *buf, size_t cap)
     if (wv != NULL && GetEnvironmentVariableW(wn, wv, n) != 0) {
         bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wv, -1, buf, (int)cap, NULL, NULL);
         r = bytes > 0 ? (long)bytes - 1L : -2L;
-        memset(wv, 0, (size_t)n * sizeof(wchar_t));
+        bp_wipe(wv, (bp_uint32)((size_t)n * sizeof(wchar_t)));
     } else r = -2;
     free(wv);
     free(wn);
@@ -260,7 +272,12 @@ static int enc_prompt(const char *prompt, char *buf, size_t cap)
     g_enc_console_mode = mode;
     g_enc_console_in = h;
     SetConsoleCtrlHandler(enc_ctrl_handler, TRUE);
-    SetConsoleMode(h, mode & ~(DWORD)ENABLE_ECHO_INPUT);
+    if (!SetConsoleMode(h, mode & ~(DWORD)ENABLE_ECHO_INPUT)) {
+        g_enc_console_in = NULL;
+        SetConsoleCtrlHandler(enc_ctrl_handler, FALSE);
+        fprintf(stderr, "\nboltpack: cannot turn off the console's echo, so the password would be shown as it is typed: not asking\n");
+        return -1;
+    }
     read_ok = ReadConsoleW(h, w, (DWORD)(sizeof w / sizeof w[0]) - 1U, &got, NULL);
     SetConsoleMode(h, mode);
     g_enc_console_in = NULL;
@@ -272,10 +289,10 @@ static int enc_prompt(const char *prompt, char *buf, size_t cap)
         w[n] = 0;
         if (n > 0) {
             bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, (int)n, buf, (int)cap - 1, NULL, NULL);
-            if (bytes > 0) { buf[bytes] = '\0'; ok = 1; }
+            if (bytes > 0 && memchr(buf, 0, (size_t)bytes) == NULL) { buf[bytes] = '\0'; ok = 1; }
         }
     }
-    memset(w, 0, sizeof w);
+    bp_wipe(w, (bp_uint32)sizeof w);
     if (!ok) buf[0] = '\0';
     return ok ? 0 : -1;
 }
@@ -316,17 +333,26 @@ static int enc_prompt(const char *prompt, char *buf, size_t cap)
         if (!isatty(0)) return -1;
         fd = 0;
     }
-    if (tcgetattr(fd, &oldt) == 0) {
-        newt = oldt;
-        newt.c_lflag &= ~(tcflag_t)ECHO;
-        if (tcsetattr(fd, TCSAFLUSH, &newt) == 0) have_t = 1;
+    if (tcgetattr(fd, &oldt) != 0) {
+        fprintf(stderr, "boltpack: cannot read the terminal settings, so the password would be shown as it is typed: not asking\n");
+        if (fd != 0) close(fd);
+        return -1;
     }
+    newt = oldt;
+    newt.c_lflag &= ~(tcflag_t)ECHO;
+    if (tcsetattr(fd, TCSAFLUSH, &newt) != 0) {
+        fprintf(stderr, "boltpack: cannot turn off the terminal's echo, so the password would be shown as it is typed: not asking\n");
+        if (fd != 0) close(fd);
+        return -1;
+    }
+    have_t = 1;
     if (write(fd == 0 ? 2 : fd, prompt, strlen(prompt)) < 0) { /* the terminal may be gone; reading will say so */ }
     while (n + 1 < cap) {
         char c;
         ssize_t got = read(fd, &c, 1);
         if (got <= 0) { ok = n > 0; break; }
         if (c == '\n') { ok = 1; break; }
+        if (c == '\0') { n = 0; ok = 0; break; }      /* a NUL cannot be part of a password (and would cut it short later) */
         if (c != '\r') buf[n++] = c;
     }
     buf[n] = '\0';
@@ -419,13 +445,13 @@ static int enc_load_explicit(void)
         }
         if (n < 0 || enc_decode_key(raw, (size_t)n, key) != 0) {
             fprintf(stderr, "boltpack: a key is 32 bytes or 64 hexadecimal digits\n");
-            memset(raw, 0, sizeof raw);
+            bp_wipe(raw, (bp_uint32)sizeof raw);
             g_enc_explicit_failed = 1;
             return -1;
         }
         enc_set_secret(key, 32);
-        memset(key, 0, sizeof key);
-        memset(raw, 0, sizeof raw);
+        bp_wipe(key, (bp_uint32)sizeof key);
+        bp_wipe(raw, (bp_uint32)sizeof raw);
         return 1;
     }
     if (g_enc_password_env != NULL) {
@@ -452,13 +478,14 @@ static int enc_load_explicit(void)
             n = enc_read_fd(g_enc_password_fd, raw, BP_PASSWORD_MAX + 4U);
         }
         if (n < 0) {
+            bp_wipe(raw, (bp_uint32)sizeof raw);
             fprintf(stderr, "boltpack: cannot read the password (unreadable, or longer than %u bytes)\n", (unsigned)BP_PASSWORD_MAX);
             g_enc_explicit_failed = 1;
             return -1;
         }
         pwrc = bp_password_bytes((const bp_uint8 *)raw, (bp_uint32)n, BP_PW_FROM_FILE, out, &olen);
     }
-    memset(raw, 0, sizeof raw);
+    bp_wipe(raw, (bp_uint32)sizeof raw);
     if (pwrc != BP_PW_OK) {
         fprintf(stderr, "boltpack: the password is not acceptable: %s\n",
                 pwrc == BP_PW_E_MALFORMED ? "not valid UTF-8" : pwrc == BP_PW_E_EMPTY ? "empty" :
@@ -467,7 +494,7 @@ static int enc_load_explicit(void)
         return -1;
     }
     enc_set_secret(out, olen);
-    memset(out, 0, sizeof out);
+    bp_wipe(out, (bp_uint32)sizeof out);
     return 1;
 }
 
@@ -483,15 +510,15 @@ static int enc_prompt_secret(int confirm)
     if (enc_prompt("Password: ", line, sizeof line) != 0) return -1;
     if (confirm) {
         if (enc_prompt("Repeat password: ", again, sizeof again) != 0 || strcmp(line, again) != 0) {
-            memset(line, 0, sizeof line);
-            memset(again, 0, sizeof again);
+            bp_wipe(line, (bp_uint32)sizeof line);
+            bp_wipe(again, (bp_uint32)sizeof again);
             fprintf(stderr, "boltpack: the two passwords differ\n");
             return -2;
         }
-        memset(again, 0, sizeof again);
+        bp_wipe(again, (bp_uint32)sizeof again);
     }
     rc = bp_password_bytes((const bp_uint8 *)line, (bp_uint32)strlen(line), BP_PW_FROM_PROMPT, out, &olen);
-    memset(line, 0, sizeof line);
+    bp_wipe(line, (bp_uint32)sizeof line);
     if (rc != BP_PW_OK) {
         fprintf(stderr, "boltpack: the password is not acceptable: %s\n",
                 rc == BP_PW_E_MALFORMED ? "not valid UTF-8" : rc == BP_PW_E_EMPTY ? "empty" :
@@ -499,7 +526,7 @@ static int enc_prompt_secret(int confirm)
         return -2;
     }
     enc_set_secret(out, olen);
-    memset(out, 0, sizeof out);
+    bp_wipe(out, (bp_uint32)sizeof out);
     g_enc_prompted = 1;
     return 0;
 }
@@ -567,16 +594,16 @@ static int enc_import_entropy(void)
         if (n >= sizeof buf) break;
     }
     close(fd);
-    memset(seen, 0, sizeof seen);
+    bp_wipe(seen, (bp_uint32)sizeof seen);
     for (i = 0; i < 64 && i < n; i++) if (!seen[buf[i]]) { seen[buf[i]] = 1; distinct++; }
     if (n < 32 || distinct < 20) {
         fprintf(stderr, "boltpack: the entropy file %s is not usable: it needs at least 32 random bytes (it has %lu%s)\n", g_enc_entropy_file,
                 (unsigned long)n, n >= 32 ? " and they do not look random" : "");
-        memset(buf, 0, sizeof buf);
+        bp_wipe(buf, (bp_uint32)sizeof buf);
         return -1;
     }
     bp_entropy_import(buf, (bp_uint32)n);
-    memset(buf, 0, sizeof buf);
+    bp_wipe(buf, (bp_uint32)sizeof buf);
     {   /* The pool is deterministic: the same file would give the same key, salt and set ID on every run.  The process number and the
          * time earn no credit and add no strength; they only make two runs with one file differ.  A file should still be used once. */
         bp_uint8 w[8];
@@ -653,6 +680,12 @@ static int enc_cli_prepare_create(char command, int interchange, int target, bp_
     if (!g_enc_encrypt) {
         if (g_enc_cipher != NULL || strcmp(g_enc_profile, "E1") != 0) {
             fprintf(stderr, "boltpack: --cipher and --kdf-profile apply with --encrypt\n");
+            return 1;
+        }
+        if (command == 'c' && (g_enc_password_file != NULL || g_enc_password_fd >= 0 || g_enc_password_env != NULL ||
+                               g_enc_key_file != NULL || g_enc_key_fd >= 0)) {
+            fprintf(stderr, "boltpack: a password or key was given, but create makes an encrypted archive only with --encrypt: "
+                            "add --encrypt, or remove the password or key option\n");
             return 1;
         }
         return 0;
@@ -782,6 +815,20 @@ static int enc_stream_version(bp_io_t *io)
     return (int)bp_read_le16(h + 4);
 }
 
+/* delete with a password or key given on a plain archive: refused (status 4) unless --allow-plaintext, as for reading; an
+ * encrypted archive is refused by delete itself.  0 to go on, 1 after a message. */
+static int enc_delete_policy(bp_io_t *io)
+{
+    if (g_enc_allow_plain) return 0;
+    if (g_enc_password_file == NULL && g_enc_password_fd < 0 && g_enc_password_env == NULL && g_enc_key_file == NULL && g_enc_key_fd < 0)
+        return 0;
+    if (enc_stream_version(io) == 8) return 0;
+    g_enc_exit = EXIT_NOT_ENCRYPTED;
+    fprintf(stderr, "boltpack: this archive is not encrypted, but a password or key was given; "
+                    "add --allow-plaintext to change it anyway\n");
+    return 1;
+}
+
 /* Is the archive in this stream an encrypted one (format 8)? */
 static int archive_is_encrypted(bp_io_t *io)
 {
@@ -907,8 +954,8 @@ static int cmd_keygen(const char *path, int force)
             fprintf(stderr, "boltpack: cannot create %s: error %lu%s\n", path, (unsigned long)e,
                     (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS) ? " (use --force to replace it)" : "");
             free(wp);
-            memset(key, 0, sizeof key);
-            memset(text, 0, sizeof text);
+            bp_wipe(key, (bp_uint32)sizeof key);
+            bp_wipe(text, (bp_uint32)sizeof text);
             return 1;
         }
         ok = WriteFile(h, text, 65, &wrote, NULL) && wrote == 65;
@@ -917,30 +964,40 @@ static int cmd_keygen(const char *path, int force)
             fprintf(stderr, "boltpack: cannot write %s: error %lu\n", path, (unsigned long)GetLastError());
             DeleteFileW(wp);
             free(wp);
-            memset(key, 0, sizeof key);
-            memset(text, 0, sizeof text);
+            bp_wipe(key, (bp_uint32)sizeof key);
+            bp_wipe(text, (bp_uint32)sizeof text);
             return 1;
         }
         free(wp);
     }
 #else
-    fd = open(path, O_WRONLY | O_CREAT | (force ? O_TRUNC : O_EXCL), 0600);
-    if (fd < 0) {
-        fprintf(stderr, "boltpack: cannot create %s: %s%s\n", path, strerror(errno), errno == EEXIST ? " (use --force to replace it)" : "");
-        memset(key, 0, sizeof key);
-        memset(text, 0, sizeof text);
-        return 1;
-    }
-    if (write(fd, text, 65) != 65 || close(fd) != 0) {
-        fprintf(stderr, "boltpack: cannot write %s: %s\n", path, strerror(errno));
-        unlink(path);
-        memset(key, 0, sizeof key);
-        memset(text, 0, sizeof text);
-        return 1;
+    {   /* Always a new file with mode 0600: with --force it is written beside the old one and renamed over it, so an old file's
+         * wider permissions are not inherited and a failed write leaves the old key where it was. */
+        char tmp[4096];
+        const char *target = path;
+        if (force) {
+            if (strlen(path) + 24 > sizeof tmp) { fprintf(stderr, "boltpack: the key file name is too long\n"); return 1; }
+            sprintf(tmp, "%s.new%lu", path, (unsigned long)getpid());
+            target = tmp;
+        }
+        fd = open(target, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (fd < 0) {
+            fprintf(stderr, "boltpack: cannot create %s: %s%s\n", target, strerror(errno), errno == EEXIST && !force ? " (use --force to replace it)" : "");
+            bp_wipe(key, (bp_uint32)sizeof key);
+            bp_wipe(text, (bp_uint32)sizeof text);
+            return 1;
+        }
+        if (write(fd, text, 65) != 65 || close(fd) != 0 || (force && rename(tmp, path) != 0)) {
+            fprintf(stderr, "boltpack: cannot write %s: %s\n", path, strerror(errno));
+            unlink(target);
+            bp_wipe(key, (bp_uint32)sizeof key);
+            bp_wipe(text, (bp_uint32)sizeof text);
+            return 1;
+        }
     }
 #endif
-    memset(key, 0, sizeof key);
-    memset(text, 0, sizeof text);
+    bp_wipe(key, (bp_uint32)sizeof key);
+    bp_wipe(text, (bp_uint32)sizeof text);
     printf("wrote a new key to %s; whoever has it can read the archives it protects, and without it they cannot be opened\n", path);
     return 0;
 }

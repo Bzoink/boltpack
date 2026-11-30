@@ -3454,8 +3454,14 @@ archive_ready:
 
         bp_archive_close(&ar);
         ar_open = 0;
-        if (fp != NULL) fclose(fp);
-        fp = NULL;
+        if (fp != NULL) {
+            int close_failed = fclose(fp) != 0;    /* a delayed write error shows here: do not publish a short archive */
+            fp = NULL;
+            if (close_failed) {
+                fprintf(stderr, "boltpack: cannot finish the archive: %s\n", strerror(errno));
+                goto create_fail;
+            }
+        }
 
         if (g_volume_mode) {
             vol_remove_stale(&vf, vf.written);
@@ -4121,6 +4127,9 @@ static int cmd_delete(int argc, char **argv)
 
     bp_io_from_file(&src_io, src_fp);
     bp_io_from_file(&dst_io, dst_fp);
+#ifdef BOLTPACK_ENCRYPTION
+    if (enc_delete_policy(&src_io)) goto delete_cleanup;
+#endif
 
     rc = bp_archive_delete(&src_io, &dst_io, del_names, (bp_uint32)del_count,
                            &deleted);
@@ -4959,6 +4968,7 @@ static int cli_main(int argc, char **argv);
 int main(int argc, char **argv)
 {
     int r = cli_main(argc, argv);
+    enc_forget_secret();
     return (r != 0 && g_enc_exit != 0) ? g_enc_exit : r;
 }
 
@@ -5262,7 +5272,7 @@ int main(int argc, char **argv)
             /* consumed a network option */
 #endif
         } else {
-            fprintf(stderr, "boltpack: unknown option: %s\n", argv[i]);
+            { char lab[64]; fprintf(stderr, "boltpack: unknown option: %s\n", cli_option_label(argv[i], lab, sizeof lab)); }
             usage();
             return 1;
         }

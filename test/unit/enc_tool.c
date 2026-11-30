@@ -283,6 +283,14 @@ int main(int argc, char **argv)
         rc = bp_enc_test_volumes(&src, &par, test_cb, NULL, NULL, NULL);
     } else if (strcmp(argv[1], "extract") == 0) {
         rc = bp_enc_extract_volumes(&src, &par, open_cb, done_cb, NULL, NULL);
+    } else if (strcmp(argv[1], "thrice") == 0) {
+        /* what a command line does: a listing, an info and an extraction of one set in one process; the key derivation must run once */
+        bp_enc_info_t info;
+        rc = bp_enc_list_volumes(&src, &par, list_cb, NULL);
+        if (rc == BP_OK) rc = bp_enc_info_volumes(&src, &par, &info);
+        if (rc == BP_OK) rc = bp_enc_extract_volumes(&src, &par, open_cb, done_cb, NULL, NULL);
+        printf("KDFRUNS %u\n", bp_enc_test_kdf_runs());
+        bp_enc_forget_keys();
     }
 #ifdef ENC_TOOL_ANY
     else if (!strncmp(argv[1], "any-", 4) || !strncmp(argv[1], "v7-", 3)) {

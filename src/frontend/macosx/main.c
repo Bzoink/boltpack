@@ -3820,6 +3820,14 @@ static int cmd_delete(int argc, char **argv)
 
     bp_io_from_file(&src_io, src_fp);
     bp_io_from_file(&dst_io, dst_fp);
+#ifdef BOLTPACK_ENCRYPTION
+    if (enc_delete_policy(&src_io)) {
+        fclose(src_fp);
+        fclose(dst_fp);
+        remove(tmp_name);
+        return 1;
+    }
+#endif
     rc = bp_archive_delete(&src_io, &dst_io, del_names, (bp_uint32)del_count,
                            &deleted);
 #ifdef BOLTPACK_ENCRYPTION
@@ -3954,7 +3962,8 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size, bp_uint8 method,
 #ifdef BOLTPACK_ENCRYPTION
     rc = enc_add_open(&ar, &io, &method, level, interchange_profile,
                       macos_target_profile || classic_hfs_profile || amiga_profile ||
-                      dos_profile != MAC_DOS_PROFILE_NONE || g_mac_auto_profile != TARGET_PROFILE_NONE, &enc_add);
+                      dos_profile != MAC_DOS_PROFILE_NONE || g_mac_auto_profile != TARGET_PROFILE_NONE ||
+                      g_mac_utf8_profile != TARGET_PROFILE_NONE, &enc_add);
     if (rc == BP_OK && !enc_add)
         rc = bp_archive_open_append(&ar, &io, block_size, method);
 #else
@@ -4806,6 +4815,7 @@ static int cli_main(int argc, char **argv);
 int main(int argc, char **argv)
 {
     int r = cli_main(argc, argv);
+    enc_forget_secret();
     return (r != 0 && g_enc_exit != 0) ? g_enc_exit : r;
 }
 
@@ -5130,7 +5140,7 @@ int main(int argc, char **argv)
             /* consumed a network option */
 #endif
         } else {
-            fprintf(stderr, "boltpack: unknown option: %s\n", argv[i]);
+            { char lab[64]; fprintf(stderr, "boltpack: unknown option: %s\n", cli_option_label(argv[i], lab, sizeof lab)); }
             usage(); return 1;
         }
     }

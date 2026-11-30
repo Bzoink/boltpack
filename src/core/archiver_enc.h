@@ -64,6 +64,13 @@ int bp_enc_test_volumes(const bp_volume_source_t *src, const bp_enc_params_t *pa
                         bp_test_fn fn, void *user_data,
                         bp_progress_fn progress_fn, void *progress_data);
 
+/* The reader keeps the last derived key set (the key header, the secret and the limits it came from) so that a command which opens a set
+ * several times runs the key derivation once; this forgets it (wipes it).  Call it when the secret is no longer needed. */
+void bp_enc_forget_keys(void);
+#ifdef BP_CRYPTO_TESTING
+unsigned bp_enc_test_kdf_runs(void);      /* tests: how many key derivations have really run */
+#endif
+
 /* ---- writing (draft sections 3 to 7, 9) ------------------------------------------------------ */
 
 /* A writer for one archive, written to a stream (one volume) or to a volume set through a bp_volume_sink_t.
@@ -102,11 +109,10 @@ int  bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type,
  * bp_enc_create_t.block_size.  The suite's limit applies (draft 8.1). */
 int  bp_enc_set_block_size(bp_enc_writer_t *w, bp_uint32 block_size);
 /* The compression method of the entries added from now on: BP_METHOD_STORED (the default),
- * BP_METHOD_BOLTLITE or BP_METHOD_BOLTLZ (level as in format 7: 0 = default), in a build with the codecs
- * (BP_ENC_CODECS); anything else is BP_ERR_UNSUPPORTED_METHOD (Fluff needs the history handling of the
- * format 7 writer and follows later).  A block that saves less than 1% is stored raw, as in format 7; a block
+ * BP_METHOD_BOLTLITE, BP_METHOD_BOLTLZ or BP_METHOD_FLUFF (level as in format 7: 0 = default), in a build with
+ * the codecs (BP_ENC_CODECS); anything else is BP_ERR_UNSUPPORTED_METHOD.  A block that saves less than 1% is stored raw, as in format 7; a block
  * that does not fit the space left in a volume is cut: the first part is written raw to fill the volume and
- * the rest begins the next block. */
+ * the rest begins the next block (for Fluff, whose blocks share a history, the rest of that block becomes blocks of its own). */
 int  bp_enc_set_method(bp_enc_writer_t *w, bp_uint8 method, bp_uint8 level);
 /* The sizes of the entry just added: its original size and the bytes its frames take (the sum of their
  * stored sizes, what the table calls compressed_size). */

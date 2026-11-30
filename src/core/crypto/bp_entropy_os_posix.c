@@ -54,8 +54,9 @@ int bp_entropy_os_present(void)
     static int have = -1;
     if (have < 0) {
         int fd = open(BP_URANDOM_PATH, O_RDONLY);
-        have = fd >= 0;
-        if (fd >= 0) close(fd);
+        if (fd >= 0) { close(fd); have = 1; }
+        else if (errno == ENOENT || errno == ENOTDIR) have = 0;     /* the device is not there */
+        else return 1;      /* permission denied, no descriptors, interrupted...: the device may exist, so it is required (and read below fails) */
     }
     return have;
 #endif

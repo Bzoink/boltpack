@@ -67,7 +67,20 @@ def c_read(vols, secret, only=None, **kw):
     return r
 
 
+def kdf_runs():
+    """A listing, an info and an extraction of one set in one process derive the key once (spec section 8: one KDF run per set)."""
+    for spec, w, secret, ents, traces in C.fixtures():
+        if spec["aead"] == 1 and spec["kdf"] == 1 and not s2_only:
+            status, lines = run_tool("thrice", w.volumes, secret)
+            runs = [int(l[1]) for l in lines if l[0] == "KDFRUNS"]
+            check("%s: list, info and extract in one process run the key derivation once" % spec["name"], status == "OK" and runs == [1], "%s %s" % (status, runs))
+            status, lines = run_tool("thrice", w.volumes, bytes(len(secret)))
+            check("%s: a wrong password is refused" % spec["name"], status == "PASSWORD", status)
+            break
+
+
 def golden():
+    kdf_runs()
     for spec, w, secret, ents, traces in C.fixtures():
         s1 = spec["aead"] == 1
         exp_unsupported = s2_only and s1

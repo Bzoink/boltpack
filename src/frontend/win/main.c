@@ -4697,7 +4697,13 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
     if (g_volume_mode) {
         vol_remove_stale(vf, vf->written);
     } else {
-        fclose(fp);
+        if (fclose(fp) != 0) {      /* a delayed write error shows here: do not publish a short archive */
+            fprintf(stderr, "boltpack: cannot finish the archive\n");
+            cleanup_tmp_archive_win();
+            SetConsoleCtrlHandler(ctrl_cleanup_handler, FALSE);
+            bp_archive_close(&ar);
+            return 1;
+        }
 
         /* Atomically publish the completed archive. */
         if (!MoveFileExA(tmp_path, archive_name,
@@ -5170,6 +5176,9 @@ static int cmd_delete(int argc, char **argv)
 
     bp_io_from_file(&src_io, src_fp);
     bp_io_from_file(&dst_io, dst_fp);
+#ifdef BOLTPACK_ENCRYPTION
+    if (enc_delete_policy(&src_io)) goto delete_cleanup_win;
+#endif
 
     rc = bp_archive_delete(&src_io, &dst_io, del_names, (bp_uint32)del_count,
                            &deleted);
@@ -5326,7 +5335,8 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size,
 #ifdef BOLTPACK_ENCRYPTION
     rc = enc_add_open(&ar, &io, &method, level, interchange_profile,
                       windows_target_profile || classic_hfs_profile || amiga_profile ||
-                      dos_83_profile != WIN_DOS_PROFILE_NONE || g_win_auto_profile != TARGET_PROFILE_NONE, &enc_add);
+                      dos_83_profile != WIN_DOS_PROFILE_NONE || g_win_auto_profile != TARGET_PROFILE_NONE ||
+                      g_win_utf8_profile != TARGET_PROFILE_NONE, &enc_add);
     if (rc == BP_OK && !enc_add)
         rc = bp_archive_open_append(&ar, &io, block_size, method);
 #else
@@ -5499,6 +5509,7 @@ static int cli_main(int argc, char **argv);
 int main(int argc, char **argv)
 {
     int r = cli_main(argc, argv);
+    enc_forget_secret();
     return (r != 0 && g_enc_exit != 0) ? g_enc_exit : r;
 }
 
@@ -5885,7 +5896,7 @@ int main(int argc, char **argv)
             /* consumed a network option (--send/--name/--auto/...) */
 #endif
         } else {
-            fprintf(stderr, "boltpack: unknown option: %s\n", argv[i]);
+            { char lab[64]; fprintf(stderr, "boltpack: unknown option: %s\n", cli_option_label(argv[i], lab, sizeof lab)); }
             usage();
             return 1;
         }

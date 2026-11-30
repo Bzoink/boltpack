@@ -410,6 +410,56 @@ def main():
         rc, out, err = run(["create", "--encrypt", "--key-file", raw_key, os.path.join(d, "mk_default.bolt"), "tree"], cwd=d)
         check("create --encrypt with the default codec works", rc == 0, "%d %s" % (rc, err[:100]))
 
+        # ---- findings of the code review, each as a regression check
+        # a password or key given to create without --encrypt must not quietly make a plain archive
+        pl = os.path.join(d, "noenc.bolt")
+        rc, out, err = run(["create", "--key-file", raw_key, pl, "tree"], cwd=d)
+        check("create with a key but without --encrypt is refused and writes nothing", rc == 1 and "--encrypt" in err and not os.path.exists(pl), "%d %s" % (rc, err[:140]))
+        rc, out, err = run(["create", "--password-file", pwf, pl, "tree"], cwd=d)
+        check("create with a password file but without --encrypt is refused", rc == 1 and not os.path.exists(pl), "%d %s" % (rc, err[:140]))
+        # an option with an attached value is not echoed back
+        rc, out, err = run(["list", "--password=hunter2-secret", s2])
+        check("a mistyped --password=VALUE is refused without echoing the value", rc == 1 and "hunter2-secret" not in err and "unknown option" in err, "%d %s" % (rc, err[:140]))
+        # delete with a secret given on a plain archive: refused (status 4), the archive unchanged
+        dp = os.path.join(d, "del_plain.bolt")
+        run(["create", "--store", dp, "tree"], cwd=d) if False else None
+        if bp_plain:
+            subprocess.run([bp_plain, "create", dp, "tree"], cwd=d, capture_output=True, timeout=60)
+            before = open(dp, "rb").read()
+            rc, out, err = run(["delete", "--key-file", raw_key, dp, "tree/a.txt"], cwd=d)
+            check("delete with a key on a plain archive is exit status 4 and changes nothing", rc == 4 and open(dp, "rb").read() == before, "%d %s" % (rc, err[:140]))
+            rc, out, err = run(["delete", "--allow-plaintext", "--key-file", raw_key, dp, "tree/a.txt"], cwd=d)
+            check("... unless --allow-plaintext is given", rc == 0, "%d %s" % (rc, err[:140]))
+        # keygen --force: a new private file, not the old file's permissions
+        if not WINDOWS:
+            fk = os.path.join(d, "shared.key")
+            open(fk, "wb").write(b"old\n")
+            os.chmod(fk, 0o644)
+            rc, out, err = run(["keygen", "--force", fk])
+            check("keygen --force on a file with wider permissions gives mode 0600", rc == 0 and stat.S_IMODE(os.stat(fk).st_mode) == 0o600 and len(open(fk, "rb").read()) == 65, "%d %s" % (rc, err[:100]))
+            check("... and leaves no temporary file behind", [n for n in os.listdir(d) if n.startswith("shared.key.new")] == [])
+        # many small files in small volumes: the table chunks must fit a volume
+        mdir = os.path.join(d, "many")
+        os.makedirs(os.path.join(mdir, "m"))
+        for i in range(300):
+            open(os.path.join(mdir, "m", "f%03d" % i), "wb").write(b"x")
+        mv = os.path.join(d, "manyvols")
+        os.mkdir(mv)
+        rc, out, err = run(["create", "--encrypt", "--key-file", raw_key, "--store", "-v", "16K", os.path.join(mv, "set.bolt"), "m"], cwd=mdir)
+        check("300 small files in 16 KiB volumes: create works", rc == 0, "%d %s" % (rc, err[:140]))
+        rc, out, err = run(["test", "--key-file", raw_key, os.path.join(mv, "set.bolt")])
+        check("... and the set tests clean (%d volumes)" % len(os.listdir(mv)), rc == 0 and "OK" in out, "%d %s" % (rc, err[:100]))
+        # replacing a larger encrypted volume set by a smaller one removes the leftover volumes of the old set
+        big = os.path.join(d, "stale")
+        os.mkdir(big)
+        for i in range(3):
+            run(["create", "--encrypt", "--key-file", raw_key, "--store", "-v", "16K", os.path.join(big, "s.bolt"), "m"] if i == 0 else
+                ["create", "--encrypt", "--key-file", raw_key, "--store", "-v", "16K", os.path.join(big, "s.bolt"), "tree/a.txt"], cwd=mdir if i == 0 else d)
+            if i == 0:
+                first = sorted(os.listdir(big))
+        after = sorted(os.listdir(big))
+        check("a smaller encrypted set replaces a larger one without leaving its volumes (%s -> %s)" % (first, after), len(first) > 2 and after == ["s.bolt"], "%s %s" % (first, after))
+
         # ---- Fluff: the history across blocks, in a key archive, a password archive and a volume set
         fl_dir = os.path.join(d, "fl_src")
         os.makedirs(fl_dir)

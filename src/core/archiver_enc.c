@@ -455,6 +455,61 @@ static int enc_open(encr_t *r, const enc_frame *f, const bp_uint8 *extra, bp_uin
 
 /* ---- opening a set ------------------------------------------------------- */
 
+/* One key derivation per set per process (docs/encryption.md section 8): a command that opens the set more than once (a name preflight, a
+ * listing, the extraction) would otherwise run the Argon2id derivation each time.  The last derivation is kept, with the key header and
+ * the secret it came from, until bp_enc_forget_keys(); a different header, secret or limit derives again. */
+static struct {
+    int            valid;
+    bp_uint8       keyhdr[ENC_KH];
+    bp_uint8       set8[8];
+    bp_uint8       secret[1024];
+    bp_uint32      secret_len;
+    int            have_lim;
+    bp_kdf_limits  lim;
+    bp_keys        keys;
+    bp_uint8       verifier[16];
+} g_kcache;
+
+#ifdef BP_CRYPTO_TESTING
+static unsigned g_kdf_runs;
+unsigned bp_enc_test_kdf_runs(void) { return g_kdf_runs; }
+#endif
+
+void bp_enc_forget_keys(void)
+{
+    bp_wipe(&g_kcache, (bp_uint32)sizeof g_kcache);
+}
+
+static int enc_derive(bp_keys *out, bp_uint8 verifier[16], const bp_keyparams *kp, const bp_uint8 *keyhdr, const bp_uint8 set8[8],
+                      const bp_uint8 *secret, bp_uint32 secret_len, const bp_kdf_limits *lim)
+{
+    int rc;
+    if (g_kcache.valid && secret != NULL && secret_len == g_kcache.secret_len && memcmp(keyhdr, g_kcache.keyhdr, ENC_KH) == 0 &&
+        memcmp(set8, g_kcache.set8, 8) == 0 && memcmp(secret, g_kcache.secret, secret_len) == 0 &&
+        (lim != NULL) == (g_kcache.have_lim != 0) && (lim == NULL || memcmp(lim, &g_kcache.lim, sizeof g_kcache.lim) == 0)) {
+        *out = g_kcache.keys;
+        memcpy(verifier, g_kcache.verifier, 16);
+        return BP_CRYPTO_OK;
+    }
+#ifdef BP_CRYPTO_TESTING
+    g_kdf_runs++;
+#endif
+    rc = bp_keys_derive(out, verifier, kp, set8, secret, secret_len, lim);
+    if (rc == BP_CRYPTO_OK && secret != NULL && secret_len <= sizeof g_kcache.secret) {
+        bp_wipe(&g_kcache, (bp_uint32)sizeof g_kcache);
+        g_kcache.valid = 1;
+        memcpy(g_kcache.keyhdr, keyhdr, ENC_KH);
+        memcpy(g_kcache.set8, set8, 8);
+        memcpy(g_kcache.secret, secret, secret_len);
+        g_kcache.secret_len = secret_len;
+        g_kcache.have_lim = lim != NULL;
+        if (lim != NULL) g_kcache.lim = *lim;
+        g_kcache.keys = *out;
+        memcpy(g_kcache.verifier, verifier, 16);
+    }
+    return rc;
+}
+
 static int enc_open_set(encr_t *r)
 {
     bp_uint8 e[16 + 16 + 16 + ENC_ENDREC + 8];
@@ -489,7 +544,7 @@ static int enc_open_set(encr_t *r)
     {
         bp_uint8 set8[8];
         bp_write_le64(set8, r->set_id);
-        rc = bp_keys_derive(&r->keys, verifier, &r->kp, set8, r->par->secret, r->par->secret_len, r->limits);
+        rc = enc_derive(&r->keys, verifier, &r->kp, k, set8, r->par->secret, r->par->secret_len, r->limits);
         if (rc == BP_CRYPTO_E_ARG) return BP_ERR_PASSWORD;   /* a secret of the wrong kind: a password for a key archive */
         if (rc != BP_CRYPTO_OK) return enc_map_crypto(rc);
         if (!bp_ct_equal(verifier, k + 32, 16)) return BP_ERR_PASSWORD;
@@ -599,6 +654,8 @@ static int enc_read_table(encr_t *r)
         bp_uint32 pos = 0, end, first_rec = rec_i;
         rc = enc_read_frame(r, 1 << BP_KIND_TABLE_CHUNK, 0, &f);
         if (rc != BP_OK) goto done;
+        /* the frame must be the one the end record committed to in pass 1 (a source that changes while open could differ) */
+        if (memcmp(f.tag, tags[ci], 16) != 0) { rc = BP_ERR_CORRUPT; goto done; }
         bp_write_le32(extra, ci);
         bp_write_le32(extra + 4, ntags);
         bp_write_le32(extra + 8, r->revision);
@@ -617,7 +674,7 @@ static int enc_read_table(encr_t *r)
             bp_uint32 nlen;
             if (rec_i >= r->entry_count || end - pos < 2U) { rc = BP_ERR_CORRUPT; goto done; }
             nlen = bp_read_le16(r->plain + pos);
-            if (nlen == 0 || nlen > 65501U || end - pos < 2U + nlen + ENC_REC_TAIL) { rc = BP_ERR_CORRUPT; goto done; }
+            if (nlen == 0 || nlen > (r->aead == BP_SUITE_S2 ? 1024U : 65501U) || end - pos < 2U + nlen + ENC_REC_TAIL) { rc = BP_ERR_CORRUPT; goto done; }   /* S2 names are at most 1,024 bytes (section 8.1) */
             rr = &r->recs[rec_i];
             rr->e.name = (char *)malloc((size_t)nlen + 1U);
             if (rr->e.name == NULL) { rc = BP_ERR_NOMEM; goto done; }
@@ -669,8 +726,12 @@ static int enc_read_table(encr_t *r)
     if (rec_i != r->entry_count) rc = BP_ERR_CORRUPT;
     else {
         bp_uint64 sum = BP_UINT64_ZERO;
-        for (i = 0; i < r->entry_count; i++) sum = bp_u64_add(sum, r->recs[i].e.original_size);
-        if (!enc_eq64(sum, r->total_orig)) rc = BP_ERR_CORRUPT;
+        for (i = 0; i < r->entry_count; i++) {
+            bp_uint64 next = bp_u64_add(sum, r->recs[i].e.original_size);
+            if (bp_u64_cmp(next, sum) < 0) { rc = BP_ERR_CORRUPT; break; }      /* the total would wrap past 2^64 */
+            sum = next;
+        }
+        if (rc == BP_OK && !enc_eq64(sum, r->total_orig)) rc = BP_ERR_CORRUPT;
     }
 done:
     bp_metadata_group_close(&group);
@@ -775,6 +836,7 @@ static int enc_entry_begin(encr_t *r, enc_rec *rec, enc_entry_t *st, bp_entry_t 
     rc = enc_read_frame(r, 1 << BP_KIND_ENTRY_HEADER, 0, &f);
     if (rc != BP_OK) return rc;
     if (f.size != rec->frame_size) return BP_ERR_CORRUPT;
+    if (r->entry_frames == 0xFFFFFFFFUL) return BP_ERR_CORRUPT;
     r->entry_frames++;
     rc = bp_hash_init(&st->hc, r->aead, NULL, NULL, 0, 16);
     if (rc != BP_CRYPTO_OK) return enc_map_crypto(rc);
@@ -830,6 +892,7 @@ static int enc_entry_data(encr_t *r, enc_rec *rec, enc_entry_t *st, const bp_ent
         /* a block after the data is complete is invalid; cap such a frame at the smallest */
         rc = enc_read_frame(r, ENC_KINDS_ENTRY, bp_u64_is_zero(remaining) ? 8U : block_size + 8U, &f);
         if (rc != BP_OK) goto done;
+        if (r->entry_frames == 0xFFFFFFFFUL) { rc = BP_ERR_CORRUPT; goto done; }
         r->entry_frames++;
         bp_hash_update(&st->hc, f.tag, 16);
         if (f.kind == BP_KIND_BLOCK) {
@@ -1284,7 +1347,7 @@ static int enc_w_place(bp_enc_writer_t *w, bp_uint32 size)
 {
     int rc;
     if (!w->limited || bp_u64_cmp(enc_add32(w->pos, size), w->cap) <= 0) return BP_OK;
-    if (!w->have_sink || w->pos.hi != 0 || w->pos.lo == ENC_BODY0) return BP_ERR_INVALID_ARG;   /* too small for it */
+    if (!w->have_sink || (w->pos.hi == 0 && w->pos.lo == ENC_BODY0)) return BP_ERR_INVALID_ARG;   /* an empty body is too small for it */
     rc = enc_w_advance(w);
     if (rc != BP_OK) return rc;
     if (bp_u64_cmp(enc_add32(w->pos, size), w->cap) > 0) return BP_ERR_INVALID_ARG;
@@ -1405,7 +1468,7 @@ int bp_enc_create(bp_enc_writer_t **out, bp_io_t *io, const bp_enc_create_t *p)
     if (w->block_size > hi - 8U) { free(w); return BP_ERR_INVALID_ARG; }
     if (bp_frame_body_limits(w->aead, BP_KIND_TABLE_CHUNK, &lo, &hi) != BP_CRYPTO_OK) { free(w); return BP_ERR_INVALID_ARG; }
     w->chunk_limit = p->chunk_limit != 0 ? p->chunk_limit : hi;
-    if (w->chunk_limit > hi) { free(w); return BP_ERR_INVALID_ARG; }
+    if (w->chunk_limit > hi || w->chunk_limit <= ENC_TABLE_HDR) { free(w); return BP_ERR_INVALID_ARG; }   /* room for the header and a record */
     w->eov_min = p->eov_min != 0 ? p->eov_min : 512U;
     if (p->sink != NULL) {
         w->sink = *p->sink;
@@ -1493,6 +1556,7 @@ static int enc_w_frame(bp_enc_writer_t *w, int kind, int fflags, const bp_uint8 
     use.bytes = w->bytes;
     use.revision = w->present_revision;
     use.table_chunks = w->present_chunks;
+    if (w->frames == 0xFFFFFFFFUL) return BP_ERR_KEY_BUDGET;      /* the count is 32 bits; stay one short of the S1 limit of 2^32 */
     rc = bp_budget_ok(w->aead, &use, 1, size);
     if (rc != 1) return rc == 0 ? BP_ERR_KEY_BUDGET : enc_map_crypto(rc);
     rc = enc_w_place(w, size);
@@ -1827,7 +1891,7 @@ int bp_enc_add_entry(bp_enc_writer_t *w, const char *name, bp_uint8 entry_type, 
 
 int bp_enc_finalize(bp_enc_writer_t *w)
 {
-    bp_uint32 nchunks = 1, i, ci, rec_i = 0, off = 0, *counts = NULL;
+    bp_uint32 nchunks = 1, i, ci, rec_i = 0, off = 0, *counts = NULL, climit;
     bp_uint8 (*tags)[16] = NULL;
     bp_uint8 thash[16], end[104], endrec[ENC_ENDREC], env5[8], extra[64], tag[16], nonce[24];
     bp_uint32 table_crc = 0, es_size;
@@ -1838,6 +1902,15 @@ int bp_enc_finalize(bp_enc_writer_t *w)
 
     if (w == NULL || w->failed || w->finalized) return BP_ERR_INVALID_ARG;
     w->failed = 1;
+    /* A table chunk frame must fit an empty volume body (it is one structure), so with a volume size the chunks are packed to the
+     * smaller of the suite's limit and the space a body has for a frame's plaintext. */
+    climit = w->chunk_limit;
+    if (w->limited) {
+        bp_uint64 body = bp_u64_sub(w->cap, bp_u64_from_u32(ENC_BODY0));
+        bp_uint32 ovh = 8U + w->nl + 16U + 4U;
+        if (body.hi == 0 && body.lo > ovh && body.lo - ovh < climit) climit = body.lo - ovh;
+    }
+    if (climit <= ENC_TABLE_HDR) return BP_ERR_INVALID_ARG;     /* a volume too small to hold the table header and a record */
     /* the chunks: a record never splits, chunk 0 carries the 16-byte header; the chunks of a set being appended to
      * keep their records, and the new records go into the last chunk if they fit or into new ones (draft 6) */
     counts = (bp_uint32 *)calloc((size_t)w->old_n + w->entries + 1U, sizeof(bp_uint32));
@@ -1850,20 +1923,21 @@ int bp_enc_finalize(bp_enc_writer_t *w)
             for (ci = 0; ci < w->old_n; ci++) {
                 bp_uint32 sz = ci == 0 ? ENC_TABLE_HDR : 0;
                 for (i = 0; i < w->old_counts[ci]; i++) sz += w->lens[ri++];
+                if (sz > climit) { free(counts); return BP_ERR_INVALID_ARG; }   /* an old chunk must fit the limit it is rewritten under */
                 counts[ci] = w->old_counts[ci];
                 sizes_last = sz;
             }
         }
         for (; ri < w->entries; ri++) {
-            if (w->lens[ri] > w->chunk_limit) { free(counts); return BP_ERR_OVERFLOW; }
-            if (sizes_last + w->lens[ri] > w->chunk_limit) { nchunks++; sizes_last = 0; }
+            if (w->lens[ri] > climit) { free(counts); return BP_ERR_OVERFLOW; }
+            if (sizes_last + w->lens[ri] > climit) { nchunks++; sizes_last = 0; }
             sizes_last += w->lens[ri];
             counts[nchunks - 1]++;
         }
     }
     tags = (bp_uint8 (*)[16])malloc((size_t)nchunks * 16U);
     if (tags == NULL) { free(counts); return BP_ERR_NOMEM; }
-    rc = enc_reserve(&w->pt, &w->pt_cap, w->chunk_limit);
+    rc = enc_reserve(&w->pt, &w->pt_cap, climit);
     if (rc != BP_OK) { free(tags); free(counts); return rc; }
     for (ci = 0; ci < nchunks; ci++) {
         bp_uint32 len = 0;
@@ -2019,11 +2093,12 @@ int bp_enc_open_append(bp_enc_writer_t **out, bp_io_t *io, const bp_enc_append_t
     if (rc == BP_OK && w->block_size > hi - 8U) rc = BP_ERR_INVALID_ARG;
     if (rc == BP_OK && bp_frame_body_limits(w->aead, BP_KIND_TABLE_CHUNK, &lo, &hi) != BP_CRYPTO_OK) rc = BP_ERR_INVALID_ARG;
     w->chunk_limit = p->chunk_limit != 0 ? p->chunk_limit : hi;
-    if (rc == BP_OK && w->chunk_limit > hi) rc = BP_ERR_INVALID_ARG;
+    if (rc == BP_OK && (w->chunk_limit > hi || w->chunk_limit <= ENC_TABLE_HDR)) rc = BP_ERR_INVALID_ARG;
     w->eov_min = 512U;
     w->revision = r.revision + 1U;
     w->present_revision = r.revision;
     w->present_chunks = r.chunks;
+    if (r.entry_frames > 0xFFFFFFFFUL - r.chunks - 1U) { enc_free(&r); free(w); return BP_ERR_KEY_BUDGET; }
     w->frames = r.entry_frames + r.chunks + 1U;
     w->bytes = bp_u64_sub(bp_u64_sub(r.size, bp_u64_from_u32(ENC_BODY0)), bp_u64_from_u32(ENC_VT));
     w->entries = r.entry_count;

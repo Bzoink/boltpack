@@ -514,7 +514,7 @@ static void vol_remove_stale(bp_vol_files_t *v, unsigned count)
         fp = vol_hook_open_read(name);
         if (fp == BP_VOL_NO_STREAM) break;
         stale = vol_hook_read(fp, h, 6) == 6 && h[0] == 'B' && h[1] == 'O' &&
-                h[2] == 'L' && h[3] == 'T' && h[4] == 7 && h[5] == 0;
+                h[2] == 'L' && h[3] == 'T' && (h[4] == 7 || h[4] == 8) && h[5] == 0;   /* a plain or an encrypted volume */
         vol_hook_close(fp);
         if (!stale) break;
         if (remove(name) == 0 && vol_hook_verbose())
