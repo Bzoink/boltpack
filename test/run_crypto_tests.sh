@@ -191,6 +191,10 @@ if [ "$oracle_ok" = 1 ]; then
             r=$(tail -2 "$OUT/roundtrip_$v.log" | tr '\n' ' ')
             case "$r" in *" 0 failed"*passed*) [ "$rc" = 0 ] && ok "$v: $r" || bad "round trip ($v): summary says ok but status $rc";; *) bad "round trip ($v) (status $rc): $r"; tail -6 "$OUT/roundtrip_$v.log";; esac
         else bad "build of the codec-enabled tools ($v)"; head -20 "$OUT/b.log"; fi
+        # the writer never asks its input for more than a block holds, even for a file of 4 GiB or more (a heap overflow once)
+        if timeout 600 $CC -std=c99 -w $vflags -DBP_CRYPTO_TESTING -DBP_ENC_CODECS -I"$ROOT/src/core" -I"$C" -I"$C/vendor/ascon-c/ref" "$ROOT/test/unit/test_enc_bigread.c" "$ROOT/src/core/archiver_enc.c" $CODECSRC $BASE $S1SRC -o "$OUT/bigread_$v" 2>"$OUT/b.log" &&
+           timeout 300 "$OUT/bigread_$v" >"$OUT/bigread_$v.log" 2>&1; then ok "$v: $(tail -1 "$OUT/bigread_$v.log")"
+        else bad "large-file read size ($v)"; head -10 "$OUT/b.log"; tail -5 "$OUT/bigread_$v.log"; fi
         # the dispatcher between format 7 and format 8 (archive_any.c), with the format 7 reader alongside
         if timeout 600 $CC -std=c99 -w $vflags -DBP_CRYPTO_TESTING -DBP_ENC_CODECS -DENC_TOOL_ANY -I"$ROOT/src/core" -I"$C" -I"$C/vendor/ascon-c/ref" \
                "$ROOT/test/unit/enc_tool.c" "$ROOT/src/core/archive_any.c" "$ROOT/src/core/archiver_enc.c" $CODECSRC $BASE $S1SRC -o "$OUT/enc_any_$v" 2>"$OUT/b.log"; then

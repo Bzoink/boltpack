@@ -1547,7 +1547,7 @@ static int enc_w_compressed_blocks(bp_enc_writer_t *w, bp_io_t *file_io, bp_uint
         bp_uint32 take = bs - carry, n, clen, piece;
         const bp_uint8 *data;
         long got;
-        if (unread.hi != 0 || unread.lo < take) take = unread.lo;
+        if (unread.hi == 0 && unread.lo < take) take = unread.lo;   /* a file of 4 GiB or more has far more than a block left */
         if (take != 0) {
             got = file_io->read(file_io->handle, w->src + carry, take);
             if (got != (long)take) return BP_ERR_IO;
