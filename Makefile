@@ -3471,8 +3471,28 @@ $(FLTK_WIN64_LIB): $(MINGW64_TOOLCHAIN)
 	cmake --install "$(FLTK_SRC_DIR)/build-win64"
 	@echo "  OK    FLTK $(FLTK_VERSION) → $(FLTK_WIN64_DIR)/"
 
+# ---- Encrypted archives in the Windows FLTK GUIs (ENABLE_ENCRYPTION=1, experimental) ----
+# The crypto layer, the format 8 code and the dispatcher, built into build/win{64,32}-fltk-gui-enc, and the CNG random source.
+GUI_WIN_ENC_CPPFLAGS =
+GUI_WIN_ENC_LIBS     =
+ifeq ($(ENABLE_ENCRYPTION),1)
+GUI_WIN_ENC_CPPFLAGS = -DBOLTPACK_ENCRYPTION -DBP_CRYPTO_S1 -DBP_ENC_CODECS -I$(CRYPTODIR)
+GUI_WIN_ENC_LIBS     = -lbcrypt
+endif
+GUI_WIN_ENC_NAMES = archive_any archiver_enc bp_cutil bp_crypto bp_entropy bp_entropy_os_win bp_ascon_c89 bp_password bp_s1 monocypher
+# $(1) the compiler, $(2) its extra flags, $(3) the build directory
+define GUI_WIN_ENC_BUILD
+	$(1) $(GUI_CORE_FLAGS) $(2) -ansi -pedantic $(GUI_WIN_ENC_CPPFLAGS) -c $(COREDIR)/archive_any.c -o $(3)/archive_any.o
+	$(1) $(GUI_CORE_FLAGS) $(2) -ansi -pedantic $(GUI_WIN_ENC_CPPFLAGS) -c $(COREDIR)/archiver_enc.c -o $(3)/archiver_enc.o
+	for f in bp_cutil bp_crypto bp_entropy bp_entropy_os_win bp_ascon_c89 bp_password bp_s1; do \
+	    $(1) $(2) -std=c99 -O2 -DBP_CRYPTO_S1 -I$(CRYPTODIR) -c $(CRYPTODIR)/$$f.c -o $(3)/$$f.o || exit 1; done
+	$(1) $(2) -std=c99 -O2 -c $(CRYPTODIR)/vendor/monocypher/monocypher.c -o $(3)/monocypher.o
+endef
+WIN64_FLTK_GUI_ENC_OBJS = $(if $(filter 1,$(ENABLE_ENCRYPTION)),$(addprefix $(WIN64_FLTK_GUI_BUILDDIR)/,$(addsuffix .o,$(GUI_WIN_ENC_NAMES))),)
+WIN32_FLTK_GUI_ENC_OBJS = $(if $(filter 1,$(ENABLE_ENCRYPTION)),$(addprefix $(WIN32_FLTK_GUI_BUILDDIR)/,$(addsuffix .o,$(GUI_WIN_ENC_NAMES))),)
+
 # ---- Win64 FLTK GUI (64-bit, mingw, FLTK 1.4) ----
-WIN64_FLTK_GUI_BUILDDIR = build/win64-fltk-gui
+WIN64_FLTK_GUI_BUILDDIR = build/win64-fltk-gui$(if $(filter 1,$(ENABLE_ENCRYPTION)),-enc,)
 WIN64_FLTK_GUI_CORE_OBJS = \
     $(WIN64_FLTK_GUI_BUILDDIR)/archiver.o    \
     $(WIN64_FLTK_GUI_BUILDDIR)/compress.o    \
@@ -3515,20 +3535,41 @@ win64-fltk-gui:
 	    -c src/frontend/win/bp_net_win.c -o $(WIN64_FLTK_GUI_BUILDDIR)/bp_net.o
 	x86_64-w64-mingw32-windres $(GUI_RC_FLAGS) src/frontend/win_gui_fltk/resource.rc \
 	    -o $(WIN64_FLTK_GUI_BUILDDIR)/resource.o
-	x86_64-w64-mingw32-g++ $(GUI_CORE_FLAGS) $(GUI_FAST_FLUFF_CPPFLAGS) -DBOLTPACK_NET \
+	$(if $(filter 1,$(ENABLE_ENCRYPTION)),$(call GUI_WIN_ENC_BUILD,x86_64-w64-mingw32-gcc,,$(WIN64_FLTK_GUI_BUILDDIR)),@true)
+	x86_64-w64-mingw32-g++ $(GUI_CORE_FLAGS) $(GUI_FAST_FLUFF_CPPFLAGS) -DBOLTPACK_NET $(GUI_WIN_ENC_CPPFLAGS) \
 	    -mwindows \
 	    -I$(FLTK_WIN64_DIR)/include \
-	    $(WIN64_FLTK_GUI_CORE_OBJS) \
+	    $(WIN64_FLTK_GUI_CORE_OBJS) $(WIN64_FLTK_GUI_ENC_OBJS) \
 	    $(WIN64_FLTK_GUI_BUILDDIR)/resource.o \
 	    src/frontend/win_gui_fltk/main.cpp \
 	    -L$(FLTK_WIN64_DIR)/lib \
 	    $(GUI_FAST_FLUFF_LDFLAGS) \
 	    -lfltk_images -lfltk_png -lfltk_jpeg -lfltk_z -lfltk \
 	    -lgdi32 -lole32 -luuid -lcomctl32 -lcomdlg32 -lshell32 \
-	    -lgdiplus -lwinmm -lwinspool -lws2_32 -liphlpapi \
+	    -lgdiplus -lwinmm -lwinspool -lws2_32 -liphlpapi $(GUI_WIN_ENC_LIBS) \
 	    -static \
 	    -o $(WIN64_FLTK_GUI_BUILDDIR)/boltpack-gui.exe
 	@echo "  OK    $(WIN64_FLTK_GUI_BUILDDIR)/boltpack-gui.exe"
+
+# The encrypting Windows GUI's worker code in a console program, run under Wine (windows cannot be shown there): the same checks as
+# the Linux GUI's headless part.  Experimental; never run on real Windows.
+.PHONY: win64-fltk-gui-enc-fixture win64-fltk-gui-enc-test
+win64-fltk-gui-enc-fixture:
+	x86_64-w64-mingw32-g++ $(GUI_CORE_FLAGS) $(GUI_FAST_FLUFF_CPPFLAGS) -DBOLTPACK_NET $(GUI_WIN_ENC_CPPFLAGS) \
+	    -I$(FLTK_WIN64_DIR)/include \
+	    $(WIN64_FLTK_GUI_CORE_OBJS) $(WIN64_FLTK_GUI_ENC_OBJS) \
+	    test/win_gui_enc_fixture.cpp \
+	    -L$(FLTK_WIN64_DIR)/lib \
+	    $(GUI_FAST_FLUFF_LDFLAGS) \
+	    -lfltk_images -lfltk_png -lfltk_jpeg -lfltk_z -lfltk \
+	    -lgdi32 -lole32 -luuid -lcomctl32 -lcomdlg32 -lshell32 \
+	    -lgdiplus -lwinmm -lwinspool -lws2_32 -liphlpapi $(GUI_WIN_ENC_LIBS) \
+	    -static \
+	    -o $(WIN64_FLTK_GUI_BUILDDIR)/enc-fixture.exe
+
+win64-fltk-gui-enc-test: enc-cli-test
+	$(MAKE) ENABLE_ENCRYPTION=1 win64-fltk-gui win64-fltk-gui-enc-fixture
+	sh test/run_win_gui_enc_test.sh $(WINE)
 
 # ---- Win64 FLTK GUI installer (NSIS) ----
 WIN64_FLTK_NSI = packaging/windows-installer/win64-fltk/boltpack-setup.nsi
@@ -3600,7 +3641,7 @@ $(FLTK_WIN32_LIB): $(MINGW32_TOOLCHAIN)
 	@echo "  OK    FLTK $(FLTK_VERSION) → $(FLTK_WIN32_DIR)/"
 
 # ---- Win32 FLTK GUI (32-bit, mingw, FLTK 1.4) ----
-WIN32_FLTK_GUI_BUILDDIR = build/win32-fltk-gui
+WIN32_FLTK_GUI_BUILDDIR = build/win32-fltk-gui$(if $(filter 1,$(ENABLE_ENCRYPTION)),-enc,)
 WIN32_FLTK_GUI_CORE_OBJS = \
     $(WIN32_FLTK_GUI_BUILDDIR)/archiver.o    \
     $(WIN32_FLTK_GUI_BUILDDIR)/compress.o    \
@@ -3643,17 +3684,18 @@ win32-fltk-gui:
 	    -c src/frontend/win/bp_net_win.c -o $(WIN32_FLTK_GUI_BUILDDIR)/bp_net.o
 	i686-w64-mingw32-windres $(GUI_RC_FLAGS) src/frontend/win_gui_fltk/resource.rc \
 	    -o $(WIN32_FLTK_GUI_BUILDDIR)/resource.o
-	i686-w64-mingw32-g++ $(GUI_CORE_FLAGS) $(GUI_FAST_FLUFF_CPPFLAGS) -m32 -DBOLTPACK_NET \
+	$(if $(filter 1,$(ENABLE_ENCRYPTION)),$(call GUI_WIN_ENC_BUILD,i686-w64-mingw32-gcc,-m32,$(WIN32_FLTK_GUI_BUILDDIR)),@true)
+	i686-w64-mingw32-g++ $(GUI_CORE_FLAGS) $(GUI_FAST_FLUFF_CPPFLAGS) -m32 -DBOLTPACK_NET $(GUI_WIN_ENC_CPPFLAGS) \
 	    -mwindows \
 	    -I$(FLTK_WIN32_DIR)/include \
-	    $(WIN32_FLTK_GUI_CORE_OBJS) \
+	    $(WIN32_FLTK_GUI_CORE_OBJS) $(WIN32_FLTK_GUI_ENC_OBJS) \
 	    $(WIN32_FLTK_GUI_BUILDDIR)/resource.o \
 	    src/frontend/win_gui_fltk/main.cpp \
 	    -L$(FLTK_WIN32_DIR)/lib \
 	    $(GUI_FAST_FLUFF_LDFLAGS) \
 	    -lfltk_images -lfltk_png -lfltk_jpeg -lfltk_z -lfltk \
 	    -lgdi32 -lole32 -luuid -lcomctl32 -lcomdlg32 -lshell32 \
-	    -lgdiplus -lwinmm -lwinspool -lws2_32 -liphlpapi \
+	    -lgdiplus -lwinmm -lwinspool -lws2_32 -liphlpapi $(GUI_WIN_ENC_LIBS) \
 	    -static \
 	    -o $(WIN32_FLTK_GUI_BUILDDIR)/boltpack-gui.exe
 	@echo "  OK    $(WIN32_FLTK_GUI_BUILDDIR)/boltpack-gui.exe"

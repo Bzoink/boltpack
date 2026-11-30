@@ -235,6 +235,11 @@ static const char *bp_strerror(int code)
     case BP_ERR_NOT_FOUND:          return "entry not found";
     case BP_ERR_INVALID_ARG:        return "invalid argument";
     case BP_ERR_PARTIAL:            return "Some filesystem properties could not be preserved.";
+    case BP_ERR_PASSWORD:           return "wrong password or key (or the archive's key header was altered)";
+    case BP_ERR_NOT_ENCRYPTED:      return "this archive is not encrypted";
+    case BP_ERR_UNSUPPORTED_CIPHER: return "this archive uses an encryption suite or a key-derivation cost this build does not support";
+    case BP_ERR_ENTROPY:            return "no strong random source is available, so no encrypted archive can be made";
+    case BP_ERR_KEY_BUDGET:         return "the key-use limit of this archive is reached";
     default:                        return "unknown error";
     }
 }
@@ -1246,9 +1251,15 @@ static void capture_window_geometry()
     g_have_window_geometry = true;
 }
 
+#ifdef BOLTPACK_ENCRYPTION
+static void gui_sec_wipe();       /* gui_enc.h */
+#endif
 static void close_main_window()
 {
     save_prefs();
+#ifdef BOLTPACK_ENCRYPTION
+    gui_sec_wipe();       /* the secret of the open archive, before the program goes */
+#endif
     if (g_main_window) g_main_window->hide();
 }
 
@@ -1474,7 +1485,7 @@ static void destroy_progress_window(ProgressCtx *ctx)
 /* ---- compression dialog ----------------------------------------------- */
 
 #ifdef BOLTPACK_ENCRYPTION
-#include "gui_enc.h"
+#include "../gui_common/gui_enc.h"
 #else
 #define gui_info                bp_archive_info_ex
 #define gui_list                bp_archive_list

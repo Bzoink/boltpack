@@ -1,6 +1,8 @@
 /*
- * gui_enc.h -- encrypted archives (format 8, experimental) for the Linux FLTK GUI.  Included by main.cpp only in a build with
- * BOLTPACK_ENCRYPTION (make ENABLE_ENCRYPTION=1 linux-gui); the plain build is unchanged and refuses a format 8 archive.
+ * gui_enc.h -- encrypted archives (format 8, experimental) for the FLTK GUIs (Linux and Windows).  Included by main.cpp only in a
+ * build with BOLTPACK_ENCRYPTION (make ENABLE_ENCRYPTION=1 linux-gui, win64-fltk-gui, win32-fltk-gui); the plain build is unchanged
+ * and refuses a format 8 archive.  The main.cpp that includes it defines, before the include: ProgressCtx, u64_to_double, the
+ * preferences g_enc_kind, g_enc_profile and g_enc_keyfile, and (Windows) win_utf8_to_wide and a UTF-8 fopen.
  *
  *  - Reading: opening an archive looks at its format.  A format 8 archive needs a secret: a password typed in a dialog (up to
  *    four tries) or, for a key archive, a key file (the one named last, else a file chooser).  The secret is kept for the open
@@ -13,8 +15,8 @@
  *  - The password is typed text, normalised like the command line's: an archive made here opens on the command line with the
  *    same password and the other way round.
  *
- * Tested with test/linux_gui_enc_fixture.cpp (the worker paths with a preset secret) and test/check_linux_gui_enc.py (the dialogs,
- * driven with xdotool under Xvfb).
+ * Tested with test/linux_gui_enc_fixture.cpp and test/win_gui_enc_fixture.cpp (the worker paths with a preset secret) and
+ * test/check_linux_gui_enc.py (the dialogs of the Linux GUI, driven with xdotool under Xvfb; the Windows dialogs have never been shown).
  *
  * Copyright (C) 2026 Tony Mattsson
  * Released under the BSD 2-Clause License
@@ -136,17 +138,34 @@ static int gui_make_key_file(const std::string &path)
     bp_uint8 key[32];
     char text[65];
     const char *hex = "0123456789abcdef";
-    int fd, i, ok;
+    int i, ok;
     if (bp_random_secret(key, 32) != BP_CRYPTO_OK) return -1;
     for (i = 0; i < 32; i++) { text[2 * i] = hex[key[i] >> 4]; text[2 * i + 1] = hex[key[i] & 15]; }
     text[64] = '\n';
     bp_wipe(key, (bp_uint32)sizeof key);
-    fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0) { bp_wipe(text, (bp_uint32)sizeof text); return -1; }
-    ok = write(fd, text, 65) == 65;
-    ok = close(fd) == 0 && ok;
-    bp_wipe(text, (bp_uint32)sizeof text);
-    if (!ok) unlink(path.c_str());
+#ifdef _WIN32
+    {   /* binary, so the file is the same 65 bytes as on Linux; it inherits the permissions of its folder (there is no mode here) */
+        std::wstring w;
+        HANDLE h;
+        DWORD wrote = 0;
+        if (!win_utf8_to_wide(path.c_str(), &w)) { bp_wipe(text, (bp_uint32)sizeof text); return -1; }
+        h = CreateFileW(w.c_str(), GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) { bp_wipe(text, (bp_uint32)sizeof text); return -1; }
+        ok = WriteFile(h, text, 65, &wrote, NULL) && wrote == 65;
+        ok = CloseHandle(h) && ok;
+        bp_wipe(text, (bp_uint32)sizeof text);
+        if (!ok) DeleteFileW(w.c_str());
+    }
+#else
+    {
+        int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0) { bp_wipe(text, (bp_uint32)sizeof text); return -1; }
+        ok = write(fd, text, 65) == 65;
+        ok = close(fd) == 0 && ok;
+        bp_wipe(text, (bp_uint32)sizeof text);
+        if (!ok) unlink(path.c_str());
+    }
+#endif
     return ok ? 0 : -1;
 }
 
