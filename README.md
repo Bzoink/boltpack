@@ -128,6 +128,51 @@ password- or key-protected archives (`boltpack create --encrypt ...`, format 8).
 cryptographer, the format may still change, and only the POSIX command lines that wrap it, the macOS command line and the Windows command line read it (tested on a Linux host and under Wine, not on those systems). Read
 [docs/encryption.md](docs/encryption.md) before using it.
 
+## BoltPack Micro for 8-bit systems
+
+The initial experimental Micro targets are the Commodore 64, Z80 CP/M-80,
+Apple II with ProDOS, and Atari 800. Each build includes `BPMK` to create
+stored Micro archives and `BPMX` to extract stored and BoltLite Micro
+archives. The Micro format is still a draft.
+
+The full BoltPack and `bpmini` readers recognize Micro archives. Use the
+normal open, list, test, or extract commands available in your frontend.
+The Linux CLI can also create them.
+
+```sh
+./build/linux/boltpack create --micro transfer.blm HELLO.TXT NOTES.TXT
+./build/linux/boltpack list transfer.blm
+./build/linux/boltpack test transfer.blm
+./build/linux/boltpack extract -o received transfer.blm
+```
+
+`--micro` writes BoltLite with 8 KiB blocks by default. Use `-0` for stored
+files or choose `512`, `1k`, `2k`, `4k`, or `8k` with `-b`. The archive stores
+the base names of regular input files, with no directories or file metadata.
+Names must be valid UTF-8 of at most 63 bytes and distinct ignoring ASCII case.
+`list`, `info`, `test`, and `extract` recognize Micro archives by their header.
+Existing Micro archives can be updated by creating a new archive from the
+files to keep.
+
+Run `make micro-binaries` to build all four, or use one of the targets below.
+The builds need Python 3 and the compiler indicated for each platform.
+
+| Platform | Make target | Compiler | Binaries |
+| --- | --- | --- | --- |
+| Commodore 64 | `micro-c64` | cc65 | `build/micro/c64/BPMK.prg` and `BPMX.prg` |
+| CP/M-80 (Z80) | `micro-cpm80` | SDCC | `build/micro/cpm80/BPMK.COM` and `BPMX.COM` |
+| Apple II (ProDOS) | `micro-apple2` | cc65 | `build/micro/apple2/BPMK.as` and `BPMX.as` |
+| Atari 800 | `micro-atari800` | cc65 | `build/micro/atari800/BPMK.xex` and `BPMX.xex` |
+
+Import the Apple II AppleSingle files with a ProDOS disk tool that preserves
+the embedded BIN type and load address. With their disk names set to
+`BPMK` and `BPMX`, start them with `BRUN BPMK` or `BRUN BPMX` from
+BASIC.SYSTEM.
+
+Both programs have been exercised in VICE, RunCPM, LinApple (Apple IIe with
+ProDOS 2.4.3), and Atari800 (Atari 800 with Atari DOS 2.0S). Real-hardware
+validation is pending.
+
 ## Compression Methods
 
 | Flag | Method | ID  | Description                                               |
