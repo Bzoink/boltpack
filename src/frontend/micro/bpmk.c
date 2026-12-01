@@ -5,8 +5,8 @@
  *   bpmk [-z] [-b CODE] ARCHIVE FILE...
  *
  * Makes a Micro archive of the files. Without -z the files are stored: nothing is
- * compressed, so it is fast on any machine. -z compresses with BoltLite (only in a
- * build with MU_ENABLE_COMPRESS; slow on 8-bit machines). -b sets the block size,
+ * compressed, so it is fast on any machine. -z compresses with BoltLite (in a build
+ * with MU_ENABLE_COMPRESS; the C encoder is slow on 8-bit machines). -b sets the block size,
  * 1 << CODE bytes, CODE 9 to 13 (default 13). With no arguments it asks.
  *
  * The size of each file is found first (a file is read twice), because the format

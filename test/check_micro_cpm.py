@@ -54,6 +54,8 @@ def main():
     work = os.path.join(ROOT, "build", "micro-cpm")
     shutil.rmtree(work, ignore_errors=True)
     print(sh([sys.executable, "scripts/build_micro.py", "cpm80", "--output", work], ROOT).stdout, end="")
+    c_ref = os.path.join(work, "c-ref")
+    sh([sys.executable, "scripts/build_micro.py", "cpm80", "--c-encoder", "--output", c_ref], ROOT)
     rc = os.path.join(work, "rc")
     os.makedirs(rc)
     shutil.copy(os.path.join(runcpm_run, "RunCPM"), rc)
@@ -61,6 +63,7 @@ def main():
     os.makedirs(os.path.join(rc, "A", "0"))
     drive = os.path.join(rc, "A", "0")
     shutil.copy(os.path.join(work, "BPMK.COM"), drive)
+    shutil.copy(os.path.join(c_ref, "BPMK.COM"), os.path.join(drive, "BPMKC.COM"))
     shutil.copy(os.path.join(work, "BPMX.COM"), drive)
 
     random.seed(3)
@@ -75,6 +78,8 @@ def main():
     orig["T1.TXT"] = padded(b"hello hello world\n" * 40)
 
     cmds = ["bpmk a13.blm f1.bin f2.bin f3.bin f4.bin f5.bin f6.bin t1.txt",
+            "bpmk -z z13.blm t1.txt",
+            "bpmkc -z z13c.blm t1.txt",
             "bpmk -b 9 a9.blm f5.bin f6.bin",
             "bpmk bad.blm f1.bin nosuch.bin",
             "bpmk dup.blm f1.bin a:f1.bin",
@@ -98,6 +103,12 @@ def main():
         for x in e:
             ok = ok and x["data"] == orig[x["name"]] and x["method"] == 0 and len(x["blocks"]) == (len(orig[x["name"]]) + 8191) // 8192
     check(ok, "stored archive of eight files (sizes 0 to 8200, block code 13): contents padded to records, read back identical")
+    e = parse("Z13.BLM")
+    check(e is not None and len(e) == 1 and e[0]["data"] == orig["T1.TXT"] and
+          e[0]["method"] == 1, "-z creates a BoltLite archive with identical file data")
+    check(os.path.exists(os.path.join(drive, "Z13.BLM")) and os.path.exists(os.path.join(drive, "Z13C.BLM")) and
+          open(os.path.join(drive, "Z13.BLM"), "rb").read() == open(os.path.join(drive, "Z13C.BLM"), "rb").read(),
+          "Z80 assembly encoder creates the same BoltLite archive as the C encoder")
     arc = open(os.path.join(drive, "A13.BLM"), "rb").read()
     check(len(arc) % 128 == 0, "the archive is a whole number of records (%d bytes)" % len(arc))
     e = parse("A9.BLM")

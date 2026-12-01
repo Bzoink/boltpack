@@ -78,10 +78,14 @@ def main():
         for host_file, cbm_name in seqs: cmd += ["-write", host_file, cbm_name + ",s"]
         sh(cmd)
         return p
-    dm = disk("make", "bpmk", [(os.path.join(files, n), n) for n in names])
+    creator_files = [(os.path.join(files, n), n) for n in names]
+    dm = disk("make", "bpmk", creator_files)
+    dmz = disk("makez", "bpmk", creator_files)
     ds = disk("xs", "bpmx", [(os.path.join(work, "s13.blm"), "s13")])
     dz = disk("xz", "bpmx", [(os.path.join(work, "z13.blm"), "z13")])
     procs = [("creator", vice(work, roms, "make", dm, 'load"bpmk",8,1\\nrun\\nmade\\nalpha\\nbeta\\ngamma.txt\\n\\n', 450000000)),
+             ("compressed creator", vice(work, roms, "makez", dmz,
+              'load"bpmk",8,1\\nrun\\n-z\\nzmade\\nalpha\\nbeta\\ngamma.txt\\n\\n', 450000000)),
              ("stored", vice(work, roms, "xs", ds, 'load"bpmx",8,1\\nrun\\ns13\\n', 700000000)),
              ("compressed", vice(work, roms, "xz", dz, 'load"bpmx",8,1\\nrun\\nz13\\n', 700000000))]
     for n, p in procs: p.wait()
@@ -94,6 +98,14 @@ def main():
               "C64 creator: the archive it made from three disk files is read back identical, and equals the host creator's archive byte for byte")
     except micro_ref.MicroError as ex:
         check(False, "C64 creator: the reference reader rejected the archive: %s" % ex)
+    blob = read_back(dmz, "zmade", os.path.join(work, "zmade.blm"))
+    try:
+        ents = micro_ref.parse(blob) if blob else []
+        ok = [e["name"] for e in ents] == names and all(
+            e["data"] == data[e["name"]] and e["method"] == 1 for e in ents)
+        check(ok, "C64 creator: -z writes a BoltLite archive that the reference reader decodes")
+    except micro_ref.MicroError as ex:
+        check(False, "C64 compressed creator: the reference reader rejected the archive: %s" % ex)
     for label, d in (("stored", ds), ("compressed", dz)):
         ok = all(read_back(d, n, os.path.join(work, "got_" + label + "_" + n)) == data[n] for n in names)
         check(ok, "C64 extractor: the %s archive's three files (3,000 to 9,000 bytes, two blocks in the last) come back identical" % label)

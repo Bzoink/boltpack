@@ -19,8 +19,8 @@ def build_6502(src, platform):
     common = ["micro_crc.c", "micro_asm_6502_crc_glue.c", "micro_asm_6502_name_glue.c",
               "micro_asm_6502_crc.s", "micro_asm_6502_name.s"]
     subprocess.run(flags + [
-        "-DMU_NO_LITE_ENCODE", "-o", f"BPMK.{extension}", "bpmk.c", "bpmk_stdio.c",
-        *common, "micro_enc.c",
+        "-DMU_ENABLE_COMPRESS", "-DMU_ASM_LITE_MATCH", "-o", f"BPMK.{extension}", "bpmk.c", "bpmk_stdio.c",
+        *common, "micro_enc.c", "micro_asm_6502_match_glue.c", "micro_asm_6502_match.s",
     ], cwd=src, check=True)
     subprocess.run(flags + [
         "-DMU_ASM_LITE_DECODE", "-o", f"BPMX.{extension}", "bpmx.c", "bpmx_stdio.c",
@@ -54,16 +54,19 @@ def write_com(ihx, output):
     output.write_bytes(image[:end - base])
 
 
-def build_cpm(src):
+def build_cpm(src, asm_match=True):
     flags = ["sdcc", "-mz80", "--opt-code-size", "-c", "-DMU_ASM_CRC16", "-DMU_ASM_NAME"]
     asm = ["micro_cpm_asm", "micro_asm_z80_crc", "micro_asm_z80_name", "micro_asm_z80_dec"]
+    if asm_match:
+        asm.append("micro_asm_z80_match")
     for module in asm:
         subprocess.run(["sdasz80", "-plosgff", module + ".s"], cwd=src, check=True)
 
     builds = (
-        ("bpmk", "-DMU_NO_LITE_ENCODE",
-         ["micro_enc", "micro_asm_z80_crc_glue", "micro_asm_z80_name_glue"],
-         ["micro_asm_z80_crc", "micro_asm_z80_name"]),
+        ("bpmk", "-DMU_ENABLE_COMPRESS" + (" -DMU_ASM_LITE_MATCH_Z80" if asm_match else ""),
+         ["micro_enc", "micro_asm_z80_crc_glue", "micro_asm_z80_name_glue"] +
+         (["micro_asm_z80_match_glue"] if asm_match else []),
+         ["micro_asm_z80_crc", "micro_asm_z80_name"] + (["micro_asm_z80_match"] if asm_match else [])),
         ("bpmx", "-DMU_ASM_LITE_DECODE",
          ["micro_dec", "micro_asm_z80_crc_glue", "micro_asm_z80_dec_glue", "micro_asm_z80_name_glue"],
          ["micro_asm_z80_crc", "micro_asm_z80_dec", "micro_asm_z80_name"]),
@@ -71,7 +74,7 @@ def build_cpm(src):
     for program, define, core, asm in builds:
         modules = [program, program + "_cpm", "micro_cpm", "micro_crc", *core]
         for module in modules:
-            subprocess.run(flags + [define, "-I.", module + ".c"], cwd=src, check=True)
+            subprocess.run(flags + define.split() + ["-I.", module + ".c"], cwd=src, check=True)
         ihx = program + ".ihx"
         rels = ["micro_cpm_asm.rel"] + [module + ".rel" for module in modules + asm]
         subprocess.run(["sdcc", "-mz80", "--no-std-crt0", "--code-loc", "0x0110", "--data-loc", "0x4000",
@@ -84,6 +87,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", choices=[*CC65_TARGETS, "cpm80"])
     parser.add_argument("--output", type=Path, help="output directory (default: build/micro/PLATFORM)")
+    parser.add_argument("--c-encoder", action="store_true", help="use the C BoltLite match loop on CP/M-80")
     args = parser.parse_args()
     output = args.output or ROOT / "build/micro" / args.platform
     try:
@@ -95,7 +99,7 @@ def main():
                 for source in directory.iterdir():
                     if source.suffix in (".c", ".h", ".s"):
                         shutil.copyfile(source, src / source.name)
-            names = build_cpm(src) if args.platform == "cpm80" else build_6502(src, args.platform)
+            names = build_cpm(src, not args.c_encoder) if args.platform == "cpm80" else build_6502(src, args.platform)
             for name in names:
                 binary = src / name
                 size = binary.stat().st_size

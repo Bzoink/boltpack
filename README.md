@@ -132,8 +132,8 @@ cryptographer, the format may still change, and only the POSIX command lines tha
 
 The initial experimental Micro targets are the Commodore 64, Z80 CP/M-80,
 Apple II with ProDOS, and Atari 800. Each build includes `BPMK` to create
-stored Micro archives and `BPMX` to extract stored and BoltLite Micro
-archives. The Micro format is still a draft.
+Stored archives by default or BoltLite archives with `-z`, and `BPMX` to
+extract both methods. The Micro format is still a draft.
 
 BoltPack frontends recognize Micro archives by their header. The 32-bit and
 64-bit frontends can also create them.
