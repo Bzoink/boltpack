@@ -96,7 +96,7 @@ typedef struct {
 # ifdef BP_MINI
 #  define BP_VERSION_MINOR 4
 # else
-#  define BP_VERSION_MINOR 12
+#  define BP_VERSION_MINOR 13
 # endif
 #endif
 

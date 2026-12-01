@@ -29,6 +29,7 @@ write access. Avoid saving tokens in shell startup files.
 
    ```sh
    make modern arm64 win32 win64
+   make micro-binaries
    bash scripts/create-packages.sh
    ```
 
@@ -41,6 +42,8 @@ write access. Avoid saving tokens in shell startup files.
    packaging stops if they are missing.
    `scripts/build-and-release.sh` builds them automatically. Native
    source kits are created separately with `bash scripts/create-source-kits.sh`.
+   Use `bash scripts/create-packages.sh micro` to package just the four 8-bit
+   builds.
 4. Upload packages and review the draft:
 
    ```sh

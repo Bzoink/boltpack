@@ -73,8 +73,7 @@ jobs:
         run: bash scripts/create-packages.sh
 
       - name: Generate checksums
-        run: |
-          sha256sum dist/boltpack-* > dist/SHA256SUMS.txt 2>/dev/null || true
+        run: bash scripts/release.sh checksums
 
       # Upload to a draft release so it stays invisible until you publish.
       # Creates the release if it does not exist yet; otherwise adds assets
@@ -85,6 +84,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+
+          if [ "$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null || true)" = false ]; then
+            echo "Release $TAG is already public."
+            exit 0
+          fi
 
           # Create the draft if it does not exist yet (idempotent)
           if ! gh release view "$TAG" >/dev/null 2>&1; then

@@ -149,7 +149,7 @@ build_ql() {
     if (
         cd src/frontend/ql &&
         "$compiler" $cflags \
-            -I../../core  \
+            -I../../core -I../../core/micro  \
             ../../core/archiver.c \
             ../../core/compress.c \
             ../../core/boltlite.c \

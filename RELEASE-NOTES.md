@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## 1.13 — BoltPack Micro, encrypted archives and destination checks
 
 - **Check an existing archive for a destination.** Use `boltpack check-target
   --target-profile=PROFILE ARCHIVE` on Linux, Windows or macOS, or
@@ -13,6 +13,7 @@
   profiles in the Linux, Windows and macOS CLIs and both FLTK GUIs. The
   16-bit Mini builds ship a separate `BPMICRO` program. See the
   [Micro frontend guide](docs/frontends.md#micro-archives).
+- **BoltPack Mini 1.5** ships with this release.
 - **Fluff encodes distance symbols faster** at all nine levels using shared
   lookup tables. Linux benchmarks on four Silesia samples measured about
   6% more encoding throughput at levels 1–2 and 11% at level 9. The compressed

@@ -114,11 +114,18 @@ EOF
 stage_common() {
     local kitdir="$1"
     local frontend="$2"
+    local header
 
     copy_tree "$PROJROOT/src/core" "$kitdir/src/core"
     copy_file "$PROJROOT/VERSION" "$kitdir/VERSION"
     copy_file "$PROJROOT/LICENSE.md" "$kitdir/LICENSE.md"
     copy_tree "$PROJROOT/src/frontend/$frontend" "$kitdir/src/frontend/$frontend"
+    copy_tree "$PROJROOT/src/frontend/linux" "$kitdir/src/frontend/linux"
+    copy_tree "$PROJROOT/src/frontend/common" "$kitdir/src/frontend/common"
+    copy_tree "$PROJROOT/src/frontend/posix" "$kitdir/src/frontend/posix"
+    for header in atari/atari_path.h cpm86/cpm86_path.h dos16/path83.h x68k/x68k_path_index.h; do
+        copy_file "$PROJROOT/src/frontend/$header" "$kitdir/src/frontend/$header"
+    done
     copy_file "$PROJROOT/docs/BUILD.md" "$kitdir/docs/BUILD.md"
     copy_file "$PROJROOT/docs/frontends.md" "$kitdir/docs/frontends.md"
     copy_file "$PROJROOT/docs/portability.md" "$kitdir/docs/portability.md"

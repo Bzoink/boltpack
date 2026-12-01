@@ -2185,7 +2185,7 @@ ql:
 	rm -f $(QL_BUILDDIR)/boltpack
 	cd src/frontend/ql
 	if ! PATH="$(QL_CC_DIR):$$PATH" $(QL_CC) $(QL_CFLAGS) $(QL_ASM) \
-	    -I../../core -I../../../$(BOLTLZDIR) \
+	    -I../../core -I../../core/micro -I../../../$(BOLTLZDIR) \
 	    ../../core/archiver.c \
 	    ../../core/compress.c \
 	    ../../core/boltlite.c \
@@ -3812,12 +3812,19 @@ win64-fltk-gui-enc-test: enc-cli-test
 # ---- Win64 FLTK GUI installer (NSIS) ----
 WIN64_FLTK_NSI = packaging/windows-installer/win64-fltk/boltpack-setup.nsi
 
+define win_installer_readme
+	sed -e 's/{VERSION}/$(BP_VERSION)/g' -e 's/{ARCH}/$(2)/g' \
+	    -e "s/{BUILD_DATE}/$$(date +%F)/g" \
+	    -e "s/{BINARY_SIZE}/$$(du -h "$(1)/boltpack.exe" | cut -f1)/g" \
+	    templates/README-windows.txt > staging/$(3)/package/README.txt
+endef
+
 .PHONY: win64-fltk-installer
 win64-fltk-installer: win64-fltk-gui win64-exe win64-totalcmd-plugin
 	@which makensis > /dev/null 2>&1 || { echo "ERROR: makensis not found (install NSIS)"; exit 1; }
 	mkdir -p staging/win64/package
 	cp LICENSE.md staging/win64/package/LICENSE
-	cp templates/README-windows.txt staging/win64/package/README.txt
+	$(call win_installer_readme,$(WIN64_BUILDDIR),x86-64,win64)
 	cp RELEASE-NOTES.md staging/win64/package/RELEASE-NOTES.txt
 	makensis \
 	    -DBUILD_DIR="$(abspath $(WIN64_FLTK_GUI_BUILDDIR))" \
@@ -3946,7 +3953,7 @@ win32-fltk-installer: win32-fltk-gui win32-exe win32-totalcmd-plugin
 	@which makensis > /dev/null 2>&1 || { echo "ERROR: makensis not found (install NSIS)"; exit 1; }
 	mkdir -p staging/win32/package
 	cp LICENSE.md staging/win32/package/LICENSE
-	cp templates/README-windows.txt staging/win32/package/README.txt
+	$(call win_installer_readme,$(WIN32_BUILDDIR),x86,win32)
 	cp RELEASE-NOTES.md staging/win32/package/RELEASE-NOTES.txt
 	makensis \
 	    -DBUILD_DIR="$(abspath $(WIN32_FLTK_GUI_BUILDDIR))" \

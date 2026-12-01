@@ -128,7 +128,7 @@ generate_checksums() {
 
     for f in dist/boltpack-"$VERSION"-*.tar.gz dist/boltpack-"$VERSION"-*.zip dist/boltpack-"$VERSION"-*.exe dist/boltpack-"$VERSION"-*.lha \
               dist/boltpack-"$VERSION"-*.hqx dist/boltpack-"$VERSION"-*.img dist/boltpack-"$VERSION"-*.tar; do
-        [[ -f "$f" ]] && files+=("$f")
+        [[ -f "$f" ]] && files+=("${f##*/}")
     done
 
     if [[ ${#files[@]} -eq 0 ]]; then
@@ -138,9 +138,9 @@ generate_checksums() {
 
     echo "Generating checksums..."
     if command -v sha256sum > /dev/null 2>&1; then
-        sha256sum "${files[@]}" > "$outfile"
+        (cd dist && sha256sum "${files[@]}") > "$outfile"
     elif command -v shasum > /dev/null 2>&1; then
-        shasum -a 256 "${files[@]}" > "$outfile"
+        (cd dist && shasum -a 256 "${files[@]}") > "$outfile"
     else
         echo "Warning: sha256sum/shasum not found — skipping checksums"
         return

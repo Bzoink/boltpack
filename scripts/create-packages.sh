@@ -1169,6 +1169,61 @@ create_mac68k_extra_packages() {
 # MAIN
 # ============================================================================
 
+create_micro_packages() {
+    local platform label extension steps stagindir pkg_path
+    for platform in c64 cpm80 apple2 atari800; do
+        if [ "$1" != all ] && [ "$1" != micro ] && [ "$1" != "micro-$platform" ]; then
+            continue
+        fi
+        if [ "$1" = all ] && [ ! -d "$BUILDDIR/micro/$platform" ]; then
+            continue
+        fi
+        case "$platform" in
+            c64)
+                label="Commodore 64"
+                extension=prg
+                steps='Copy the PRG files to a disk or disk image. From BASIC, LOAD the program with ,8,1, then RUN. Enter the archive and file names when prompted.'
+                ;;
+            cpm80)
+                label="CP/M-80 (Z80)"
+                extension=COM
+                steps='Copy both COM files to a CP/M disk. Run BPMK or BPMX from the command prompt.'
+                ;;
+            apple2)
+                label="Apple II ProDOS"
+                extension=as
+                steps='Import the AppleSingle files as BPMK and BPMX with a ProDOS tool that preserves the BIN type and load address. From BASIC.SYSTEM, run BRUN BPMK or BRUN BPMX. This build supports blocks up to 4 KiB.'
+                ;;
+            atari800)
+                label="Atari 800 (Atari DOS)"
+                extension=xex
+                steps='Copy both XEX files to a DOS disk. Use Binary Load in the DOS menu, then enter the archive and file names when prompted.'
+                ;;
+        esac
+
+        stagindir="$INSTALLDIR/micro/$platform/package"
+        mkdir -p "$stagindir" "$DISTDIR" || return 1
+        cp "$BUILDDIR/micro/$platform/BPMK.$extension" \
+           "$BUILDDIR/micro/$platform/BPMX.$extension" "$stagindir/" || return 1
+        cp "$PROJROOT/LICENSE.md" "$stagindir/LICENSE" || return 1
+        cat > "$stagindir/README.TXT" <<EOF
+BoltPack Micro $VERSION for $label
+
+$steps
+
+BPMK creates a Micro archive. It stores files by default. Use -z for BoltLite.
+BPMX extracts both methods. Use -l to list or -t to test an archive.
+Both programs accept a command line or prompt when started without arguments.
+
+On a host, use BoltPack's --target-profile=$platform option to create
+archives for this destination.
+EOF
+        pkg_path="$DISTDIR/boltpack-$VERSION-micro-$platform.zip"
+        (cd "$stagindir" && zip -q "$pkg_path" "BPMK.$extension" "BPMX.$extension" README.TXT LICENSE) || return 1
+        log_info "Created: $(basename "$pkg_path")"
+    done
+}
+
 main() {
     local target_platform="${1:-all}"
     
@@ -1186,6 +1241,16 @@ main() {
         exit 1
     fi
     
+    case "$target_platform" in
+        micro|micro-c64|micro-cpm80|micro-apple2|micro-atari800)
+            create_micro_packages "$target_platform"
+            return
+            ;;
+        all)
+            create_micro_packages all
+            ;;
+    esac
+
     # Find all platforms with binaries
     local platforms_found=()
     local packages_created=()
@@ -1204,6 +1269,7 @@ main() {
                 # Skip directories that don't have binaries
                 if ls "$platform_dir"/boltpack* >/dev/null 2>&1 || \
                    ls "$platform_dir"/bpmini* >/dev/null 2>&1 || \
+                   [ -f "$platform_dir/BPMINI.CMD" ] || \
                    [ -f "$platform_dir/.rsrc/BoltPack" ]; then
                     platforms_found+=("$platform")
                 fi
@@ -1220,6 +1286,9 @@ main() {
     fi
     
     if [ ${#platforms_found[@]} -eq 0 ]; then
+        if [ "$target_platform" = all ] && [ -d "$BUILDDIR/micro" ]; then
+            return
+        fi
         log_warn "No platforms with built binaries found"
         echo "Build some packages first with: make <platform>"
         exit 1

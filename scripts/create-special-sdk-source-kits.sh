@@ -134,12 +134,14 @@ EOF
 stage_common() {
     local kitdir="$1"
     local frontend="$2"
+    local header
 
     copy_tree "$PROJROOT/src/core" "$kitdir/src/core"
     copy_file "$PROJROOT/VERSION" "$kitdir/VERSION"
     copy_file "$PROJROOT/LICENSE.md" "$kitdir/LICENSE.md"
-    copy_file "$PROJROOT/src/frontend/common/micro_create.h" \
-        "$kitdir/src/frontend/common/micro_create.h"
+    for header in micro_create.h volume_files.h volume_one.h volume_size.h; do
+        copy_file "$PROJROOT/src/frontend/common/$header" "$kitdir/src/frontend/common/$header"
+    done
     copy_tree "$PROJROOT/src/frontend/$frontend" "$kitdir/src/frontend/$frontend"
     copy_file "$PROJROOT/docs/BUILD.md" "$kitdir/docs/BUILD.md"
     copy_file "$PROJROOT/docs/frontends.md" "$kitdir/docs/frontends.md"
@@ -152,8 +154,12 @@ stage_common() {
 
 stage_amiga_wrapper_support() {
     local kitdir="$1"
+    local header
 
     copy_tree "$PROJROOT/src/frontend/amiga" "$kitdir/src/frontend/amiga"
+    for header in bp_68k_levels.h enc_cli.h; do
+        copy_file "$PROJROOT/src/frontend/common/$header" "$kitdir/src/frontend/common/$header"
+    done
 }
 
 create_kit() {
@@ -174,6 +180,10 @@ create_kit() {
         riscos)
             copy_file "$PROJROOT/src/frontend/posix/archive_preflight.h" \
                 "$kitdir/src/frontend/posix/archive_preflight.h"
+            ;;
+        x68k)
+            copy_file "$PROJROOT/src/frontend/mini_shared/dos_time.h" \
+                "$kitdir/src/frontend/mini_shared/dos_time.h"
             ;;
     esac
 

@@ -24,10 +24,10 @@ to ease data transfer and archival between platforms.
 
 ## Downloads
 
-Pre-built binaries for the current release (**v1.12**) are below. Every release
-also ships `SHA256SUMS.txt` for verification.
-Features listed under [Unreleased](RELEASE-NOTES.md#unreleased), including
-Micro, are available from the source checkout.
+Pre-built binaries for the current release (**v1.13**) are below. Every release
+also ships [SHA256SUMS.txt](https://github.com/Bzoink/boltpack/releases/download/v1.13/SHA256SUMS.txt) for verification.
+This release includes BoltPack Mini 1.5. See the [1.13 release notes](RELEASE-NOTES.md#113--boltpack-micro-encrypted-archives-and-destination-checks)
+for the changes in this version.
 
 The Atari, Amiga, Classic Mac 68k, QL, X68000, RISC OS, DOS 16-bit, Windows 3.x,
 OS/2 1.x, CP/M-86 and Linux m68k programs are the assembly-optimized builds; each package also
@@ -36,50 +36,57 @@ fallback, and the Atari, Amiga and Mac packages have a 68020 version.
 
 | Platform                      | Download                                                                                                                                   |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Linux x86-64                  | [boltpack-1.12-linux-x86-64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-x86-64.tar.gz)             |
-| Linux x86-64 static (musl)    | [boltpack-1.12-musl-x86-64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-musl-x86-64.tar.gz)               |
-| Linux x86-64 GUI (FLTK)       | [boltpack-1.12-linux-gui-x86-64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-gui-x86-64.tar.gz)     |
-| Linux x86 32-bit              | [boltpack-1.12-linux-x86-x86.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-x86-x86.tar.gz)           |
-| Linux ARM64                   | [boltpack-1.12-linux-arm64-ARM.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-arm64-ARM.tar.gz)       |
-| Linux ARM32                   | [boltpack-1.12-linux-arm32-arm.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-arm32-arm.tar.gz)       |
-| Linux ARMv5/ARMv6 (armel)     | [boltpack-1.12-linux-armel-ARMv5.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-armel-ARMv5.tar.gz) |
-| Linux MIPS32 (mips)           | [boltpack-1.12-linux-mips-MIPS32.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-mips-MIPS32.tar.gz) |
-| Linux MIPS32 LE (mipsel)      | [boltpack-1.12-linux-mipsel-MIPS32el.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-mipsel-MIPS32el.tar.gz) |
-| Linux MIPS64 (mips64)         | [boltpack-1.12-linux-mips64-MIPS64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-mips64-MIPS64.tar.gz) |
-| Linux MIPS64 LE (mips64el)    | [boltpack-1.12-linux-mips64el-MIPS64el.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-mips64el-MIPS64el.tar.gz) |
-| Linux SPARC64                 | [boltpack-1.12-linux-sparc64-SPARC64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-sparc64-SPARC64.tar.gz) |
-| Linux m68k (68020+, assembly) | [boltpack-1.12-linux-m68k-M68K.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-m68k-M68K.tar.gz) |
-| Linux PowerPC 32-bit (ppc)    | [boltpack-1.12-linux-ppc-PPC.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-ppc-PPC.tar.gz) |
-| Linux PowerPC 64 BE (ppc64)   | [boltpack-1.12-linux-ppc64-PPC64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-ppc64-PPC64.tar.gz) |
-| Linux LoongArch64             | [boltpack-1.12-linux-loongarch64-LoongArch64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-loongarch64-LoongArch64.tar.gz) |
-| Linux Alpha                   | [boltpack-1.12-linux-alpha-Alpha.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-alpha-Alpha.tar.gz) |
-| Linux PA-RISC (hppa)          | [boltpack-1.12-linux-hppa-PA-RISC.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-hppa-PA-RISC.tar.gz) |
-| Linux SuperH SH-4 (sh4)       | [boltpack-1.12-linux-sh4-SH4.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-sh4-SH4.tar.gz) |
-| FreeBSD x86-64                | [boltpack-1.12-freebsd-x86-64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-freebsd-x86-64.tar.gz) |
-| NetBSD x86-64                 | [boltpack-1.12-netbsd-x86-64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-netbsd-x86-64.tar.gz) |
-| Linux RISC-V 64               | [boltpack-1.12-riscv-riscv64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-riscv-riscv64.tar.gz)           |
-| Linux PowerPC 64 (ppc64le)    | [boltpack-1.12-linux-ppc64le-PowerPC.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-ppc64le-PowerPC.tar.gz) |
-| Linux IBM Z (s390x)           | [boltpack-1.12-linux-s390x-IBM-Z.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-linux-s390x-IBM-Z.tar.gz) |
-| Windows 64-bit installer      | [boltpack-1.12-win64-setup.exe](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-win64-setup.exe)                     |
-| Windows 64-bit CLI            | [boltpack-1.12-win64-x86-64.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-win64-x86-64.zip)                   |
-| Windows ARM64 CLI             | [boltpack-1.12-win-arm64-ARM64.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-win-arm64-ARM64.zip) |
-| Windows 64-bit GUI (FLTK)     | [boltpack-1.12-win64-fltk-gui-x86-64.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-win64-fltk-gui-x86-64.zip) |
-| Windows 32-bit installer      | [boltpack-1.12-win32-setup.exe](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-win32-setup.exe)                     |
-| Windows 32-bit CLI            | [boltpack-1.12-win32-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-win32-x86.zip)                         |
-| Windows 32-bit GUI (FLTK)     | [boltpack-1.12-win32-fltk-gui-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-win32-fltk-gui-x86.zip)       |
-| Total Commander plugin 64-bit | [boltpack-1.12-totalcmd-plugin-win64.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-totalcmd-plugin-win64.zip) |
-| Total Commander plugin 32-bit | [boltpack-1.12-totalcmd-plugin-win32.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-totalcmd-plugin-win32.zip) |
-| Windows 3.x 16-bit (Mini)     | [boltpack-1.12-win16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-win16-x86.zip)                         |
-| MS-DOS 16-bit (Mini)          | [boltpack-1.12-dos16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-dos16-x86.zip)                         |
-| CP/M-86 (Mini)                | [boltpack-1.12-cpm86-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-cpm86-x86.zip) |
-| OS/2 1.x 16-bit (Mini)        | [boltpack-1.12-os2-16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-os2-16-x86.zip)                       |
-| Amiga 68k (CLI + GUI)         | [boltpack-1.12-amiga-m68k.lha](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-amiga-m68k.lha)                       |
-| Atari TOS + GEM GUI           | [boltpack-1.12-atari-m68k.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-atari-m68k.zip)                       |
-| Classic Mac 68k               | [boltpack-1.12-mac68k.hqx](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-mac68k.hqx) |
-| Sinclair QL                   | [boltpack-1.12-ql-M68K.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-ql-M68K.zip) |
-| Sharp X68000                  | [boltpack-1.12-x68k-m68k.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-x68k-m68k.zip) |
-| RISC OS (ARM)                 | [boltpack-1.12-riscos-ARM.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-riscos-ARM.zip) |
-| WebAssembly                   | [boltpack-1.12-wasm-wasm32.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-wasm-wasm32.zip)                     |
+| Linux x86-64                  | [boltpack-1.13-linux-x86-64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-x86-64.tar.gz)             |
+| Linux x86-64 static (musl)    | [boltpack-1.13-musl-x86-64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-musl-x86-64.tar.gz)               |
+| Linux x86-64 GUI (FLTK)       | [boltpack-1.13-linux-gui-x86-64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-gui-x86-64.tar.gz)     |
+| Linux x86 32-bit              | [boltpack-1.13-linux-x86-x86.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-x86-x86.tar.gz)           |
+| Linux ARM64                   | [boltpack-1.13-linux-arm64-ARM.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-arm64-ARM.tar.gz)       |
+| Linux ARM32                   | [boltpack-1.13-linux-arm32-arm.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-arm32-arm.tar.gz)       |
+| Linux ARMv5/ARMv6 (armel)     | [boltpack-1.13-linux-armel-ARMv5.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-armel-ARMv5.tar.gz) |
+| Linux MIPS32 (mips)           | [boltpack-1.13-linux-mips-MIPS32.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-mips-MIPS32.tar.gz) |
+| Linux MIPS32 LE (mipsel)      | [boltpack-1.13-linux-mipsel-MIPS32el.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-mipsel-MIPS32el.tar.gz) |
+| Linux MIPS64 (mips64)         | [boltpack-1.13-linux-mips64-MIPS64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-mips64-MIPS64.tar.gz) |
+| Linux MIPS64 LE (mips64el)    | [boltpack-1.13-linux-mips64el-MIPS64el.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-mips64el-MIPS64el.tar.gz) |
+| Linux SPARC64                 | [boltpack-1.13-linux-sparc64-SPARC64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-sparc64-SPARC64.tar.gz) |
+| Linux m68k (68020+, assembly) | [boltpack-1.13-linux-m68k-M68K.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-m68k-M68K.tar.gz) |
+| Linux PowerPC 32-bit (ppc)    | [boltpack-1.13-linux-ppc-PPC.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-ppc-PPC.tar.gz) |
+| Linux PowerPC 64 BE (ppc64)   | [boltpack-1.13-linux-ppc64-PPC64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-ppc64-PPC64.tar.gz) |
+| Linux LoongArch64             | [boltpack-1.13-linux-loongarch64-LoongArch64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-loongarch64-LoongArch64.tar.gz) |
+| Linux Alpha                   | [boltpack-1.13-linux-alpha-Alpha.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-alpha-Alpha.tar.gz) |
+| Linux PA-RISC (hppa)          | [boltpack-1.13-linux-hppa-PA-RISC.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-hppa-PA-RISC.tar.gz) |
+| Linux SuperH SH-4 (sh4)       | [boltpack-1.13-linux-sh4-SH4.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-sh4-SH4.tar.gz) |
+| FreeBSD x86-64                | [boltpack-1.13-freebsd-x86-64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-freebsd-x86-64.tar.gz) |
+| NetBSD x86-64                 | [boltpack-1.13-netbsd-x86-64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-netbsd-x86-64.tar.gz) |
+| Linux RISC-V 64               | [boltpack-1.13-riscv-riscv64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-riscv-riscv64.tar.gz)           |
+| Linux PowerPC 64 (ppc64le)    | [boltpack-1.13-linux-ppc64le-PowerPC.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-ppc64le-PowerPC.tar.gz) |
+| Linux IBM Z (s390x)           | [boltpack-1.13-linux-s390x-IBM-Z.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-s390x-IBM-Z.tar.gz) |
+| Windows 64-bit installer      | [boltpack-1.13-win64-setup.exe](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-win64-setup.exe)                     |
+| Windows 64-bit CLI            | [boltpack-1.13-win64-x86-64.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-win64-x86-64.zip)                   |
+| Windows ARM64 CLI             | [boltpack-1.13-win-arm64-ARM64.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-win-arm64-ARM64.zip) |
+| Windows 64-bit GUI (FLTK)     | [boltpack-1.13-win64-fltk-gui-x86-64.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-win64-fltk-gui-x86-64.zip) |
+| Windows 32-bit installer      | [boltpack-1.13-win32-setup.exe](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-win32-setup.exe)                     |
+| Windows 32-bit CLI            | [boltpack-1.13-win32-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-win32-x86.zip)                         |
+| Windows 32-bit GUI (FLTK)     | [boltpack-1.13-win32-fltk-gui-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-win32-fltk-gui-x86.zip)       |
+| Total Commander plugin 64-bit | [boltpack-1.13-totalcmd-plugin-win64.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-totalcmd-plugin-win64.zip) |
+| Total Commander plugin 32-bit | [boltpack-1.13-totalcmd-plugin-win32.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-totalcmd-plugin-win32.zip) |
+| Windows 3.x 16-bit (Mini + Micro)     | [boltpack-1.13-win16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-win16-x86.zip)                         |
+| MS-DOS 16-bit (Mini + Micro)          | [boltpack-1.13-dos16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-dos16-x86.zip)                         |
+| CP/M-86 (Mini + Micro)                | [boltpack-1.13-cpm86-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-cpm86-x86.zip) |
+| OS/2 1.x 16-bit (Mini + Micro)        | [boltpack-1.13-os2-16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-os2-16-x86.zip)                       |
+| Amiga 68k (CLI + GUI)         | [boltpack-1.13-amiga-m68k.lha](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-amiga-m68k.lha)                       |
+| Atari TOS + GEM GUI           | [boltpack-1.13-atari-m68k.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-atari-m68k.zip)                       |
+| Classic Mac 68k               | [boltpack-1.13-mac68k.hqx](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-mac68k.hqx) |
+| Sinclair QL                   | [boltpack-1.13-ql-M68K.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-ql-M68K.zip) |
+| Sharp X68000                  | [boltpack-1.13-x68k-m68k.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-x68k-m68k.zip) |
+| RISC OS (ARM)                 | [boltpack-1.13-riscos-ARM.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-riscos-ARM.zip) |
+| WebAssembly                   | [boltpack-1.13-wasm-wasm32.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-wasm-wasm32.zip)                     |
+| Linux Mini (32-bit) | [boltpack-1.13-linux32mini-x86.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux32mini-x86.tar.gz) |
+| Commodore 64 Micro | [boltpack-1.13-micro-c64.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-micro-c64.zip) |
+| CP/M-80 Micro | [boltpack-1.13-micro-cpm80.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-micro-cpm80.zip) |
+| Apple II ProDOS Micro | [boltpack-1.13-micro-apple2.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-micro-apple2.zip) |
+| Atari 800 Micro | [boltpack-1.13-micro-atari800.zip](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-micro-atari800.zip) |
+
+The [complete source archive](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-source.tar.gz) contains the source tree used for the release builds.
 
 Source kits for platforms that require a native build (macOS, Solaris, IRIX,
 HP-UX, AIX, OpenBSD, RISC OS, MorphOS, AROS, Sinclair QL, Sharp X68000, Haiku,

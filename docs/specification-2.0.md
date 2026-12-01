@@ -1,7 +1,7 @@
 # BoltPack Specification v2.0
 
 **Format Version:** 7 (the optional encrypted format 8 is in [encryption.md](encryption.md))
-**Software Version:** 1.12 (every CLI and GUI)
+**Software Version:** 1.13
 **Status:** Draft; implemented by `src/core/archiver.c`
 **Last updated:** 2026-11-21
 
