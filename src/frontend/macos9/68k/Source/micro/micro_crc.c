@@ -69,3 +69,21 @@ MU_READER_API int mu_name_ok(const mu_u8 *p, unsigned len)
     return 1;
 }
 #endif /* MU_ASM_NAME */
+
+/* Micro 1.2 paths use forward slashes and are relative. Validate each
+ * component with the 1.1 filename validator so UTF-8 rules stay identical. */
+MU_READER_API int mu_path_ok(const mu_u8 *p, unsigned len)
+{
+    unsigned start = 0U, i;
+    if (p == 0 || len < 1U || len > MU_NAME_MAX) return 0;
+    for (i = 0U; i <= len; i++) {
+        if (i == len || p[i] == 0x2FU) {
+            unsigned part = i - start;
+            unsigned j;
+            if (part == 0U || !mu_name_ok(p + start, part)) return 0;
+            for (j = start; j < i; j++) if (p[j] == 0x3AU) return 0;
+            start = i + 1U;
+        }
+    }
+    return 1;
+}

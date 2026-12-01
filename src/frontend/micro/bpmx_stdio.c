@@ -9,6 +9,14 @@
 
 #include <stdio.h>
 #include <string.h>
+#if !defined(__CC65__) || defined(__APPLE2__)
+#include <errno.h>
+#if defined(__CC65__)
+#include <unistd.h>
+#else
+#include <sys/stat.h>
+#endif
+#endif
 #include "micro.h"
 #include "bpmx_port.h"
 
@@ -54,6 +62,41 @@ int bpmx_native_name(const unsigned char *name, unsigned len, char *out, unsigne
     }
     out[len] = '\0';
     return 0;
+}
+
+int bpmx_dir_create(const char *native)
+{
+#if !defined(__CC65__) || defined(__APPLE2__)
+    char path[BPMX_NATIVE_MAX];
+    unsigned i, n = (unsigned)strlen(native);
+    if (n == 0U || n >= sizeof path) return 1;
+    memcpy(path, native, n + 1U);
+    for (i = 1U; i <= n; i++) {
+        if (path[i] == '/' || path[i] == '\0') {
+            char save = path[i];
+            path[i] = '\0';
+            if (path[0] != '\0' && mkdir(path, 0777) != 0) {
+#if !defined(__CC65__)
+                struct stat st;
+                if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
+                    path[i] = save;
+                    return 1;
+                }
+#else
+                if (errno != EEXIST) {
+                    path[i] = save;
+                    return 1;
+                }
+#endif
+            }
+            path[i] = save;
+        }
+    }
+    return 0;
+#else
+    (void)native;
+    return 1;
+#endif
 }
 
 int bpmx_file_exists(const char *native)

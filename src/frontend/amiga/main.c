@@ -2894,8 +2894,8 @@ static int cmd_info(const char *archive_name)
         char      origbuf[32], compbuf[32], arcbuf[32];
 
         printf("Archive:        %s\n", archive_name);
-        if (info.version == BP_FORMAT_MICRO_VERSION) {
-            printf("Format version: Micro 1 (0x0101)\n");
+        if (BP_FORMAT_IS_MICRO(info.version)) {
+            printf("Format version: Micro 1.%u (0x%04X)\n", (unsigned)(info.version & 0xFFU), (unsigned)info.version);
         } else {
             printf("Format version: %u\n", (unsigned)info.version);
             printf("Created by:     BoltPack %u.%u\n",

@@ -2,8 +2,8 @@
  * micro.h -- BoltPack Micro reference reader and writer (EXPERIMENTAL).
  *
  * Micro is a small sequential archive for 8-bit machines (format_version
- * 0x0101). The draft specification is work/micro-format-spec.md and is not
- * final. This code is strict C89, uses no malloc and no function pointers, and
+ * 0x0102; readers also accept 0x0101). The specification is
+ * docs/micro-format-1.2.md. This code is strict C89, uses no malloc and no function pointers, and
  * is written to be correct where int is 16 bits.
  *
  * Files: micro_crc.c (CRC-16, names; both directions), micro_dec.c (BoltLite
@@ -25,7 +25,8 @@ typedef unsigned char  mu_u8;
 typedef unsigned short mu_u16;   /* 16 bits or more; values are masked */
 typedef unsigned long  mu_u32;   /* 32 bits or more; values are masked */
 
-#define MU_FORMAT_VERSION 0x0101U
+#define MU_FORMAT_VERSION_1 0x0101U
+#define MU_FORMAT_VERSION   0x0102U
 #define MU_MIN_CODE       9U
 #define MU_MAX_CODE       13U
 #define MU_NAME_MAX       63U
@@ -38,6 +39,8 @@ typedef unsigned long  mu_u32;   /* 32 bits or more; values are masked */
 
 #define MU_METHOD_STORED  0
 #define MU_METHOD_LITE    1
+#define MU_ENTRY_FILE     0
+#define MU_ENTRY_DIR      1
 
 #ifndef MU_READER_API
 #define MU_READER_API
@@ -50,7 +53,7 @@ typedef unsigned long  mu_u32;   /* 32 bits or more; values are masked */
 /* Status codes (0 is success). */
 #define MU_OK              0
 #define MU_ERR_NOT_ARCHIVE (-1)   /* magic is not BOLT */
-#define MU_ERR_VERSION     (-2)   /* format_version is not 0x0101 */
+#define MU_ERR_VERSION     (-2)   /* unsupported Micro format_version */
 #define MU_ERR_UNSUPPORTED (-3)   /* reserved bit, name_len >= 64, unknown method */
 #define MU_ERR_CORRUPT     (-4)   /* header CRC, lengths, name, block data */
 #define MU_ERR_CHECKSUM    (-5)   /* file CRC-16 mismatch */
@@ -74,10 +77,11 @@ typedef unsigned long  mu_u32;   /* 32 bits or more; values are masked */
 typedef struct {
     void *user;
     unsigned (*read)(void *user, mu_u8 *buf, unsigned n);
-    int (*begin)(void *user, const mu_u8 *name, unsigned len, mu_u32 size, int method);
+    int (*begin)(void *user, const mu_u8 *name, unsigned len, mu_u32 size, int method, int type);
     int (*write)(void *user, const mu_u8 *buf, unsigned n);
     void (*end)(void *user, int status, mu_u32 compressed);
     unsigned code;
+    unsigned version;
 } mu_reader_t;
 
 typedef struct {
@@ -103,7 +107,7 @@ extern unsigned mu_in_read(mu_u8 *buf, unsigned n);
 /* Called once per entry before its data. name is UTF-8, name_len 1..63.
  * Return MU_OUT_EXTRACT, MU_OUT_SKIP or MU_OUT_ABORT. The port maps the name
  * to its file system and must report names it cannot represent. */
-extern int mu_out_begin(const mu_u8 *name, unsigned name_len, mu_u32 size, int method);
+extern int mu_out_begin(const mu_u8 *name, unsigned name_len, mu_u32 size, int method, int type);
 
 /* Called with each decoded piece of an extracted entry; return 0 on success. */
 extern int mu_out_write(const mu_u8 *buf, unsigned n);
@@ -128,9 +132,10 @@ MU_READER_API mu_u16 mu_crc16(mu_u16 crc, const mu_u8 *buf, unsigned n);
 
 /* ---- names ---- */
 
-/* 1 if name is valid under section 5.2 (UTF-8, no control characters, no / or
- * backslash, not "." or ".."), else 0. */
+/* 1 if name is valid as a flat Micro 1.1 name, else 0. */
 MU_READER_API int mu_name_ok(const mu_u8 *name, unsigned len);
+/* 1 if name is a canonical relative Micro 1.2 path, else 0. */
+MU_READER_API int mu_path_ok(const mu_u8 *name, unsigned len);
 
 /* ---- BoltLite codec (method 1), standalone ---- */
 
@@ -159,6 +164,9 @@ MU_WRITER_API int mu_write_begin(MU_WRITER_PARAM unsigned code);
  * 1 << code bytes. */
 MU_WRITER_API int mu_write_entry(MU_WRITER_PARAM const mu_u8 *name, unsigned name_len, mu_u32 size, int method,
                    mu_u8 *inbuf, mu_u8 *outbuf);
+
+/* Write one empty directory record (Micro 1.2). */
+MU_WRITER_API int mu_write_dir(MU_WRITER_PARAM const mu_u8 *name, unsigned name_len);
 
 /* Write the end marker. */
 #ifdef MU_HOST_IO

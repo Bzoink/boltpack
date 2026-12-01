@@ -25,9 +25,9 @@ void bpmk_out_remove(const char *name);       /* delete a partly written archive
 int bpmk_in_open(const char *name);           /* 0 on success */
 void bpmk_in_close(void);
 
-/* The archive name of a file: the characters a Micro name may hold (UTF-8; ASCII
- * here), without any directory. Writes at most 63 bytes into out and returns the
- * length, 0 if there is none. native is the name as the user typed it. */
+/* The archive-relative Micro path of a file (UTF-8; ASCII here). Writes at most
+ * 63 bytes into out and returns the length, 0 if the path cannot be represented.
+ * native is the name as the user typed it. */
 unsigned bpmk_archive_name(const char *native, unsigned char *out);
 
 #endif

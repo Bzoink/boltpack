@@ -150,7 +150,7 @@ MU_WRITER_API int mu_write_entry(MU_WRITER_PARAM const mu_u8 *name, unsigned nam
     mu_u16 crc;
     const mu_u8 *data;
 
-    if (BLOCK_CODE < MU_MIN_CODE || inbuf == 0 || outbuf == 0 || !mu_name_ok(name, name_len) ||
+    if (BLOCK_CODE < MU_MIN_CODE || inbuf == 0 || outbuf == 0 || !mu_path_ok(name, name_len) ||
 #ifdef MU_NO_LITE_ENCODE
         method != MU_METHOD_STORED
 #else
@@ -185,6 +185,19 @@ MU_WRITER_API int mu_write_entry(MU_WRITER_PARAM const mu_u8 *name, unsigned nam
     if (READ(f, 1U) != 0U) return MU_ERR_IO;     /* source longer than size */
     t[0] = (mu_u8)(crc & 255U); t[1] = (mu_u8)(crc >> 8);
     return WR(t, 2U) ? MU_ERR_IO : MU_OK;
+}
+
+MU_WRITER_API int mu_write_dir(MU_WRITER_PARAM const mu_u8 *name, unsigned name_len)
+{
+    mu_u8 f[6], t[2];
+    if (BLOCK_CODE < MU_MIN_CODE || !mu_path_ok(name, name_len)) return MU_ERR_ARG;
+    t[0] = (mu_u8)name_len;
+    if (WR(t, 1U) || WR(name, name_len)) return MU_ERR_IO;
+    f[0] = 0U; f[1] = 0U; f[2] = 0U; f[3] = 0U;
+    f[4] = MU_METHOD_STORED; f[5] = 1U;
+    t[0] = 0U; t[1] = 0U;
+    if (WR(f, 6U) || WR(t, 2U)) return MU_ERR_IO;
+    return MU_OK;
 }
 
 #ifdef MU_HOST_IO

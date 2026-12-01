@@ -3167,7 +3167,7 @@ static int micro_stream(FILE *fp)
     return n == sizeof header &&
            header[0] == BP_MAGIC_0 && header[1] == BP_MAGIC_1 &&
            header[2] == BP_MAGIC_2 && header[3] == BP_MAGIC_3 &&
-           bp_read_le16(header + 4) == BP_FORMAT_MICRO_VERSION;
+           BP_FORMAT_IS_MICRO(bp_read_le16(header + 4));
 }
 
 static int cli_open_archive(bp_vol_files_t *vf, bp_volume_source_t *src, const char *name)
@@ -3200,37 +3200,43 @@ static int micro_input_jobs(add_job_list_t *list, int argc, char **argv)
     for (i = 0; i < argc; i++) {
         const char *path = argv[i];
         const char *leaf = strrchr(path, '/');
-        char folded[BP_MICRO_NAME_MAX + 1U];
-        size_t len, j;
-        struct stat st;
-        bp_uint64 size;
-
         leaf = leaf == NULL ? path : leaf + 1;
-        len = strlen(leaf);
-        if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
-            fprintf(stderr, "boltpack: Micro requires a regular input file: %s\n", path);
+        if (*leaf == '\0') {
+            fprintf(stderr, "boltpack: cannot store this Micro input path: %s\n", path);
             rc = BP_ERR_INVALID_ARG;
             break;
         }
-        size = bp_off_to_u64((bp_off_t)st.st_size);
-        if (st.st_size < 0 || size.hi != 0) {
-            fprintf(stderr, "boltpack: Micro file size exceeds 4 GiB minus one byte: %s\n", path);
-            rc = BP_ERR_OVERFLOW;
-            break;
+        {
+            int first = list->count, j;
+            rc = collect_path_jobs(list, path, leaf);
+            if (rc != BP_OK) break;
+            for (j = first; j < list->count; j++) {
+                add_job_t *job = &list->items[j];
+                size_t len;
+                if (job->entry_type == BP_TYPE_DIR && ends_with_slash(job->arcname))
+                    job->arcname[strlen(job->arcname) - 1U] = '\0';
+                if (job->entry_type != BP_TYPE_DATA && job->entry_type != BP_TYPE_DIR) {
+                    fprintf(stderr, "boltpack: Micro supports only files and directories: %s\n", job->path);
+                    rc = BP_ERR_INVALID_ARG;
+                    break;
+                }
+                len = strlen(job->arcname);
+                if (!bp_micro_name_is_valid(job->arcname)) {
+                    fprintf(stderr, "boltpack: path cannot be stored in Micro: %s\n", job->arcname);
+                    rc = BP_ERR_INVALID_ARG;
+                    break;
+                }
+                rc = bp_posix_preflight_add(&names, job->arcname, len,
+                                             job->entry_type == BP_TYPE_DIR);
+                if (rc != BP_OK) break;
+            }
+            if (rc != BP_OK) break;
+            if (first == list->count) {
+                fprintf(stderr, "boltpack: Micro input contains no regular files or directories: %s\n", path);
+                rc = BP_ERR_INVALID_ARG;
+                break;
+            }
         }
-        if (!bp_micro_name_is_valid(leaf) ||
-            !bp_name_is_safe(leaf)) {
-            fprintf(stderr, "boltpack: file name cannot be stored in Micro: %s\n", path);
-            rc = BP_ERR_INVALID_ARG;
-            break;
-        }
-        for (j = 0; j < len; j++)
-            folded[j] = leaf[j] >= 'A' && leaf[j] <= 'Z' ? (char)(leaf[j] + ('a' - 'A')) : leaf[j];
-        folded[len] = '\0';
-        rc = bp_posix_preflight_add(&names, folded, len, 0);
-        if (rc != BP_OK) break;
-        rc = append_job(list, path, leaf, BP_TYPE_DATA, size, bp_u64_from_u32(0), 0, &st, NULL);
-        if (rc != BP_OK) break;
     }
     if (rc == BP_OK && (rc = bp_posix_preflight_finish(&names)) != BP_OK)
         fprintf(stderr, "boltpack: Micro file names must be distinct ignoring ASCII case\n");
@@ -3246,6 +3252,13 @@ static int micro_add_job(bp_archive_t *ar, add_job_t *job)
     source_checksum_reader_t reader;
     bp_io_t io;
 
+    if (job->entry_type == BP_TYPE_DIR) {
+        if (lstat(job->path, &st) != 0 || !S_ISDIR(st.st_mode) ||
+            !source_stat_matches(job, &st)) return BP_ERR_IO;
+        return bp_archive_add_entry_ex(ar, job->arcname, BP_TYPE_DIR,
+                                       BP_OS_UNKNOWN, NULL, bp_u64_from_u32(0),
+                                       bp_u64_from_u32(0), 0);
+    }
     fd = open(job->path, O_RDONLY | O_NONBLOCK | O_CLOEXEC
 #ifdef O_NOFOLLOW
               | O_NOFOLLOW
@@ -3282,7 +3295,7 @@ static int cmd_micro_create(int argc, char **argv, bp_uint32 block_size, bp_uint
     bp_archive_t ar;
     char tmp_path[sizeof g_tmp_archive];
     void (*old_sigint)(int), (*old_sigterm)(int);
-    int i, rc;
+    int i, rc, file_count = 0, dir_count = 0;
 
 #ifdef BOLTPACK_NET
     bp_net_cli_strip_create_args(&argc, argv);
@@ -3331,8 +3344,15 @@ static int cmd_micro_create(int argc, char **argv, bp_uint32 block_size, bp_uint
     else cleanup_tmp_archive();
     signal(SIGINT, old_sigint);
     signal(SIGTERM, old_sigterm);
-    if (rc == BP_OK && g_verbosity < VERB_SILENT)
-        printf("%d file%s written to %s (Micro)\n", list.count, list.count == 1 ? "" : "s", argv[0]);
+    if (rc == BP_OK && g_verbosity < VERB_SILENT) {
+        for (i = 0; i < list.count; i++) {
+            if (list.items[i].entry_type == BP_TYPE_DIR) dir_count++;
+            else file_count++;
+        }
+        printf("%d file%s, %d director%s written to %s (Micro)\n",
+               file_count, file_count == 1 ? "" : "s",
+               dir_count, dir_count == 1 ? "y" : "ies", argv[0]);
+    }
     free_job_list(&list);
     if (rc == BP_OK) return 0;
     fprintf(stderr, "boltpack: cannot create Micro archive: %s\n", bp_strerror(rc));
@@ -4150,8 +4170,8 @@ static int cmd_info(const char *archive_name)
         char origbuf[32], compbuf[32], arcbuf[32];
 
         printf("Archive:        %s\n", archive_name);
-        if (info.version == BP_FORMAT_MICRO_VERSION) {
-            printf("Format version: Micro 1 (0x0101)\n");
+        if (BP_FORMAT_IS_MICRO(info.version)) {
+            printf("Format version: Micro (0x%04X)\n", info.version);
         } else {
             printf("Format version: %u\n", (unsigned)info.version);
             printf("Created by:     BoltPack %u.%u\n",
@@ -4161,7 +4181,7 @@ static int cmd_info(const char *archive_name)
             printf("Creator CPU:    %s\n", cpu_name(info.creator_cpu));
         }
         printf("Method:         %s\n", format_methods(info.method_counts));
-        if (info.version == BP_FORMAT_MICRO_VERSION && info.method_counts[7] != 0)
+        if (BP_FORMAT_IS_MICRO(info.version) && info.method_counts[7] != 0)
             printf("Unknown method: %lu file(s)\n", (unsigned long)info.method_counts[7]);
 
         if (info.volume_count > 1) {

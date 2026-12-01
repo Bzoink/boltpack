@@ -229,7 +229,7 @@ static int cmd_create(const char *arc_path, int argc, char **argv,
 #ifdef BP_MINI_EXTERNAL_MICRO
         bp_uint8 header[6];
         if (fread(header, 1, sizeof header, fp) == sizeof header &&
-            bp_header_format_version(header) == BP_FORMAT_MICRO_VERSION) {
+            BP_FORMAT_IS_MICRO(bp_header_format_version(header))) {
             fclose(fp);
             fputs("Micro archive. Use BPMICRO to open it.\n", stderr);
             return 1;

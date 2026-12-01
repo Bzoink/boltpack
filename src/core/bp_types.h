@@ -112,7 +112,9 @@ typedef struct {
 /* Archive format 7 (specification 2.0): volume sets, implemented by
  * archiver.c and mini/archiver.c. */
 #define BP_FORMAT7_VERSION     7
-#define BP_FORMAT_MICRO_VERSION 0x0101U
+#define BP_FORMAT_MICRO_VERSION_1 0x0101U
+#define BP_FORMAT_MICRO_VERSION   0x0102U
+#define BP_FORMAT_IS_MICRO(v) ((v) == BP_FORMAT_MICRO_VERSION_1 || (v) == BP_FORMAT_MICRO_VERSION)
 #define BP_VOLUME_MAX_COUNT    1000U  /* volumes 0..999 */
 #define BP_VOLUME_LAST_REQUEST 0xFFFFU /* source request: "the last volume" */
 

@@ -36,7 +36,8 @@ static char output_path[PATH_CAPACITY];
 static const char *destination;
 static name_node_t *names;
 static char mode;
-static unsigned long count;
+static unsigned long dir_count;
+static unsigned long file_count;
 static int io_failed;
 
 static int report(const char *message, const char *detail)
@@ -60,23 +61,33 @@ static const char *status_message(int status)
     }
 }
 
-static int local_name(const char *utf8, char *local)
+static int archive_file_leaf(const char *path, char *local)
 {
-#ifdef BP_MICRO_CPM86
-    return strchr(utf8, ':') == NULL && bp_cpm86_project_name(utf8, local);
-#else
+    const char *leaf = path;
+    const char *p;
+#ifndef BP_MICRO_CPM86
     char roundtrip[MU_NAME_MAX + 1U];
-    return bp_utf8_to_local(utf8, local, LOCAL_NAME_SIZE, BP_MINI_CODEPAGE) == 0 &&
+#endif
+    for (p = path; *p != '\0'; p++)
+        if (*p == '/' || *p == '\\' || *p == ':') leaf = p + 1;
+#ifdef BP_MICRO_CPM86
+    return bp_cpm86_project_name(leaf, local);
+#else
+    return bp_utf8_to_local(leaf, local, LOCAL_NAME_SIZE, BP_MINI_CODEPAGE) == 0 &&
            dos16_component_is_83(local, strlen(local)) &&
            bp_local_to_utf8(local, roundtrip, sizeof roundtrip, BP_MINI_CODEPAGE) == 0 &&
-           strcmp(utf8, roundtrip) == 0;
+           strcmp(leaf, roundtrip) == 0;
 #endif
 }
 
 static int file_leaf(const char *path, char *local)
 {
 #ifdef BP_MICRO_CPM86
-    return bp_cpm86_project_name(path, local);
+    const char *leaf = path;
+    const char *p;
+    for (p = path; *p != '\0'; p++)
+        if (*p == '/' || *p == '\\' || *p == ':') leaf = p + 1;
+    return bp_cpm86_project_name(leaf, local);
 #else
     const char *leaf = path;
     const char *p;
@@ -196,7 +207,7 @@ unsigned mu_in_read(mu_u8 *buf, unsigned n)
     return got;
 }
 
-int mu_out_begin(const mu_u8 *name, unsigned len, mu_u32 size, int method)
+int mu_out_begin(const mu_u8 *name, unsigned len, mu_u32 size, int method, int type)
 {
     char utf8[MU_NAME_MAX + 1U];
     char leaf[LOCAL_NAME_SIZE];
@@ -204,21 +215,27 @@ int mu_out_begin(const mu_u8 *name, unsigned len, mu_u32 size, int method)
     memcpy(utf8, name, len);
     utf8[len] = '\0';
     if (mode == 'l') {
-        printf("%10lu  %-8s %s\n", size,
-               method == MU_METHOD_STORED ? "Stored" :
-               method == MU_METHOD_LITE ? "BoltLite" : "Unknown", utf8);
+        if (type == MU_ENTRY_DIR) printf("%10lu  %-8s %s/\n", 0UL, "Directory", utf8);
+        else printf("%10lu  %-8s %s\n", size,
+                    method == MU_METHOD_STORED ? "Stored" :
+                    method == MU_METHOD_LITE ? "BoltLite" : "Unknown", utf8);
         return MU_OUT_SKIP;
     }
     if (mode == 'i') {
-        count++;
+        if (type == MU_ENTRY_DIR) dir_count++;
+        else file_count++;
         return MU_OUT_SKIP;
     }
     if (mode == 't') {
         printf("Testing %s\n", utf8);
         return MU_OUT_EXTRACT;
     }
-    if (!local_name(utf8, leaf) || !output_name(leaf)) {
-        report("cannot represent this name as a local 8.3 file", utf8);
+    if (type == MU_ENTRY_DIR) {
+        printf("Skipped directory (this BPMICRO build extracts files into one directory): %s\n", utf8);
+        return MU_OUT_SKIP;
+    }
+    if (!archive_file_leaf(utf8, leaf) || !output_name(leaf)) {
+        report("cannot represent this path as a local 8.3 file", utf8);
         return MU_OUT_ABORT;
     }
     if (mode == 'p') {
@@ -279,6 +296,8 @@ static int read_archive(const char *path)
     }
 
     status = MU_OK;
+    dir_count = 0UL;
+    file_count = 0UL;
     if (mode == 'x') {
         mode = 'p';
         status = mu_extract(input_block, output_block);
@@ -295,8 +314,9 @@ static int read_archive(const char *path)
     if (mode == 'i') {
         if (got != sizeof header || header[6] < MU_MIN_CODE || header[6] > MU_MAX_CODE)
             return report("invalid Micro header", path);
-        printf("Format: Micro 1 (0x0101)\nBlock size: %u\nFiles: %lu\n",
-               1U << header[6], count);
+        printf("Format: Micro 1.%u (0x%04X)\nBlock size: %u\nFiles: %lu\nDirectories: %lu\n",
+               (unsigned)header[4], (unsigned)bp_header_format_version(header),
+               1U << header[6], file_count, dir_count);
     }
     return 0;
 }

@@ -51,12 +51,34 @@ unsigned mu_src_read(mu_u8 *buf, unsigned n)
  * default character set are PETSCII; they are mapped to ASCII. */
 unsigned bpmk_archive_name(const char *native, unsigned char *out)
 {
-    const char *p = native, *q;
+    const char *p = native;
     unsigned n = 0U;
+#if defined(__CBM__) && !defined(__APPLE2__)
+    const char *q;
     for (q = native; *q != '\0'; q++)
         if (*q == '/' || *q == '\\' || *q == ':') p = q + 1;
+#else
+    if (native[0] == ':') p = native + 1;
+    else {
+        const char *colon = strchr(native, ':');
+        if (colon != NULL) p = colon + 1;              /* drop a ProDOS volume prefix */
+        else if (native[0] == '/' || native[0] == '\\') {
+#if defined(__APPLE2__)
+            p = native + 1;                            /* ProDOS root-relative path */
+#else
+            const char *q;
+            for (q = native; *q != '\0'; q++)
+                if (*q == '/' || *q == '\\') p = q + 1; /* host absolute input: keep its leaf */
+#endif
+        }
+    }
+#endif
     while (*p != '\0' && n < MU_NAME_MAX) {
         unsigned char c = (unsigned char)*p++;
+#if !defined(__CBM__) || defined(__APPLE2__)
+        if (c == ':' || c == '\\') c = '/';
+        if (c == '/' && (n == 0U || out[n - 1U] == '/')) continue;
+#endif
 #ifdef __CBM__
         if (c >= 0xC1U && c <= 0xDAU) c = (unsigned char)(c - 0xC1U + 0x41U);
         else if (c >= 0x41U && c <= 0x5AU) c = (unsigned char)(c - 0x41U + 0x61U);

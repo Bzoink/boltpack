@@ -43,7 +43,7 @@
 #include "../archive_micro_read.h"
 #undef BP_MICRO_READER_MINI
 #define MINI_READ_MICRO(call) (call)
-#define MINI_PLAIN_VERSION(v) ((v) == BP_FORMAT7_VERSION || (v) == BP_FORMAT_MICRO_VERSION)
+#define MINI_PLAIN_VERSION(v) ((v) == BP_FORMAT7_VERSION || BP_FORMAT_IS_MICRO(v))
 #endif
 #if !defined(BP_MINI_EXTERNAL_MICRO) && (!defined(SIZEOF_INT) || SIZEOF_INT >= 4)
 #define MICRO_SOURCE_CRC32 bp_mini_crc32
@@ -1659,7 +1659,7 @@ int bp_mini_archive_list_volumes(const bp_volume_source_t *src,
         rc = BP_ERR_NOT_ENCRYPTED;
     else
 #endif
-    if (ver == BP_FORMAT_MICRO_VERSION)
+    if (BP_FORMAT_IS_MICRO(ver))
         rc = MINI_READ_MICRO(micro_list_volumes(&wrapped, fn, user_data));
     else
         rc = mini_list_plain(&wrapped, fn, user_data);
@@ -1734,7 +1734,7 @@ int bp_mini_archive_info_volumes(const bp_volume_source_t *src,
         rc = BP_ERR_NOT_ENCRYPTED;
     else
 #endif
-    if (ver == BP_FORMAT_MICRO_VERSION)
+    if (BP_FORMAT_IS_MICRO(ver))
         rc = MINI_READ_MICRO(micro_info_volumes(&wrapped, info));
     else
         rc = mini_info_plain(&wrapped, info);
@@ -1900,7 +1900,7 @@ static int mini_extract_impl(const bp_volume_source_t *src,
         rc = BP_ERR_NOT_ENCRYPTED;
     else
 #endif
-    if (ver == BP_FORMAT_MICRO_VERSION)
+    if (BP_FORMAT_IS_MICRO(ver))
         rc = MINI_READ_MICRO(micro_extract_volumes(&wrapped, open_fn, done_fn, status_fn, NULL, user_data));
     else
         rc = mini_extract_plain(&wrapped, open_fn, done_fn, status_fn, metadata_fn,
@@ -2073,7 +2073,7 @@ int bp_mini_archive_test_volumes(const bp_volume_source_t *src,
         rc = BP_ERR_NOT_ENCRYPTED;
     else
 #endif
-    if (ver == BP_FORMAT_MICRO_VERSION)
+    if (BP_FORMAT_IS_MICRO(ver))
         rc = MINI_READ_MICRO(micro_test_volumes(&wrapped, fn, user_data, NULL, NULL));
     else
         rc = mini_test_plain(&wrapped, fn, user_data);

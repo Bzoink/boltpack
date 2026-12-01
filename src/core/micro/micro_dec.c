@@ -73,12 +73,12 @@ static mu_u32 le32(const mu_u8 *p)
 
 #ifdef MU_HOST_IO
 #define READ(buf, n) port->read(port->user, buf, n)
-#define BEGIN(name, len, size, method) port->begin(port->user, name, len, size, method)
+#define BEGIN(name, len, size, method, type) port->begin(port->user, name, len, size, method, type)
 #define WRITE(buf, n) port->write(port->user, buf, n)
 #define END(status) port->end(port->user, status, compressed)
 #else
 #define READ(buf, n) mu_in_read(buf, n)
-#define BEGIN(name, len, size, method) mu_out_begin(name, len, size, method)
+#define BEGIN(name, len, size, method, type) mu_out_begin(name, len, size, method, type)
 #define WRITE(buf, n) mu_out_write(buf, n)
 #define END(status) mu_out_end(status)
 #endif
@@ -103,7 +103,8 @@ MU_READER_API int mu_extract(MU_READER_PARAM mu_u8 *inb, mu_u8 *outb)
     mu_u32 compressed = 0UL;
 #endif
     mu_u16 crc;
-    int first = MU_OK, act, extract, ok, st, method;
+    int first = MU_OK, act, extract, ok, st, method, type;
+    unsigned version;
 
     if (inb == 0 || outb == 0) return MU_ERR_ARG;
     got = READ(h, 10U);
@@ -112,7 +113,8 @@ MU_READER_API int mu_extract(MU_READER_PARAM mu_u8 *inb, mu_u8 *outb)
         return MU_ERR_NOT_ARCHIVE;
     if (got < 4U) return MU_ERR_NOT_ARCHIVE;
     if (got < 6U) return MU_ERR_TRUNCATED;
-    if (le16(h + 4) != MU_FORMAT_VERSION) return MU_ERR_VERSION;
+    version = le16(h + 4);
+    if (version != MU_FORMAT_VERSION_1 && version != MU_FORMAT_VERSION) return MU_ERR_VERSION;
     if (got < 10U) return MU_ERR_TRUNCATED;
     if (mu_crc16(0U, h, 8U) != le16(h + 8)) return MU_ERR_CORRUPT;
     if (h[7] != 0U) return MU_ERR_UNSUPPORTED;
@@ -121,6 +123,7 @@ MU_READER_API int mu_extract(MU_READER_PARAM mu_u8 *inb, mu_u8 *outb)
     if (code > MU_BUF_CODE) return MU_ERR_BLOCK_SIZE;
 #ifdef MU_HOST_IO
     port->code = code;
+    port->version = version;
 #endif
     bs = 1U << code;
 
@@ -130,16 +133,26 @@ MU_READER_API int mu_extract(MU_READER_PARAM mu_u8 *inb, mu_u8 *outb)
         if (nl == 0U) return first;                 /* end marker */
         if (nl > MU_NAME_MAX) return MU_ERR_UNSUPPORTED;
         if (RD(name, nl)) return MU_ERR_TRUNCATED;
-        if (!mu_name_ok(name, nl)) return MU_ERR_CORRUPT;
+        if (!(version == MU_FORMAT_VERSION_1 ? mu_name_ok(name, nl) : mu_path_ok(name, nl)))
+            return MU_ERR_CORRUPT;
         if (RD(f, 6U)) return MU_ERR_TRUNCATED;
         size = le32(f);
         method = f[4];
-        if (f[5] != 0U) return MU_ERR_UNSUPPORTED;
+        type = MU_ENTRY_FILE;
+        if (version == MU_FORMAT_VERSION_1) {
+            if (f[5] != 0U) return MU_ERR_UNSUPPORTED;
+        } else {
+            if (f[5] & 0xFEU) return MU_ERR_UNSUPPORTED;
+            if (f[5] & 1U) {
+                type = MU_ENTRY_DIR;
+                if (size != 0UL || method != MU_METHOD_STORED) return MU_ERR_CORRUPT;
+            }
+        }
 
 #ifdef MU_HOST_IO
         compressed = 0UL;
 #endif
-        act = BEGIN(name, nl, size, method);
+        act = BEGIN(name, nl, size, method, type);
         if (act == MU_OUT_ABORT) return MU_ERR_ABORTED;
         extract = (act == MU_OUT_EXTRACT);
         st = MU_OK;
@@ -188,6 +201,10 @@ MU_READER_API int mu_extract(MU_READER_PARAM mu_u8 *inb, mu_u8 *outb)
             remaining -= (mu_u32)ol;
         }
         if (RD(t, 2U)) { if (extract) END(MU_ERR_TRUNCATED); return MU_ERR_TRUNCATED; }
+        if (type == MU_ENTRY_DIR && le16(t) != 0U) {
+            if (extract) END(MU_ERR_CORRUPT);
+            return MU_ERR_CORRUPT;
+        }
         if (extract) {
             if (ok && crc != le16(t)) { ok = 0; st = MU_ERR_CHECKSUM; }
             END(st);

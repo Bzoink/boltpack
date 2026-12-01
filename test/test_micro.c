@@ -42,8 +42,9 @@ static struct {
 } ent[MAX_ENT];
 static int nent, cur = -1, begin_answer = MU_OUT_EXTRACT, write_calls;
 
-int mu_out_begin(const mu_u8 *name, unsigned name_len, mu_u32 size, int method)
+int mu_out_begin(const mu_u8 *name, unsigned name_len, mu_u32 size, int method, int type)
 {
+    (void)type;
     if (nent >= MAX_ENT) return MU_OUT_ABORT;
     cur = nent++;
     memcpy(ent[cur].name, name, name_len); ent[cur].name[name_len] = 0;
@@ -211,6 +212,7 @@ static void test_examples(void)
 {
     const char *nm[1] = { "HI.TXT" };
     mu_u8 *dp[1]; unsigned long sz[1];
+    mu_u8 expected[sizeof exA];
 
     CHECK(extract(exA, sizeof exA) == MU_OK);
     CHECK(nent == 1 && strcmp(ent[0].name, "HI.TXT") == 0 && ent[0].size == 6 && ent[0].method == 0);
@@ -227,13 +229,19 @@ static void test_examples(void)
 
     dp[0] = (mu_u8 *)"HELLO\n"; sz[0] = 6;
     CHECK(build(13, MU_METHOD_STORED, 1, nm, dp, sz) == MU_OK);
-    CHECK(dst_n == sizeof exA && memcmp(dst, exA, sizeof exA) == 0);
+    memcpy(expected, exA, sizeof exA);
+    expected[4] = 2U; expected[5] = 1U;
+    { mu_u16 c = mu_crc16(0U, expected, 8U); expected[8] = (mu_u8)c; expected[9] = (mu_u8)(c >> 8); }
+    CHECK(dst_n == sizeof exA && memcmp(dst, expected, sizeof exA) == 0);
 
     {
         const char *nb[1] = { "A100" }; mu_u8 a100[100];
         memset(a100, 'A', 100); dp[0] = a100; sz[0] = 100;
         CHECK(build(13, MU_METHOD_LITE, 1, nb, dp, sz) == MU_OK);
-        CHECK(dst_n == sizeof exB && memcmp(dst, exB, sizeof exB) == 0);
+        memcpy(expected, exB, sizeof exB);
+        expected[4] = 2U; expected[5] = 1U;
+        { mu_u16 c = mu_crc16(0U, expected, 8U); expected[8] = (mu_u8)c; expected[9] = (mu_u8)(c >> 8); }
+        CHECK(dst_n == sizeof exB && memcmp(dst, expected, sizeof exB) == 0);
     }
 }
 

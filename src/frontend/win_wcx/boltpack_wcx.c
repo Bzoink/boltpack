@@ -2021,7 +2021,7 @@ static int wcx_pack_files_utf8(char *PackedFile, char *SubPath,
         if (target_attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
             return E_ECREATE;
         appending = 1;
-        if (wcx_file_version(target) == BP_FORMAT_MICRO_VERSION)
+        if (BP_FORMAT_IS_MICRO(wcx_file_version(target)))
             return E_NOT_SUPPORTED;
         micro = 0; /* The header determines the format of an existing archive. */
     }
@@ -2286,7 +2286,7 @@ static int wcx_delete_files_utf8(char *PackedFile, char *DeleteList)
         }
         {
             int version = wcx_file_version(target);
-            if (version == 8 || version == BP_FORMAT_MICRO_VERSION) {
+            if (version == 8 || BP_FORMAT_IS_MICRO(version)) {
                 for (i = 0; i < count; i++) free((void *)names[i]);
                 free(names);
                 return E_NOT_SUPPORTED;

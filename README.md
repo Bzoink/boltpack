@@ -133,7 +133,8 @@ cryptographer, the format may still change, and only the POSIX command lines tha
 The initial experimental Micro targets are the Commodore 64, Z80 CP/M-80,
 Apple II with ProDOS, and Atari 800. Each build includes `BPMK` to create
 Stored archives by default or BoltLite archives with `-z`, and `BPMX` to
-extract both methods. The Micro format is still a draft.
+extract both methods. Micro 1.2 adds relative paths and explicit directory
+records; readers continue to accept flat Micro 1.1 archives.
 
 BoltPack frontends recognize Micro archives by their header. The 32-bit and
 64-bit frontends can also create them.
@@ -161,11 +162,11 @@ BoltPack frontends recognize Micro archives by their header. The 32-bit and
 
 The `create --micro` command defaults to BoltLite and 8 KiB blocks. It
 accepts `512`, `1k`, `2k`, `4k`, or `8k` with `-b`. Use the joined form,
-such as `-b2k`, in `bpmini`. The archive contains regular files under their
-basenames. Names must be valid UTF-8 of at most 63 bytes and distinct
-ignoring ASCII case.
-Micro omits directories, links, metadata and resource forks. It uses a
-single plain archive. Create a new archive to change the set of files.
+such as `-b2k`, in `bpmini`. Directory inputs are traversed recursively,
+including empty directories, and archived with relative paths. Names must be
+valid UTF-8, at most 63 bytes per full path, safe, and unique ignoring ASCII
+case. Micro omits links, metadata and resource forks. It uses a single plain
+archive. Create a new archive to change the set of files.
 
 `make dos16`, `make win16`, `make os2-16`, and `make cpm86` build both
 programs for their respective platform. `BPMICRO` uses local 8.3 file names

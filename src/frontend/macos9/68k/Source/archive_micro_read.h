@@ -75,12 +75,13 @@ static int micro_status(int status)
 typedef struct micro_name_s {
     struct micro_name_s *next;
     bp_uint32 hash;
+    int is_dir;
     char name[1];
 } micro_name_t;
 
 #define MICRO_NAME_BUCKETS 256U
 
-static int micro_add_name(micro_name_t **names, const mu_u8 *name, unsigned len)
+static int micro_add_name(micro_name_t **names, const mu_u8 *name, unsigned len, int is_dir)
 {
     bp_uint32 hash = 2166136261UL;
     char folded[MU_NAME_MAX + 1U];
@@ -97,12 +98,25 @@ static int micro_add_name(micro_name_t **names, const mu_u8 *name, unsigned len)
     }
     folded[len] = '\0';
     bucket = (unsigned)hash & (MICRO_NAME_BUCKETS - 1U);
-    for (item = names[bucket]; item != NULL; item = item->next)
-        if (item->hash == hash && strcmp(item->name, folded) == 0) return BP_ERR_PARTIAL;
+    for (i = 0; i < MICRO_NAME_BUCKETS; i++) {
+        for (item = names[i]; item != NULL; item = item->next) {
+            size_t old_len = strlen(item->name);
+            size_t common = old_len < len ? old_len : len;
+            if (item->hash == hash && strcmp(item->name, folded) == 0)
+                return BP_ERR_PARTIAL;
+            if (memcmp(item->name, folded, common) == 0) {
+                if (old_len < len && item->name[old_len] == '\0' && folded[old_len] == '/' && !item->is_dir)
+                    return BP_ERR_PARTIAL;
+                if (len < old_len && folded[len] == '\0' && item->name[len] == '/' && !is_dir)
+                    return BP_ERR_PARTIAL;
+            }
+        }
+    }
     item = (micro_name_t *)malloc(sizeof *item + len);
     if (item == NULL) return BP_ERR_NOMEM;
     memcpy(item->name, folded, len + 1U);
     item->hash = hash;
+    item->is_dir = is_dir;
     item->next = names[bucket];
     names[bucket] = item;
     return BP_OK;
@@ -150,12 +164,12 @@ static unsigned micro_read(void *user, mu_u8 *buf, unsigned n)
     return got;
 }
 
-static int micro_begin(void *user, const mu_u8 *name, unsigned len, mu_u32 size, int method)
+static int micro_begin(void *user, const mu_u8 *name, unsigned len, mu_u32 size, int method, int type)
 {
     micro_reader_t *r = (micro_reader_t *)user;
     const micro_read_params_t *p = r->params;
     if (r->names != NULL) {
-        r->fatal = micro_add_name(r->names, name, len);
+        r->fatal = micro_add_name(r->names, name, len, type == MU_ENTRY_DIR);
         if (r->fatal == BP_OK) {
             if (r->progress.file_count == 0xFFFFFFFFUL) r->fatal = BP_ERR_OVERFLOW;
             else {
@@ -173,7 +187,7 @@ static int micro_begin(void *user, const mu_u8 *name, unsigned len, mu_u32 size,
     r->entry.original_size = bp_u64_from_u32((bp_uint32)size);
     r->entry.compressed_size = bp_u64_from_u32(0);
     r->entry.block_size = 1U << r->port.code;
-    r->entry.entry_type = BP_TYPE_DATA;
+    r->entry.entry_type = type == MU_ENTRY_DIR ? BP_TYPE_DIR : BP_TYPE_DATA;
     r->entry.method = (bp_uint8)method;
     if (p->list_only || p->info != NULL) return MU_OUT_SKIP;
 
@@ -185,7 +199,7 @@ static int micro_begin(void *user, const mu_u8 *name, unsigned len, mu_u32 size,
 
     if (p->open != NULL && method <= MU_METHOD_LITE) {
         r->out = p->open(&r->entry, p->user);
-        if (r->out == NULL) r->partial = 1;
+        if (r->out == NULL && r->entry.entry_type != BP_TYPE_DIR) r->partial = 1;
     }
     return MU_OUT_EXTRACT;  /* verify even when the frontend skips writing */
 }
@@ -220,8 +234,11 @@ static void micro_end(void *user, int status, mu_u32 compressed)
             return;
         }
         info->entry_count++;
-        info->file_count++;
-        info->method_counts[method]++;
+        if (r->entry.entry_type == BP_TYPE_DIR) info->dir_count++;
+        else {
+            info->file_count++;
+            info->method_counts[method]++;
+        }
         info->total_original = bp_u64_add(info->total_original, r->entry.original_size);
         info->total_compressed = bp_u64_add(info->total_compressed, r->entry.compressed_size);
     } else if (p->list_only) {
@@ -286,7 +303,7 @@ static int micro_read_volumes(const bp_volume_source_t *src, const micro_read_pa
     if (src->close != NULL) src->close(src->user, reader.in);
     if (reader.fatal != BP_OK) return reader.fatal;
     if (rc == BP_OK && params->info != NULL) {
-        params->info->version = MU_FORMAT_VERSION;
+        params->info->version = reader.port.version;
         params->info->volume_count = 1;
         params->info->archive_size = reader.bytes_read;
     }

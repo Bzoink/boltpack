@@ -33,7 +33,7 @@ def check_cli(boltpack, work):
     assert len(entries[0]["blocks"]) == 2 and all(c < n for c, n in entries[0]["blocks"])
     listing = run("list", archive.name).stdout
     assert all(name in listing for name in files)
-    assert "Micro 1 (0x0101)" in run("info", archive.name).stdout
+    assert "Micro (0x0102)" in run("info", archive.name).stdout
     assert "4 files OK" in run("test", archive.name).stdout
     run("extract", "-o", "written-out", archive.name)
     assert {p.name: p.read_bytes() for p in (work / "written-out").iterdir()} == files
@@ -41,11 +41,26 @@ def check_cli(boltpack, work):
 
     for code, size in enumerate(("512", "1k", "2k", "4k", "8k"), start=9):
         run("create", "-0", "-b", size, "--micro", "stored.blm", *paths)
-        expected = micro_ref.build_archive([(name.encode(), data, 0) for name, data in files.items()], code=code)
+        expected = micro_ref.build_archive([(name.encode(), data, 0) for name, data in files.items()],
+                                           code=code, version=0x0102)
         assert (work / "stored.blm").read_bytes() == expected
     run("create", "--micro", "--best", "best.blm", paths[0])
     assert micro_ref.parse((work / "best.blm").read_bytes())[0]["data"] == files["NOTES.TXT"]
     print("ok   Stored output matches the reference at every Micro block size")
+
+    tree = work / "tree"
+    (tree / "empty").mkdir(parents=True)
+    (tree / "docs" / "nested").mkdir(parents=True)
+    (tree / "docs" / "nested" / "readme.txt").write_bytes(b"directory paths in Micro 1.2\n")
+    run("create", "--micro", "tree.blm", "tree")
+    tree_entries = micro_ref.parse((work / "tree.blm").read_bytes())
+    assert {(e["name"], e["type"]) for e in tree_entries} == {
+        ("tree", "dir"), ("tree/docs", "dir"), ("tree/docs/nested", "dir"),
+        ("tree/docs/nested/readme.txt", "file"), ("tree/empty", "dir")}
+    run("extract", "-o", "tree-out", "tree.blm")
+    assert (work / "tree-out/tree/docs/nested/readme.txt").read_bytes() == b"directory paths in Micro 1.2\n"
+    assert (work / "tree-out/tree/empty").is_dir()
+    print("ok   Linux creates and extracts nested and empty Micro directories")
 
     stored = micro_ref.build_archive([(b"HELLO.TXT", b"from a retro computer", 0), (b"EMPTY", b"", 0)])
     foreign = work / "retro.dat"
@@ -104,7 +119,6 @@ def check_cli(boltpack, work):
         ("-b", "16k", archive.name, paths[0]),
         ("-F", archive.name, paths[0]),
         (archive.name, paths[0], "notes.txt"),
-        (archive.name, "input"),
         (archive.name, "link"),
         (archive.name, "missing"),
     ):

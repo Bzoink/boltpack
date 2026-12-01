@@ -24,6 +24,7 @@ unsigned bpmx_arc_read(unsigned char *buf, unsigned n);
  * Returns 0 on success, nonzero if it cannot be represented. The mapping must not
  * truncate or merge names (section 5.2 of the specification). */
 int bpmx_native_name(const unsigned char *name, unsigned len, char *out, unsigned max);
+int bpmx_dir_create(const char *native);          /* create or verify an extracted directory */
 
 int bpmx_file_exists(const char *native);
 int bpmx_file_create(const char *native);        /* replaces an existing file; 0 on success */

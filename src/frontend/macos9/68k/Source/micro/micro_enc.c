@@ -21,6 +21,22 @@
 #define MU_INSERT_SKIPPED 1     /* hash every position inside a match (better, slower) */
 #endif
 
+#ifdef MU_ASM_LITE_MATCH
+extern unsigned mu_lite_match_6502(const mu_u8 *a, const mu_u8 *b, unsigned limit);
+#define MU_MATCH(a, b, n) mu_lite_match_6502((a), (b), (n))
+#elif defined(MU_ASM_LITE_MATCH_Z80)
+extern unsigned mu_lite_match_z80(const mu_u8 *a, const mu_u8 *b, unsigned limit);
+#define MU_MATCH(a, b, n) mu_lite_match_z80((a), (b), (n))
+#else
+static unsigned mu_lite_match_c(const mu_u8 *a, const mu_u8 *b, unsigned limit)
+{
+    unsigned k;
+    for (k = 0U; k < limit && a[k] == b[k]; k++) { }
+    return k;
+}
+#define MU_MATCH(a, b, n) mu_lite_match_c((a), (b), (n))
+#endif
+
 static unsigned mu_head[MU_HASH];
 
 #define MU_H(p) ((((unsigned)(p)[0]) ^ ((unsigned)(p)[1] << 2) ^ ((unsigned)(p)[2] << 4)) & (MU_HASH - 1U))
@@ -42,7 +58,7 @@ unsigned mu_lite_encode(const mu_u8 *s, unsigned n, mu_u8 *d)
         lim = n - i;
         if (last != 0U && i >= last) {
             cl = lim < 66U ? lim : 66U;
-            for (k = 0U; k < cl && s[i + k] == s[i + k - last]; k++) { }
+            k = MU_MATCH(s + i, s + i - last, cl);
             if (k >= 3U) { len = k; dist = last; }
         }
         if (i + 2U < n) {
@@ -53,7 +69,7 @@ unsigned mu_lite_encode(const mu_u8 *s, unsigned n, mu_u8 *d)
                 dd = i - (cand - 1U);
                 if (dd <= 4096U && dd != last) {
                     cl = lim < 10U ? lim : 10U;
-                    for (k = 0U; k < cl && s[i + k] == s[i + k - dd]; k++) { }
+                    k = MU_MATCH(s + i, s + i - dd, cl);
                     if (k >= 3U && k > len) { len = k; dist = dd; }
                 }
             }
@@ -134,7 +150,7 @@ MU_WRITER_API int mu_write_entry(MU_WRITER_PARAM const mu_u8 *name, unsigned nam
     mu_u16 crc;
     const mu_u8 *data;
 
-    if (BLOCK_CODE < MU_MIN_CODE || inbuf == 0 || outbuf == 0 || !mu_name_ok(name, name_len) ||
+    if (BLOCK_CODE < MU_MIN_CODE || inbuf == 0 || outbuf == 0 || !mu_path_ok(name, name_len) ||
 #ifdef MU_NO_LITE_ENCODE
         method != MU_METHOD_STORED
 #else
@@ -169,6 +185,19 @@ MU_WRITER_API int mu_write_entry(MU_WRITER_PARAM const mu_u8 *name, unsigned nam
     if (READ(f, 1U) != 0U) return MU_ERR_IO;     /* source longer than size */
     t[0] = (mu_u8)(crc & 255U); t[1] = (mu_u8)(crc >> 8);
     return WR(t, 2U) ? MU_ERR_IO : MU_OK;
+}
+
+MU_WRITER_API int mu_write_dir(MU_WRITER_PARAM const mu_u8 *name, unsigned name_len)
+{
+    mu_u8 f[6], t[2];
+    if (BLOCK_CODE < MU_MIN_CODE || !mu_path_ok(name, name_len)) return MU_ERR_ARG;
+    t[0] = (mu_u8)name_len;
+    if (WR(t, 1U) || WR(name, name_len)) return MU_ERR_IO;
+    f[0] = 0U; f[1] = 0U; f[2] = 0U; f[3] = 0U;
+    f[4] = MU_METHOD_STORED; f[5] = 1U;
+    t[0] = 0U; t[1] = 0U;
+    if (WR(f, 6U) || WR(t, 2U)) return MU_ERR_IO;
+    return MU_OK;
 }
 
 #ifdef MU_HOST_IO

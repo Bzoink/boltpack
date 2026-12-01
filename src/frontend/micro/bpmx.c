@@ -1,10 +1,10 @@
 /*
  * bpmx.c -- BoltPack Micro extractor (EXPERIMENTAL). Portable C89 for small machines; the
- * system-specific part is in bpmx_port.h. See work/micro-format-spec.md.
+ * system-specific part is in bpmx_port.h. See docs/micro-format-1.2.md.
  *
  *   bpmx [-l] [-t] [-f] ARCHIVE
  *
- * Extracts the files of a Micro archive into the current directory. -l lists, -t tests
+ * Extracts the files and directories of a Micro archive. -l lists, -t tests
  * (decodes everything and checks the CRC-16 of each file, writes nothing), -f replaces
  * files that already exist (otherwise they are skipped and reported). A file that fails
  * its CRC-16 is deleted, as the specification asks. A name this system cannot hold is
@@ -65,7 +65,7 @@ unsigned mu_in_read(mu_u8 *buf, unsigned n)
     return bpmx_arc_read(buf, n);
 }
 
-int mu_out_begin(const mu_u8 *name, unsigned len, mu_u32 size, int method)
+int mu_out_begin(const mu_u8 *name, unsigned len, mu_u32 size, int method, int type)
 {
     unsigned i;
 
@@ -75,8 +75,11 @@ int mu_out_begin(const mu_u8 *name, unsigned len, mu_u32 size, int method)
     if (mode == 'l') {
         put_archive_name(name, len);
         bpmx_puts("  ");
-        putnum(size);
-        bpmx_puts(method == MU_METHOD_STORED ? "  stored\n" : method == MU_METHOD_LITE ? "  BoltLite\n" : "  unknown method\n");
+        if (type == MU_ENTRY_DIR) bpmx_puts("directory\n");
+        else {
+            putnum(size);
+            bpmx_puts(method == MU_METHOD_STORED ? "  stored\n" : method == MU_METHOD_LITE ? "  BoltLite\n" : "  unknown method\n");
+        }
         return MU_OUT_SKIP;
     }
     if (mode == 't') return MU_OUT_EXTRACT;           /* decode and check, write nothing */
@@ -86,6 +89,16 @@ int mu_out_begin(const mu_u8 *name, unsigned len, mu_u32 size, int method)
         bpmx_puts("\n");
         n_skip++;
         return MU_OUT_SKIP;
+    }
+    if (type == MU_ENTRY_DIR) {
+        if (bpmx_dir_create(cur) != 0) {
+            bpmx_puts("cannot create directory: ");
+            bpmx_puts(cur);
+            bpmx_puts("\n");
+            n_err++;
+            return MU_OUT_SKIP;
+        }
+        return MU_OUT_EXTRACT;
     }
     if (!force && bpmx_file_exists(cur)) {
         bpmx_puts("skipped, the file exists (use -f): ");

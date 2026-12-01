@@ -16,6 +16,10 @@ CC65_TARGETS = {"c64": ("c64", "prg"), "apple2": ("apple2", "as"), "atari800": (
 def build_6502(src, platform):
     target, extension = CC65_TARGETS[platform]
     flags = ["cl65", "-t", target, "-Osir", "-I.", "-DMU_ASM_CRC16", "-DMU_ASM_NAME"]
+    # Apple II has less free main memory after ProDOS and the C runtime load.
+    # Keep both BoltLite block buffers at 4 KiB so BPMK fits on a 48 KiB machine.
+    if platform == "apple2":
+        flags.append("-DMU_BUF_CODE=12")
     common = ["micro_crc.c", "micro_asm_6502_crc_glue.c", "micro_asm_6502_name_glue.c",
               "micro_asm_6502_crc.s", "micro_asm_6502_name.s"]
     subprocess.run(flags + [

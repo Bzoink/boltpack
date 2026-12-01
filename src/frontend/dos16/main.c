@@ -1120,7 +1120,7 @@ static int dos16_existing_micro(const char *path)
     got = vol_hook_read(file, header, sizeof header);
     vol_hook_close(file);
     return got == (long)sizeof header &&
-           bp_header_format_version(header) == BP_FORMAT_MICRO_VERSION;
+           BP_FORMAT_IS_MICRO(bp_header_format_version(header));
 }
 #endif
 
@@ -1611,7 +1611,7 @@ static int cmd_info(const char *arc_path)
     }
 
     printf("Archive:     %s\n", arc_path);
-    if (info.version == BP_FORMAT_MICRO_VERSION) printf("Version:     Micro 1 (0x0101)\n");
+    if (BP_FORMAT_IS_MICRO(info.version)) printf("Version:     Micro 1.%u (0x%04X)\n", (unsigned)(info.version & 0xFFU), (unsigned)info.version);
     else printf("Version:     %u\n", (unsigned)info.version);
     printf("Creator OS:  %s\n", os_name(info.creator_os));
     {

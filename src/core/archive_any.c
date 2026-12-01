@@ -29,7 +29,7 @@ static int route(const bp_volume_source_t *src, const bp_any_params_t *par, peek
         *enc = 1;
         return BP_OK;
     }
-    if ((ver == BP_FORMAT7_VERSION || ver == BP_FORMAT_MICRO_VERSION) &&
+    if ((ver == BP_FORMAT7_VERSION || BP_FORMAT_IS_MICRO(ver)) &&
         par != NULL && par->secret != NULL && !par->allow_plaintext) {
         peek_release(pk);
         return BP_ERR_NOT_ENCRYPTED;

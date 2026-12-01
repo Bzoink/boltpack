@@ -954,8 +954,8 @@ static int cmd_info(const char *archive_name)
         format_size64(info.total_compressed, cb, sizeof(cb));
         format_size64(info.archive_size,     ab, sizeof(ab));
         print("Archive:       %s\n",  archive_name);
-        if (info.version == BP_FORMAT_MICRO_VERSION)
-            print("Version:       Micro 1 (0x0101)\n");
+        if (BP_FORMAT_IS_MICRO(info.version))
+            print("Version:       Micro 1.%u (0x%04X)\n", (unsigned)(info.version & 0xFFU), (unsigned)info.version);
         else
             print("Version:       %ud\n", (unsigned)info.version);
         print("Creator OS:    %s\n",  os_name(info.creator_os));

@@ -98,6 +98,12 @@ int bpmx_native_name(const unsigned char *name, unsigned len, char *out, unsigne
     return 0;
 }
 
+int bpmx_dir_create(const char *native)
+{
+    (void)native;
+    return 1;                       /* CP/M-80 has a flat 8.3 file namespace */
+}
+
 int bpmx_file_exists(const char *native)
 {
     cpm_fcb_t f;

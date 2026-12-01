@@ -88,8 +88,18 @@ def test_build(b, work, sizes, compress):
     check(r.returncode != 0 and gone(os.path.join(d, "bad.blm")), "%s: a missing file is refused and no archive is left" % b.label)
     os.makedirs(os.path.join(d, "sub"), exist_ok=True)
     shutil.copy(os.path.join(d, "T1.TXT"), os.path.join(d, "sub", "t1.txt"))
-    r = b.run(["dup.blm", "T1.TXT", "sub/t1.txt"], d)
+    shutil.copy(os.path.join(d, "T1.TXT"), os.path.join(d, "t1.txt"))
+    r = b.run(["dup.blm", "T1.TXT", "t1.txt"], d)
     check(r.returncode != 0 and gone(os.path.join(d, "dup.blm")), "%s: two names that differ only in case are refused" % b.label)
+    if b.label == "host":
+        r = b.run(["nested.blm", "T1.TXT", "sub/t1.txt"], d)
+        try:
+            ents = micro_ref.parse(open(os.path.join(d, "nested.blm"), "rb").read())
+            check(r.returncode == 0 and [e["name"] for e in ents] == ["T1.TXT", "sub", "sub/t1.txt"] and
+                  [e["type"] for e in ents] == ["file", "dir", "file"],
+                  "host: nested input paths are preserved in Micro 1.2")
+        except (micro_ref.MicroError, OSError) as ex:
+            check(False, "host: nested path archive: %s" % ex)
     long = "L" * 64
     open(os.path.join(d, long), "wb").write(b"x")
     r = b.run(["long.blm", long], d)

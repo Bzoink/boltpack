@@ -124,29 +124,29 @@ static int micro_writer_create(void **state, bp_io_t *out, bp_uint32 block_size,
 }
 
 static int micro_writer_add(micro_writer_t *w, micro_entry_t *entry, const char *name,
+                            bp_uint8 entry_type,
                             bp_io_t *source, bp_uint64 size,
                             bp_uint8 method, unsigned level)
 {
     size_t len;
     int rc;
-    const char *leaf;
     char *copy;
     bp_uint32 block_size, blocks;
     bp_uint64 start;
 
     if (w->error != BP_OK) return w->error;
     if (w->finalized || name == NULL ||
-        (source == NULL ? !bp_u64_is_zero(size) : source->read == NULL))
+        (entry_type != BP_TYPE_DATA && entry_type != BP_TYPE_DIR) ||
+        (entry_type == BP_TYPE_DIR && (source != NULL || !bp_u64_is_zero(size))) ||
+        (entry_type == BP_TYPE_DATA && (source == NULL || source->read == NULL)))
         return BP_ERR_INVALID_ARG;
     if (method != BP_METHOD_STORED && method != BP_METHOD_BOLTLITE)
         return BP_ERR_UNSUPPORTED_METHOD;
     if (size.hi != 0) return BP_ERR_OVERFLOW;
-    leaf = strrchr(name, '/');
-    if (leaf != NULL) name = leaf + 1;
     len = strlen(name);
     if (len > MU_NAME_MAX) return BP_ERR_NAME_TOO_LONG;
-    if (!mu_name_ok((const mu_u8 *)name, (unsigned)len)) return BP_ERR_INVALID_ARG;
-    if (method == BP_METHOD_BOLTLITE && (w->work == NULL || level != w->work_level)) {
+    if (!mu_path_ok((const mu_u8 *)name, (unsigned)len)) return BP_ERR_INVALID_ARG;
+    if (entry_type == BP_TYPE_DATA && method == BP_METHOD_BOLTLITE && (w->work == NULL || level != w->work_level)) {
         void *work = realloc(w->work, (size_t)boltlite_level_work_size(level));
         if (work == NULL) return BP_ERR_NOMEM;
         w->work = work;
@@ -154,7 +154,8 @@ static int micro_writer_add(micro_writer_t *w, micro_entry_t *entry, const char 
     }
     copy = (char *)malloc(len + 1U);
     if (copy == NULL) return BP_ERR_NOMEM;
-    rc = micro_add_name(w->names, (const mu_u8 *)name, (unsigned)len);
+    rc = micro_add_name(w->names, (const mu_u8 *)name, (unsigned)len,
+                        entry_type == BP_TYPE_DIR);
     if (rc != BP_OK) {
         free(copy);
         return rc == BP_ERR_PARTIAL ? BP_ERR_INVALID_ARG : rc;
@@ -167,8 +168,11 @@ static int micro_writer_add(micro_writer_t *w, micro_entry_t *entry, const char 
     w->progress.file_orig_size = size;
     w->progress.file_bytes_done = bp_u64_from_u32(0);
     w->orig_before = w->progress.archive_orig_done;
-    rc = micro_status(mu_write_entry(&w->port, (const mu_u8 *)name, (unsigned)len,
-                                    (mu_u32)size.lo, method, w->inbuf, w->outbuf));
+    if (entry_type == BP_TYPE_DIR)
+        rc = micro_status(mu_write_dir(&w->port, (const mu_u8 *)name, (unsigned)len));
+    else
+        rc = micro_status(mu_write_entry(&w->port, (const mu_u8 *)name, (unsigned)len,
+                                        (mu_u32)size.lo, method, w->inbuf, w->outbuf));
     w->source = NULL;
     if (w->error == BP_OK) w->error = rc;
     if (w->error != BP_OK) {
@@ -180,9 +184,9 @@ static int micro_writer_add(micro_writer_t *w, micro_entry_t *entry, const char 
     memset(entry, 0, sizeof *entry);
     entry->name = copy;
     entry->name_len = (bp_uint16)len;
-    entry->method = method;
-    entry->block_size = block_size;
-    entry->entry_type = BP_TYPE_DATA;
+    entry->method = entry_type == BP_TYPE_DIR ? BP_METHOD_STORED : method;
+    entry->block_size = entry_type == BP_TYPE_DIR ? 0U : block_size;
+    entry->entry_type = entry_type;
     entry->original_size = size;
     entry->compressed_size = bp_u64_sub(bp_u64_sub(w->bytes_written, start),
                                        bp_u64_from_u32((bp_uint32)len + 9U + 2U * blocks));

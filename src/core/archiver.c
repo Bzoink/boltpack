@@ -747,9 +747,7 @@ int bp_micro_name_is_valid(const char *name)
     size_t len;
     if (name == NULL) return 0;
     len = strlen(name);
-    return len <= MU_NAME_MAX &&
-           mu_name_ok((const mu_u8 *)name, (unsigned)len) &&
-           (len < 2 || name[1] != ':');
+    return len <= MU_NAME_MAX && mu_path_ok((const mu_u8 *)name, (unsigned)len);
 }
 
 int bp_archive_create_micro(bp_archive_t *ar, bp_io_t *io,
@@ -1651,7 +1649,7 @@ int bp_archive_add_entry_ex(bp_archive_t *ar, const char *name,
 
         if (micro->finalized) return BP_ERR_INVALID_ARG;
         if (entry_type == BP_TYPE_META || entry_type == BP_TYPE_RSRC) return BP_OK;
-        if (entry_type != BP_TYPE_DATA) return BP_ERR_UNSUPPORTED_FEATURE;
+        if (entry_type != BP_TYPE_DATA && entry_type != BP_TYPE_DIR) return BP_ERR_UNSUPPORTED_FEATURE;
         micro->progress_fn = ar->progress_fn;
         micro->progress_data = ar->progress_data;
         micro->progress.file_index = ar->entries_written;
@@ -1660,7 +1658,7 @@ int bp_archive_add_entry_ex(bp_archive_t *ar, const char *name,
         rc = entry_list_grow(ar);
         if (rc == BP_OK) {
             bp_entry_t *entry = &ar->entry_list[ar->entries_written];
-            rc = micro_writer_add(micro, entry, name, file_io, file_size,
+            rc = micro_writer_add(micro, entry, name, entry_type, file_io, file_size,
                                   ar->method, ar->method_level);
             if (rc == BP_OK) {
                 ar->entries_written++;
@@ -2538,7 +2536,7 @@ int bp_archive_list_volumes(const bp_volume_source_t *src, bp_list_fn fn,
     if (src == NULL || src->open == NULL || fn == NULL) return BP_ERR_INVALID_ARG;
     version = peek_source(src, &peek, &wrapped);
     if (version < 0) return BP_ERR_VOLUME;
-    if (version == BP_FORMAT_MICRO_VERSION) {
+    if (BP_FORMAT_IS_MICRO(version)) {
         rc = micro_list_volumes(&wrapped, fn, user_data);
         peek_release(&peek);
         return rc;
@@ -2579,7 +2577,7 @@ int bp_archive_info_volumes(const bp_volume_source_t *src,
     memset(info, 0, sizeof(*info));
     version = peek_source(src, &peek, &wrapped);
     if (version < 0) return BP_ERR_VOLUME;
-    if (version == BP_FORMAT_MICRO_VERSION) {
+    if (BP_FORMAT_IS_MICRO(version)) {
         rc = micro_info_volumes(&wrapped, info);
         peek_release(&peek);
         return rc;
@@ -2651,7 +2649,7 @@ static int extract_impl(const bp_volume_source_t *src, bp_extract_fn open_fn,
         return BP_ERR_INVALID_ARG;
     version = peek_source(src, &peek, &wrapped);
     if (version < 0) return BP_ERR_VOLUME;
-    if (version == BP_FORMAT_MICRO_VERSION) {
+    if (BP_FORMAT_IS_MICRO(version)) {
         rc = micro_extract_volumes(&wrapped, open_fn, done_fn, status_fn, progress_fn, user_data);
         peek_release(&peek);
         return rc;
@@ -2802,7 +2800,7 @@ int bp_archive_test_volumes(const bp_volume_source_t *src, bp_test_fn fn,
     if (src == NULL || src->open == NULL) return BP_ERR_INVALID_ARG;
     version = peek_source(src, &peek, &wrapped);
     if (version < 0) return BP_ERR_VOLUME;
-    if (version == BP_FORMAT_MICRO_VERSION) {
+    if (BP_FORMAT_IS_MICRO(version)) {
         rc = micro_test_volumes(&wrapped, fn, user_data, progress_fn, progress_data);
         peek_release(&peek);
         return rc;

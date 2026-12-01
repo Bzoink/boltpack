@@ -1,13 +1,13 @@
 /*
  * bpmk.c -- BoltPack Micro creator (EXPERIMENTAL). Portable C89 for small machines;
- * the system-specific part is in bpmk_port.h. See work/micro-format-spec.md.
+ * the system-specific part is in bpmk_port.h. See docs/micro-format-1.2.md.
  *
  *   bpmk [-z] [-b CODE] ARCHIVE FILE...
  *
  * Makes a Micro archive of the files. Without -z the files are stored: nothing is
  * compressed, so it is fast on any machine. -z compresses with BoltLite (in a build
  * with MU_ENABLE_COMPRESS; the C encoder is slow on 8-bit machines). -b sets the block size,
- * 1 << CODE bytes, CODE 9 to 13 (default 13). With no arguments it asks.
+ * 1 << CODE bytes, CODE 9 to MU_BUF_CODE (default MU_BUF_CODE). With no arguments it asks.
  *
  * The size of each file is found first (a file is read twice), because the format
  * writes the size before the data.
@@ -54,6 +54,30 @@ static int same_name(const mu_u8 *a, unsigned al, const mu_u8 *b, unsigned bl)
     for (i = 0U; i < al; i++)
         if (fold(a[i]) != fold(b[i])) return 0;
     return 1;
+}
+
+static int path_parent(const mu_u8 *parent, unsigned pn, const mu_u8 *child, unsigned cn)
+{
+    return pn < cn && child[pn] == '/' && same_name(parent, pn, child, pn);
+}
+
+static int parent_seen(unsigned before, const mu_u8 *parent, unsigned pn)
+{
+    unsigned j;
+    for (j = 0U; j < before; j++)
+        if (alen[j] > pn && aname[j][pn] == '/' &&
+            same_name(parent, pn, aname[j], pn)) return 1;
+    return 0;
+}
+
+static int write_parent_dirs(unsigned file)
+{
+    unsigned i;
+    for (i = 0U; i < alen[file]; i++) {
+        if (aname[file][i] == '/' && !parent_seen(file, aname[file], i))
+            if (mu_write_dir(aname[file], i) != MU_OK) return 1;
+    }
+    return 0;
 }
 
 /* A decimal number, by subtraction: no 32-bit divide, so no library code on small CPUs. */
@@ -109,7 +133,7 @@ static unsigned parse_code(const char *s)
 int bpmk_main(int argc, char **argv)
 {
     int i, nfiles = 0, j, method = MU_METHOD_STORED, rc;
-    unsigned code = 13U;
+    unsigned code = MU_BUF_CODE;
     int have_archive = 0;
     mu_u8 *obuf;
     mu_u32 total = 0UL;
@@ -156,13 +180,15 @@ int bpmk_main(int argc, char **argv)
 
     for (i = 0; i < nfiles; i++) {                    /* check everything before writing */
         alen[i] = bpmk_archive_name(native[i], aname[i]);
-        if (alen[i] == 0U || !mu_name_ok(aname[i], alen[i])) {
+        if (alen[i] == 0U || !mu_path_ok(aname[i], alen[i])) {
             fail("cannot use this name in an archive", native[i]);
             return 1;
         }
         for (j = 0; j < i; j++)
-            if (same_name(aname[i], alen[i], aname[j], alen[j])) {
-                fail("two files have the same archive name", native[i]);
+            if (same_name(aname[i], alen[i], aname[j], alen[j]) ||
+                path_parent(aname[i], alen[i], aname[j], alen[j]) ||
+                path_parent(aname[j], alen[j], aname[i], alen[i])) {
+                fail("two files have conflicting archive paths", native[i]);
                 return 1;
             }
         if (find_size(native[i], &asize[i]) != 0) { fail("cannot read", native[i]); return 1; }
@@ -178,6 +204,8 @@ int bpmk_main(int argc, char **argv)
 #endif
     for (i = 0; i < nfiles && rc == MU_OK; i++) {
         if (bpmk_in_open(native[i]) != 0) { fail("cannot read", native[i]); rc = MU_ERR_IO; break; }
+        if (write_parent_dirs((unsigned)i) != 0) { fail("cannot write directory record", native[i]); rc = MU_ERR_IO; }
+        if (rc != MU_OK) { bpmk_in_close(); break; }
         rc = mu_write_entry(aname[i], alen[i], asize[i], method, inbuf, obuf);
         bpmk_in_close();
         if (rc != MU_OK) {

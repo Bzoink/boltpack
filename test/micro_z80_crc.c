@@ -8,7 +8,7 @@
 #include "micro.h"
 /* the port the linked reader and writer expect; this test never calls them */
 unsigned mu_in_read(mu_u8 *b, unsigned n) { (void)b; (void)n; return 0; }
-int mu_out_begin(const mu_u8 *a, unsigned l, mu_u32 s, int m) { (void)a; (void)l; (void)s; (void)m; return 1; }
+int mu_out_begin(const mu_u8 *a, unsigned l, mu_u32 s, int m, int t) { (void)a; (void)l; (void)s; (void)m; (void)t; return 1; }
 int mu_out_write(const mu_u8 *b, unsigned n) { (void)b; (void)n; return 1; }
 void mu_out_end(int s) { (void)s; }
 int mu_dst_write(const mu_u8 *b, unsigned n) { (void)b; (void)n; return 1; }
