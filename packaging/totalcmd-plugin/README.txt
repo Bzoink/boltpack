@@ -16,7 +16,7 @@ Manual:
        C:\Program Files\totalcmd\plugins\wcx\boltpack\
   2. In Total Commander: Configuration > Options > Plugins > Packer plugins
   3. Click Add, select the .wcx / .wcx64 file
-  4. Associate with extensions: bolt, blt
+  4. Associate with extensions: bolt, blt, blm
 
 Configuration tool (boltpack-config.exe):
   Run boltpack-config.exe to set default compression method and level.
@@ -26,6 +26,11 @@ SUPPORTED EXTENSIONS
 
   .bolt   Full-featured BoltPack archive
   .blt    Short alias for .bolt archives
+  .blm    BoltPack Micro archive
+
+To create Micro, choose the BoltPack packer and name the new archive with
+a .blm extension. Micro takes regular files and stores their basenames.
+It uses Stored if selected, and BoltLite otherwise.
 
 COMPRESSION METHODS
 -------------------

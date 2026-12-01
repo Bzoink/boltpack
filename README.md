@@ -135,9 +135,16 @@ Apple II with ProDOS, and Atari 800. Each build includes `BPMK` to create
 stored Micro archives and `BPMX` to extract stored and BoltLite Micro
 archives. The Micro format is still a draft.
 
-The full BoltPack and `bpmini` readers recognize Micro archives. Use the
-normal open, list, test, or extract commands available in your frontend.
-The Linux CLI can also create them.
+BoltPack frontends recognize Micro archives by their header. The 32-bit and
+64-bit frontends can also create them.
+
+- **Command line** uses `create --micro` or `c --micro`. Use `-0` for Stored
+  or `-1` for BoltLite. The 32-bit Linux `bpmini` uses `c --micro` with
+  `-m0` or `-m1`. Use a new archive filename on Plan 9 and Sinclair QL.
+- **Desktop apps** create Micro when you save with a `.blm` extension. Use
+  a new filename on Classic Mac OS.
+- **Total Commander** can create Micro through the BoltPack packer plugin
+  when you name the new archive with a `.blm` extension.
 
 ```sh
 ./build/linux/boltpack create --micro transfer.blm HELLO.TXT NOTES.TXT
@@ -146,13 +153,12 @@ The Linux CLI can also create them.
 ./build/linux/boltpack extract -o received transfer.blm
 ```
 
-`--micro` writes BoltLite with 8 KiB blocks by default. Use `-0` for stored
-files or choose `512`, `1k`, `2k`, `4k`, or `8k` with `-b`. The archive stores
-the base names of regular input files, with no directories or file metadata.
-Names must be valid UTF-8 of at most 63 bytes and distinct ignoring ASCII case.
-`list`, `info`, `test`, and `extract` recognize Micro archives by their header.
-Existing Micro archives can be updated by creating a new archive from the
-files to keep.
+Micro defaults to BoltLite and 8 KiB blocks. The CLI accepts `512`, `1k`,
+`2k`, `4k`, or `8k` with `-b`. Use the joined form, such as `-b2k`, in
+`bpmini`. The archive contains regular files under their basenames. Names
+must be valid UTF-8 of at most 63 bytes and distinct ignoring ASCII case.
+Micro omits directories, links, metadata and resource forks. It uses a
+single plain archive. Create a new archive to change the set of files.
 
 Run `make micro-binaries` to build all four, or use one of the targets below.
 The builds need Python 3 and the compiler indicated for each platform.
