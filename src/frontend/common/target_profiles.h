@@ -22,7 +22,11 @@ typedef enum {
     TARGET_PROFILE_PLAN9_UTF8,
     TARGET_PROFILE_LINUX_MINI,
     TARGET_PROFILE_HAIKU_BFS,
-    TARGET_PROFILE_CPM86_83
+    TARGET_PROFILE_CPM86_83,
+    TARGET_PROFILE_C64,
+    TARGET_PROFILE_CPM80,
+    TARGET_PROFILE_APPLE2,
+    TARGET_PROFILE_ATARI800
 } target_profile_t;
 
 static target_profile_t bp_target_profile_from_name(const char *name)
@@ -46,6 +50,10 @@ static target_profile_t bp_target_profile_from_name(const char *name)
     if (strcmp(name, "plan9-utf8-v1") == 0) return TARGET_PROFILE_PLAN9_UTF8;
     if (strcmp(name, "haiku-bfs-v1") == 0) return TARGET_PROFILE_HAIKU_BFS;
     if (strcmp(name, "cpm86-83") == 0) return TARGET_PROFILE_CPM86_83;
+    if (strcmp(name, "c64") == 0) return TARGET_PROFILE_C64;
+    if (strcmp(name, "cpm80") == 0) return TARGET_PROFILE_CPM80;
+    if (strcmp(name, "apple2") == 0) return TARGET_PROFILE_APPLE2;
+    if (strcmp(name, "atari800") == 0) return TARGET_PROFILE_ATARI800;
     return TARGET_PROFILE_NONE;
 }
 

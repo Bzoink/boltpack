@@ -10,6 +10,62 @@ import tempfile
 import micro_ref
 
 
+def check_profiles(run, work):
+    profile_dir = work / "profile-input"
+    (profile_dir / "docs" / "empty").mkdir(parents=True)
+    data = b"8-bit transfer sample\n" * 500
+    (profile_dir / "docs" / "README.txt").write_bytes(data)
+    (profile_dir / "readme.txt").write_bytes(data)
+    (profile_dir / "BAD NAME.TXT").write_bytes(b"space")
+    (profile_dir / "1FILE.TXT").write_bytes(b"digit")
+    (profile_dir / "TOOLONGBASE.TXT").write_bytes(b"long base")
+    (profile_dir / "TOOLONGAPPLICATION").write_bytes(b"long name")
+
+    for profile, code, name in (("c64", 13, "readme.txt"), ("cpm80", 13, "readme.txt"),
+                                ("apple2", 12, "README.TXT"), ("atari800", 13, "README.TXT")):
+        option = f"--target-profile={profile}"
+        archive = f"{profile}.blm"
+        run("create", option, archive, "profile-input/readme.txt")
+        blob = (work / archive).read_bytes()
+        entry, = micro_ref.parse(blob)
+        assert entry["name"] == name and entry["block_code"] == code
+        assert entry["method"] == 1 and entry["data"] == data
+        run("create", option, "-l", "2", "explicit.blm", "profile-input/readme.txt")
+        assert (work / "explicit.blm").read_bytes() == blob
+
+    option = "--target-profile=apple2"
+    run("create", option, "-0", "-b", "2k", "prodos.blm", "profile-input/docs/")
+    entries = micro_ref.parse((work / "prodos.blm").read_bytes())
+    assert {(e["name"], e["type"]) for e in entries} == {
+        ("DOCS", "dir"), ("DOCS/EMPTY", "dir"), ("DOCS/README.TXT", "file")}
+    assert all(e["method"] == 0 and e["block_code"] == 11 for e in entries)
+    assert next(e["data"] for e in entries if e["type"] == "file") == data
+
+    archive = work / "apple2.blm"
+    original = archive.read_bytes()
+    for profile in ("c64", "cpm80", "atari800"):
+        run("create", f"--target-profile={profile}", archive.name, "profile-input/docs", fail=True)
+        assert archive.read_bytes() == original
+    for args, source in (
+        ((option, "-b", "8k"), "readme.txt"),
+        ((option, "--target-profile=c64"), "readme.txt"),
+        ((option, "--target-auto-rename"), "readme.txt"),
+        ((option, "--interchange-profile-1"), "readme.txt"),
+        ((option,), "TOOLONGAPPLICATION"),
+        (("--target-profile=c64",), "TOOLONGAPPLICATION"),
+        (("--target-profile=cpm80",), "TOOLONGBASE.TXT"),
+        (("--target-profile=atari800",), "1FILE.TXT"),
+        (("--target-profile=c64",), "BAD NAME.TXT"),
+    ):
+        run("create", *args, archive.name, f"profile-input/{source}", fail=True)
+        assert archive.read_bytes() == original
+    run("create", option, archive.name, "profile-input/readme.txt",
+        "profile-input/docs/README.txt", fail=True)
+    run("add", option, archive.name, "profile-input/readme.txt", fail=True)
+    assert archive.read_bytes() == original
+    print("ok   Micro target profiles enforce the block size and destination path rules")
+
+
 def check_cli(boltpack, work):
     def run(*args, fail=False):
         result = subprocess.run([boltpack, *args], cwd=work, capture_output=True, text=True)
@@ -61,6 +117,7 @@ def check_cli(boltpack, work):
     assert (work / "tree-out/tree/docs/nested/readme.txt").read_bytes() == b"directory paths in Micro 1.2\n"
     assert (work / "tree-out/tree/empty").is_dir()
     print("ok   Linux creates and extracts nested and empty Micro directories")
+    check_profiles(run, work)
 
     stored = micro_ref.build_archive([(b"HELLO.TXT", b"from a retro computer", 0), (b"EMPTY", b"", 0)])
     foreign = work / "retro.dat"

@@ -43,7 +43,7 @@
 #include "../../core/bp_codepage.h"
 #include "../../core/archive_name.h"
 #include "../../core/fluff.h"
-#include "../common/micro_create.h"
+#include "../common/micro_target_cli.h"
 #include "../posix/archive_preflight.h"
 #if !defined(__MVS__)
 #define BP_CLI_TARGET_PROFILES 1
@@ -783,7 +783,7 @@ typedef struct {
     int        cap;
 } add_job_list_t;
 
-#include "../common/target_profiles.h"
+#include "../common/micro_target_jobs.h"
 
 #ifdef BOLTPACK_FAST_FLUFF
 typedef struct {
@@ -3124,7 +3124,8 @@ static void usage_targets(void)
         "  linux-mini-v1               Linux mini reader, UTF-8 paths\n"
         "  posix-utf8-v1               Compatible POSIX reader, UTF-8 paths\n"
         "  plan9-utf8-v1               Plan 9 reader, UTF-8 paths\n"
-        "  haiku-bfs-v1                Haiku BFS reader, UTF-8 paths\n\n");
+        "  haiku-bfs-v1                Haiku BFS reader, UTF-8 paths\n");
+    fputs(BP_MICRO_TARGET_HELP "\n", stderr);
     fprintf(stderr,
         "Compression:\n"
         "  Atari, DOS, Amiga, Classic Mac, QL, RISC OS, X68000 and Haiku:\n"
@@ -3192,14 +3193,24 @@ static int cli_open_archive(bp_vol_files_t *vf, bp_volume_source_t *src, const c
     return rc;
 }
 
-static int micro_input_jobs(add_job_list_t *list, int argc, char **argv)
+static int micro_input_jobs(add_job_list_t *list, int argc, char **argv,
+                            target_profile_t profile)
 {
     bp_posix_preflight_t names;
     int i, rc = BP_OK;
     memset(&names, 0, sizeof names);
     for (i = 0; i < argc; i++) {
         const char *path = argv[i];
-        const char *leaf = strrchr(path, '/');
+        const char *leaf;
+        char source[4096];
+        if (profile != TARGET_PROFILE_NONE && ends_with_slash(path)) {
+            size_t length = strlen(path);
+            if (length >= sizeof source) { rc = BP_ERR_NAME_TOO_LONG; break; }
+            memcpy(source, path, length + 1U);
+            while (length && source[length - 1] == '/') source[--length] = '\0';
+            path = source;
+        }
+        leaf = strrchr(path, '/');
         leaf = leaf == NULL ? path : leaf + 1;
         if (*leaf == '\0') {
             fprintf(stderr, "boltpack: cannot store this Micro input path: %s\n", path);
@@ -3287,7 +3298,8 @@ static int micro_add_job(bp_archive_t *ar, add_job_t *job)
     return rc;
 }
 
-static int cmd_micro_create(int argc, char **argv, bp_uint32 block_size, bp_uint8 method, int level)
+static int cmd_micro_create(int argc, char **argv, bp_uint32 block_size,
+                            bp_uint8 method, int level, target_profile_t profile)
 {
     add_job_list_t list;
     FILE *fp;
@@ -3314,7 +3326,15 @@ static int cmd_micro_create(int argc, char **argv, bp_uint32 block_size, bp_uint
     }
 
     memset(&list, 0, sizeof list);
-    rc = micro_input_jobs(&list, argc - 1, argv + 1);
+    rc = micro_input_jobs(&list, argc - 1, argv + 1, profile);
+    if (rc == BP_OK && profile != TARGET_PROFILE_NONE) {
+        const char *bad_name;
+        rc = bp_micro_target_preflight(&list, profile, &bad_name);
+        if (bad_name)
+            fprintf(stderr, "boltpack: path cannot be stored for this Micro target: %s\n", bad_name);
+        else if (rc == BP_ERR_PARTIAL)
+            fprintf(stderr, "boltpack: Micro target paths collide ignoring ASCII case\n");
+    }
     fp = rc == BP_OK ? vol_hook_create(argv[0], tmp_path, sizeof tmp_path) : NULL;
     if (fp == NULL) {
         if (rc == BP_OK) fprintf(stderr, "boltpack: cannot create temporary archive: %s\n", strerror(errno));
@@ -5212,6 +5232,7 @@ int main(int argc, char **argv)
     int dry_run = 0;
     int interchange_profile = 0;
     target_profile_t target_profile = TARGET_PROFILE_NONE;
+    target_profile_t micro_profile = TARGET_PROFILE_NONE;
     int target_report = 0;
     int target_auto_rename = 0;
     int codec_given = 0;
@@ -5302,48 +5323,20 @@ int main(int argc, char **argv)
         } else if (strncmp(argv[i], "--target-profile=", 17) == 0) {
             const char *profile_name = argv[i] + 17;
 #if defined(BP_CLI_TARGET_PROFILES)
-            if (strcmp(profile_name, "atari-st") == 0) {
-                target_profile = TARGET_PROFILE_ATARI_ST;
-            } else if (strcmp(profile_name, "dos-cp850-83") == 0) {
-                target_profile = TARGET_PROFILE_DOS_CP850_83;
-            } else if (strcmp(profile_name, "dos-cp437-83") == 0) {
-                target_profile = TARGET_PROFILE_DOS_CP437_83;
-            } else if (strcmp(profile_name, "dos-cp850-lfn-v1") == 0) {
-                target_profile = TARGET_PROFILE_DOS_CP850_LFN;
-            } else if (strcmp(profile_name, "dos16-cp850-mini") == 0) {
-                target_profile = TARGET_PROFILE_DOS16_CP850_MINI;
-            } else if (strcmp(profile_name, "win16-cp437-mini") == 0) {
-                target_profile = TARGET_PROFILE_WIN16_CP437_MINI;
-            } else if (strcmp(profile_name, "os2-16-cp850-mini") == 0) {
-                target_profile = TARGET_PROFILE_OS2_16_CP850_MINI;
-            } else if (strcmp(profile_name, "os2-fat-cp850") == 0) {
-                target_profile = TARGET_PROFILE_OS2_FAT_CP850;
-            } else if (strcmp(profile_name, "amigaos-68k-latin1") == 0) {
-                target_profile = TARGET_PROFILE_AMIGAOS_68K_LATIN1;
-            } else if (strcmp(profile_name, "macos-classic-hfs-v1") == 0) {
-                target_profile = TARGET_PROFILE_MACOS_CLASSIC_HFS;
-            } else if (strcmp(profile_name, "sinclair-ql-latin1-v1") == 0) {
-                target_profile = TARGET_PROFILE_SINCLAIR_QL_LATIN1;
-            } else if (strcmp(profile_name, "riscos-latin1-v1") == 0) {
-                target_profile = TARGET_PROFILE_RISCOS_LATIN1;
-            } else if (strcmp(profile_name, "x68000-sjis-v1") == 0) {
-                target_profile = TARGET_PROFILE_X68000_SJIS;
-            } else if (strcmp(profile_name, "linux-posix-v1") == 0) {
-                target_profile = TARGET_PROFILE_LINUX_POSIX;
-            } else if (strcmp(profile_name, "posix-utf8-v1") == 0) {
-                target_profile = TARGET_PROFILE_POSIX_UTF8;
-            } else if (strcmp(profile_name, "plan9-utf8-v1") == 0) {
-                target_profile = TARGET_PROFILE_PLAN9_UTF8;
-            } else if (strcmp(profile_name, "linux-mini-v1") == 0) {
-                target_profile = TARGET_PROFILE_LINUX_MINI;
-            } else if (strcmp(profile_name, "haiku-bfs-v1") == 0) {
-                target_profile = TARGET_PROFILE_HAIKU_BFS;
-            } else if (strcmp(profile_name, "cpm86-83") == 0) {
-                target_profile = TARGET_PROFILE_CPM86_83;
-            } else {
-                fprintf(stderr, "boltpack: unknown target profile: %s\n",
-                        profile_name);
+            target_profile_t parsed = bp_target_profile_from_name(profile_name);
+            if (parsed == TARGET_PROFILE_NONE) {
+                fprintf(stderr, "boltpack: unknown target profile: %s\n", profile_name);
                 return 1;
+            }
+            if (target_profile != TARGET_PROFILE_NONE || micro_profile != TARGET_PROFILE_NONE) {
+                fprintf(stderr, "boltpack: select only one target profile\n");
+                return 1;
+            }
+            if (bp_micro_target_block_size(parsed)) {
+                create_micro = 1;
+                micro_profile = parsed;
+            } else {
+                target_profile = parsed;
             }
 #else
             fprintf(stderr,
@@ -5511,8 +5504,8 @@ int main(int argc, char **argv)
 #ifdef BOLTPACK_ENCRYPTION
         incompatible |= g_enc_encrypt;
 #endif
-        error = bp_micro_create_options(create_micro, incompatible, block_size,
-                                        codec_given, &method);
+        error = bp_micro_target_options(micro_profile, create_micro, incompatible,
+                                        &block_size, codec_given, &method, &opt_level);
         if (error != NULL) {
             fprintf(stderr, "boltpack: %s\n", error);
             return 1;
@@ -5698,7 +5691,8 @@ int main(int argc, char **argv)
     switch (command) {
     case 'c':
         if (create_micro)
-            return cmd_micro_create(argc - i, argv + i, block_size, method, opt_level);
+            return cmd_micro_create(argc - i, argv + i, block_size, method, opt_level,
+                                    micro_profile);
         /* fluff works best with blocks matching the codec window size */
         if (method == BP_METHOD_FLUFF && block_size == 0) {
             block_size = BP_BLOCK_256K;

@@ -454,6 +454,8 @@ $(BUILDDIR)/frontend/%.o: $(FRONTDIR)/%.c $(BUILDDIR)/.version $(BUILDDIR)/.conf
 	$(CC) $(CFLAGS) $(FAST_FLUFF_CPPFLAGS) $(FAST_FLUFF_LDFLAGS) $(NET_CPPFLAGS) $(ENC_CPPFLAGS) -I$(COREDIR) -c -o $@ $<
 
 $(BUILDDIR)/frontend/main.o: src/frontend/common/enc_cli.h src/frontend/common/micro_create.h src/frontend/posix/extract_paths.h \
+                          src/frontend/common/micro_target.h src/frontend/common/micro_target_cli.h \
+                          src/frontend/common/micro_target_jobs.h \
 	                          src/frontend/posix/archive_preflight.h \
 	                          src/frontend/posix/linux_xattr.h \
 	                          src/frontend/posix/linux_native_create.h \

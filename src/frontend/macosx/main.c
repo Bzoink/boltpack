@@ -64,7 +64,7 @@
 #endif
 
 #include "../../core/archiver.h"
-#include "../common/micro_create.h"
+#include "../common/micro_target_cli.h"
 #include "../../core/bp_time.h"
 #include "../../core/compress.h"
 #include "../../core/fluff.h"
@@ -691,6 +691,7 @@ static int mkdirs_for_file(const char *path)
 /* ---- block size parser ------------------------------------------------- */
 
 static int g_create_micro;
+static target_profile_t g_micro_profile = TARGET_PROFILE_NONE;
 
 static bp_uint32 parse_block_size(const char *s)
 {
@@ -1147,6 +1148,8 @@ typedef struct {
     int cap;
 } add_job_list_t;
 
+#include "../common/micro_target_jobs.h"
+
 static char *dup_string(const char *s)
 {
     size_t n = strlen(s) + 1U;
@@ -1193,7 +1196,7 @@ static int mac_auto_collect(add_job_list_t *list, const char *path,
         type = BP_TYPE_DIR;
     } else if (S_ISREG(st.st_mode)) type = BP_TYPE_DATA;
     else if (S_ISLNK(st.st_mode)) type = BP_TYPE_SYMLINK;
-    else return BP_OK;
+    else return g_micro_profile == TARGET_PROFILE_NONE ? BP_OK : BP_ERR_INVALID_ARG;
     if (list->count == list->cap) {
         int capacity = list->cap ? list->cap * 2 : 64;
         add_job_t *grown = (add_job_t *)realloc(list->items,
@@ -1304,7 +1307,13 @@ static int add_path(bp_archive_t *ar, const char *path, const char *arcname)
             if (rc != BP_OK) return rc;
         }
 #endif
-        if (!ends_with_slash(arcname))
+        if (ar->micro != NULL) {
+            size_t length = strlen(arcname);
+            if (ends_with_slash(arcname)) length--;
+            if (length >= sizeof dir_arc) return BP_ERR_NAME_TOO_LONG;
+            memcpy(dir_arc, arcname, length);
+            dir_arc[length] = '\0';
+        } else if (!ends_with_slash(arcname))
             snprintf(dir_arc, sizeof(dir_arc), "%s/", arcname);
         else
             snprintf(dir_arc, sizeof(dir_arc), "%s", arcname);
@@ -4340,12 +4349,33 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
 
     start = clock();
     if (g_mac_report_profile != TARGET_PROFILE_NONE ||
-        g_mac_utf8_profile != TARGET_PROFILE_NONE) {
+        g_mac_utf8_profile != TARGET_PROFILE_NONE || g_micro_profile != TARGET_PROFILE_NONE) {
         add_job_list_t jobs;
         memset(&jobs, 0, sizeof(jobs));
         rc = BP_OK;
-        for (i = 1; i < argc && rc == BP_OK; i++)
-            rc = mac_auto_collect(&jobs, argv[i], clean_path(argv[i]));
+        for (i = 1; i < argc && rc == BP_OK; i++) {
+            const char *path = argv[i];
+            const char *name = clean_path(path);
+            char source[4096];
+            if (g_micro_profile != TARGET_PROFILE_NONE) {
+                size_t length = strlen(path);
+                if (length >= sizeof source) { rc = BP_ERR_NAME_TOO_LONG; break; }
+                memcpy(source, path, length + 1U);
+                while (length && source[length - 1] == '/') source[--length] = '\0';
+                path = source;
+                name = strrchr(path, '/');
+                name = name ? name + 1 : path;
+            }
+            rc = mac_auto_collect(&jobs, path, name);
+        }
+        if (rc == BP_OK && g_micro_profile != TARGET_PROFILE_NONE) {
+            const char *bad_name;
+            rc = bp_micro_target_preflight(&jobs, g_micro_profile, &bad_name);
+            if (bad_name)
+                fprintf(stderr, "boltpack: path cannot be stored for this Micro target: %s\n", bad_name);
+            else if (rc == BP_ERR_PARTIAL)
+                fprintf(stderr, "boltpack: Micro target paths collide ignoring ASCII case\n");
+        }
         if (rc == BP_OK && g_mac_auto_profile != TARGET_PROFILE_NONE)
             rc = target_auto_rename_jobs(&jobs, g_mac_auto_profile);
         if (rc == BP_OK && g_mac_report_profile != TARGET_PROFILE_NONE &&
@@ -4855,6 +4885,7 @@ static void usage_advanced(void)
 static void usage_targets(void)
 {
     usage_basic();
+    fputs("\nMicro transfer profiles:\n" BP_MICRO_TARGET_HELP, stderr);
     fprintf(stderr,
             "\nUse --target-profile=PROFILE on create or add. Auto-rename is create-only\n"
             "and generates a name report; macos-modern-v1 does not yet support it.\n"
@@ -4978,6 +5009,11 @@ int main(int argc, char **argv)
             g_create_micro = 1; i++;
         } else if (strcmp(argv[i], "--interchange-profile-1") == 0) {
             interchange_profile = 1;
+            i++;
+        } else if (strncmp(argv[i], "--target-profile=", 17) == 0 &&
+                   bp_micro_target_block_size(auto_profile)) {
+            g_create_micro = 1;
+            g_micro_profile = auto_profile;
             i++;
         } else if (strcmp(argv[i], "--target-profile=atari-st") == 0) {
             if (macos_target_profile || classic_hfs_profile || amiga_profile ||
@@ -5208,13 +5244,15 @@ int main(int argc, char **argv)
 
     {
         int incompatible = command != 'c' || interchange_profile || g_volume_mode || g_pause ||
-                           target_profile_seen || target_auto_rename || target_name_report
+                           (target_profile_seen && g_micro_profile == TARGET_PROFILE_NONE) ||
+                           target_auto_rename || target_name_report
 #ifdef BOLTPACK_ENCRYPTION
                            || g_enc_encrypt
 #endif
             ;
-        const char *error = bp_micro_create_options(g_create_micro, incompatible,
-                                                   block_size, codec_given, &method);
+        const char *error = bp_micro_target_options(g_micro_profile, g_create_micro,
+                                                   incompatible, &block_size, codec_given,
+                                                   &method, &opt_level);
         if (error != NULL) {
             fprintf(stderr, "boltpack: %s\n", error);
             return 1;
@@ -5244,7 +5282,7 @@ int main(int argc, char **argv)
                 "boltpack: quality presets are only supported for BoltLZ and Fluff\n");
         return 1;
     }
-    if (opt_level > 0) {
+    if (!g_create_micro && opt_level > 0) {
         if (method == BP_METHOD_BOLTLZ && opt_level > 2) {
             fprintf(stderr, "boltpack: BoltLZ level must be 1-2\n");
             return 1;

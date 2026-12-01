@@ -168,6 +168,27 @@ valid UTF-8, at most 63 bytes per full path, safe, and unique ignoring ASCII
 case. Micro omits links, metadata and resource forks. It uses a single plain
 archive. Create a new archive to change the set of files.
 
+For transfers to 8-bit systems, use `--target-profile` with `create` in the
+Linux, Windows, or macOS CLI. The Linux and Windows FLTK apps offer the same
+targets in the compatibility profile list.
+
+| Profile | Block size | Archive paths |
+| --- | --- | --- |
+| `c64` | 8 KiB | Flat names, up to 16 ASCII letters, digits, periods, hyphens, or underscores |
+| `cpm80` | 8 KiB | Flat CP/M 8.3 names |
+| `apple2` | 4 KiB | ProDOS folders and files, up to 15 characters per component |
+| `atari800` | 8 KiB | Flat Atari DOS 8.3 names starting with a letter |
+
+These profiles select Micro and use BoltLite level 2 by default. The CLI
+accepts `-0` for Stored, `-l 1` for faster BoltLite creation, and `-b` for
+smaller blocks. Names that collide ignoring ASCII case are refused. ProDOS
+and Atari DOS paths are stored in uppercase.
+
+```sh
+boltpack create --target-profile=apple2 TRANSFER.BLM DOCUMENTS
+boltpack create --target-profile=cpm80 -0 TRANSFER.BLM README.TXT
+```
+
 `make dos16`, `make win16`, `make os2-16`, and `make cpm86` build both
 programs for their respective platform. `BPMICRO` uses local 8.3 file names
 and creates new files only. On DOS, `BPMICRO X TRANSFER.BLM OUT` extracts

@@ -102,7 +102,7 @@ extern "C" {
 #endif
 }
 
-#include "../common/target_profiles.h"
+#include "../common/micro_target.h"
 
 #include "../gui_common/help_text.h"
 #include "../gui_common/logo_png.h"
@@ -1376,7 +1376,11 @@ static const ProfileChoice s_profile_choices[] = {
     { "Linux mini (UTF-8)",             PROFILE_KIND_TARGET,      TARGET_PROFILE_LINUX_MINI },
     { "POSIX UTF-8",                    PROFILE_KIND_TARGET,      TARGET_PROFILE_POSIX_UTF8 },
     { "Plan 9 (UTF-8)",                 PROFILE_KIND_TARGET,      TARGET_PROFILE_PLAN9_UTF8 },
-    { "Haiku BFS (UTF-8)",              PROFILE_KIND_TARGET,      TARGET_PROFILE_HAIKU_BFS }
+    { "Haiku BFS (UTF-8)",              PROFILE_KIND_TARGET,      TARGET_PROFILE_HAIKU_BFS },
+    { "Commodore 64 (Micro)",           PROFILE_KIND_TARGET,      TARGET_PROFILE_C64 },
+    { "CP/M-80 (Micro)",                PROFILE_KIND_TARGET,      TARGET_PROFILE_CPM80 },
+    { "Apple II ProDOS (Micro)",        PROFILE_KIND_TARGET,      TARGET_PROFILE_APPLE2 },
+    { "Atari 800 (Micro)",              PROFILE_KIND_TARGET,      TARGET_PROFILE_ATARI800 }
 };
 
 static int profile_choice_count()
@@ -1402,6 +1406,7 @@ static int profile_choice_index(int interchange, int target)
 static int target_profile_implies_interchange(int profile)
 {
     return profile != TARGET_PROFILE_NONE &&
+           !bp_micro_target_block_size((target_profile_t)profile) &&
            profile != TARGET_PROFILE_CPM86_83 &&
            profile != TARGET_PROFILE_LINUX_POSIX &&
            profile != TARGET_PROFILE_POSIX_UTF8 &&
@@ -1412,7 +1417,8 @@ static int target_profile_implies_interchange(int profile)
 static int target_profile_fixed_compression(int profile)
 {
     return target_profile_implies_interchange(profile) ||
-           profile == TARGET_PROFILE_CPM86_83;
+           profile == TARGET_PROFILE_CPM86_83 ||
+           bp_micro_target_block_size((target_profile_t)profile) != 0;
 }
 
 #ifdef BOLTPACK_NET
@@ -1573,7 +1579,7 @@ static void load_prefs()
         } else if (sscanf(line, "interchange_profile=%d", &v) == 1) {
             g_interchange_profile = v ? 1 : 0;
         } else if (sscanf(line, "target_profile=%d", &v) == 1) {
-            if (v >= TARGET_PROFILE_NONE && v <= TARGET_PROFILE_CPM86_83)
+            if (v >= TARGET_PROFILE_NONE && v <= TARGET_PROFILE_ATARI800)
                 g_target_profile = v;
         } else if (sscanf(line, "target_auto_rename=%d", &v) == 1) {
             g_target_auto_rename = v ? 1 : 0;
@@ -1866,7 +1872,8 @@ static void cdlg_update_level_labels(CompDlgState *s)
     }
 #endif
     if (s->auto_rename_btn) {
-        if (s->target_profile == TARGET_PROFILE_NONE) {
+        if (s->target_profile == TARGET_PROFILE_NONE ||
+            bp_micro_target_block_size((target_profile_t)s->target_profile)) {
             s->target_auto_rename = 0;
             s->auto_rename_btn->value(0);
             s->auto_rename_btn->deactivate();
@@ -1882,6 +1889,10 @@ static void cdlg_update_level_labels(CompDlgState *s)
         else if (s->target_profile == TARGET_PROFILE_NONE)
             s->target_note->copy_label(
                 "Native archive: compression choices are unrestricted.");
+        else if (bp_micro_target_block_size((target_profile_t)s->target_profile))
+            s->target_note->copy_label(s->target_profile == TARGET_PROFILE_APPLE2
+                ? "Micro: BoltLite, 4 KiB blocks, ProDOS paths."
+                : "Micro: BoltLite, 8 KiB blocks, files only.");
         else if (target_profile_implies_interchange(s->target_profile))
             s->target_note->copy_label(
                 "Target profile forces BoltLite and 16 KiB blocks (Interchange Profile 1).");
@@ -4144,6 +4155,8 @@ typedef struct {
     int        cap;
 } add_job_list_t;
 
+#include "../common/micro_target_jobs.h"
+
 static char *dup_string(const char *s)
 {
     size_t n = strlen(s) + 1U;
@@ -4275,7 +4288,8 @@ static int add_file_to_archive(bp_archive_t *ar, const char *filepath,
             g_win_target_profile != TARGET_PROFILE_NONE)
             flags |= BP_ENTRY_FLAG_MODE_VALID |
                      (bp_uint16)(st.st_mode & BP_ENTRY_FLAG_MODE_MASK);
-        int rc = bp_archive_add_entry_ex(ar, dname.c_str(), BP_TYPE_DIR,
+        std::string stored_name = ar->micro ? dname.substr(0, dname.size() - 1) : dname;
+        int rc = bp_archive_add_entry_ex(ar, stored_name.c_str(), BP_TYPE_DIR,
                                          BP_OS_WINDOWS, NULL,
                                          bp_u64_from_u32(0), mtime, flags);
         if (rc != BP_OK) return rc;
@@ -4636,6 +4650,7 @@ static void init_create_progress(ProgressCtx *ctx)
 /* worker data for threaded archive creation */
 struct CreateWork {
     bool micro = false;
+    std::string target_problem;
     std::vector<std::string> input_files;
     std::string              out_path;
     FILE                    *output_fp;
@@ -4867,6 +4882,8 @@ static bool choose_output_archive_path(const std::vector<std::string> &input_fil
 {
     Fl_Native_File_Chooser save_chooser;
     std::string preset = suggested_archive_name(input_files);
+    bool micro_profile = bp_micro_target_block_size((target_profile_t)g_target_profile) != 0;
+    if (micro_profile) preset.replace(preset.size() - 4, 4, ".blm");
 
     /* Derive the parent directory from the first input so the Save dialog
      * opens in the same location as what the user dragged in.
@@ -4884,7 +4901,8 @@ static bool choose_output_archive_path(const std::vector<std::string> &input_fil
 
     save_chooser.title("Save archive as");
     save_chooser.type(Fl_Native_File_Chooser::BROWSE_SAVE_FILE);
-    save_chooser.filter("BoltPack Archives\t*.{bolt,blt,blm}\nMicro Archives\t*.blm");
+    save_chooser.filter(micro_profile ? "Micro Archives\t*.blm"
+                                    : "BoltPack Archives\t*.{bolt,blt,blm}\nMicro Archives\t*.blm");
     save_chooser.options(Fl_Native_File_Chooser::USE_FILTER_EXT);
     save_chooser.preset_file(preset.c_str());
     if (save_chooser.show() != 0)
@@ -4894,7 +4912,9 @@ static bool choose_output_archive_path(const std::vector<std::string> &input_fil
     if (out_path.empty())
         return false;
 
-    if (!bp_micro_output_path(out_path.c_str()) && (out_path.size() < 5 ||
+    if (micro_profile && !bp_micro_output_path(out_path.c_str()))
+        out_path += ".blm";
+    else if (!bp_micro_output_path(out_path.c_str()) && (out_path.size() < 5 ||
         (out_path.substr(out_path.size() - 5) != ".bolt" &&
          out_path.substr(out_path.size() - 4) != ".blt")))
         out_path += ".bolt";
@@ -4939,8 +4959,9 @@ static void do_create_with_inputs(const std::vector<std::string> &input_files,
 
     if (!choose_output_archive_path(input_files, out_path, &target_snapshot))
         return;
+    bool micro_profile = bp_micro_target_block_size((target_profile_t)g_target_profile) != 0;
     bool micro = bp_micro_output_path(out_path.c_str());
-    if (micro && (g_interchange_profile || g_target_profile != TARGET_PROFILE_NONE
+    if (micro && (g_interchange_profile || (!micro_profile && g_target_profile != TARGET_PROFILE_NONE)
 #ifdef BOLTPACK_ENCRYPTION
                   || g_encrypt_on
 #endif
@@ -5004,7 +5025,8 @@ static void do_create_with_inputs(const std::vector<std::string> &input_files,
             fl_message("Archive creation cancelled.");
         } else if (rc != BP_OK) {
             DeleteFileA(temporary.c_str());
-            fl_alert("Error creating archive:\n%s", bp_strerror(rc));
+            fl_alert("Error creating archive:\n%s", work.target_problem.empty()
+                     ? bp_strerror(rc) : work.target_problem.c_str());
         } else {
             std::string backup;
             int publish_state = 0;
@@ -5226,16 +5248,17 @@ static void create_worker(CreateWork *w)
     memset(&ar, 0, sizeof(ar));
 
     target_profile_t profile = (target_profile_t)w->target_profile;
+    bp_uint32 micro_limit = bp_micro_target_block_size(profile);
     bool auto_rename = w->target_auto_rename &&
-                       profile != TARGET_PROFILE_NONE;
+                       profile != TARGET_PROFILE_NONE && !micro_limit;
     int method = w->use_interchange_profile ? BP_METHOD_BOLTLITE : w->method;
     bp_uint32 block_size = level_to_block_size(method, w->level);
     bool interchange = w->use_interchange_profile;
     int rc = BP_OK;
     if (w->micro) {
         method = bp_micro_gui_method(method);
-        block_size = BP_BLOCK_8K;
-        if (interchange || profile != TARGET_PROFILE_NONE)
+        block_size = micro_limit ? micro_limit : BP_BLOCK_8K;
+        if (interchange || (!micro_limit && profile != TARGET_PROFILE_NONE))
             rc = BP_ERR_INVALID_ARG;
 #ifdef BOLTPACK_ENCRYPTION
         if (w->encrypt) rc = BP_ERR_INVALID_ARG;
@@ -5282,7 +5305,9 @@ static void create_worker(CreateWork *w)
     }
 
     /* Set progress callback and level AFTER bp_archive_create — it memsets the struct */
-    if (!interchange && method == BP_METHOD_BOLTLZ)
+    if (micro_limit && w->micro)
+        ar.method_level = BP_MICRO_TARGET_BOLTLITE_LEVEL;
+    else if (!interchange && method == BP_METHOD_BOLTLZ)
         ar.method_level = (bp_uint8)(w->level == 0 ? 1 : 2);
     else if (!interchange && method == BP_METHOD_FLUFF)
         ar.method_level = (bp_uint8)fluff_gui_level(w->level);
@@ -5308,11 +5333,9 @@ static void create_worker(CreateWork *w)
             memset(&jobs, 0, sizeof(jobs));
             for (size_t i = 0; i < w->input_files.size() && rc == BP_OK; i++) {
                 const char *path = w->input_files[i].c_str();
-                const char *base = path;
-                for (const char *p = path; *p; p++)
-                    if (*p == '/' || *p == '\\') base = p + 1;
-                if (*base == '\0') base = "archive";
-                rc = win_gui_collect_target_jobs(&jobs, path, base
+                std::string base = leaf_name(w->input_files[i]);
+                if (base.empty()) base = "archive";
+                rc = win_gui_collect_target_jobs(&jobs, path, base.c_str()
 #ifdef _WIN32
                                                  , NULL
 #endif
@@ -5320,10 +5343,17 @@ static void create_worker(CreateWork *w)
             }
             if (rc == BP_OK && auto_rename)
                 rc = target_auto_rename_jobs(&jobs, profile);
-            if (rc == BP_OK)
+            if (rc == BP_OK && micro_limit) {
+                const char *bad_name;
+                rc = bp_micro_target_preflight(&jobs, profile, &bad_name);
+                if (bad_name)
+                    w->target_problem = std::string("Path is incompatible with the selected Micro target:\n") + bad_name;
+                else if (rc == BP_ERR_PARTIAL)
+                    w->target_problem = "Micro target paths collide ignoring ASCII case.";
+            } else if (rc == BP_OK) {
                 rc = win_gui_target_preflight(&jobs, NULL, profile,
-                                              (bp_uint8)method, block_size,
-                                              auto_rename);
+                                          (bp_uint8)method, block_size, auto_rename);
+            }
             if (rc == BP_OK)
                 rc = win_gui_write_target_jobs(&ar, &jobs, profile, w->pctx);
             if (rc == BP_OK && auto_rename)
@@ -5605,6 +5635,10 @@ static bool show_listener_picker(std::string &out_target)
 /* Create the archive to a temp folder and stream it to a chosen receiver. */
 static void create_and_send(const std::vector<std::string> &input_files)
 {
+    if (bp_micro_target_block_size((target_profile_t)g_target_profile)) {
+        fl_alert("Save Micro target archives to disk before transferring them.");
+        return;
+    }
     std::string target;
     if (!show_listener_picker(target))
         return;

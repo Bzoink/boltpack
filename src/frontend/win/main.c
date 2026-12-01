@@ -11,7 +11,7 @@
  */
 
 #include "../../core/archiver.h"
-#include "../common/micro_create.h"
+#include "../common/micro_target_cli.h"
 #include "../../core/compress.h"
 #include "../../core/fluff.h"
 #include "../../core/bp_metadata.h"
@@ -1099,6 +1099,7 @@ static int mkdirs_for_file(const char *path)
 /* ---- parse block size -------------------------------------------------- */
 
 static int g_create_micro;
+static target_profile_t g_micro_profile = TARGET_PROFILE_NONE;
 
 static bp_uint32 parse_block_size(const char *s)
 {
@@ -1196,6 +1197,8 @@ typedef struct {
     int        count;
     int        cap;
 } add_job_list_t;
+
+#include "../common/micro_target_jobs.h"
 
 #ifdef BOLTPACK_FAST_FLUFF
 typedef struct {
@@ -1748,14 +1751,31 @@ static int collect_arg_jobs(add_job_list_t *list, int argc, char **argv)
     for (i = 0; i < argc; i++) {
         const char *path;
         const char *arcname;
-        char arcbuf[BP_MAX_PATH];
+        char arcbuf[BP_MAX_PATH], source[BP_MAX_PATH];
 
         path = argv[i];
         arcname = clean_path(path);
+        if (strlen(arcname) >= sizeof arcbuf) return BP_ERR_NAME_TOO_LONG;
         strcpy(arcbuf, arcname);
         normalize_separators(arcbuf);
 
-        rc = collect_path_jobs(list, path, arcbuf);
+        arcname = arcbuf;
+        if (g_micro_profile != TARGET_PROFILE_NONE) {
+            size_t length = strlen(arcbuf);
+            const char *leaf;
+            size_t source_length = strlen(path);
+            if (source_length >= sizeof source) return BP_ERR_NAME_TOO_LONG;
+            memcpy(source, path, source_length + 1U);
+            while (source_length && (source[source_length - 1] == '/' ||
+                                     source[source_length - 1] == '\\'))
+                source[--source_length] = '\0';
+            path = source;
+            while (length && arcbuf[length - 1] == '/') arcbuf[--length] = '\0';
+            leaf = strrchr(arcbuf, '/');
+            if (leaf) arcname = leaf + 1;
+            if (!*arcname || strchr(arcname, ':')) return BP_ERR_INVALID_ARG;
+        }
+        rc = collect_path_jobs(list, path, arcname);
         if (rc != BP_OK) {
             return rc;
         }
@@ -4376,6 +4396,7 @@ static void usage_advanced(void)
 static void usage_targets(void)
 {
     usage_basic();
+    fputs("\nMicro transfer profiles:\n" BP_MICRO_TARGET_HELP, stderr);
     fprintf(stderr,
             "\nUse --target-profile=PROFILE on create or add. Auto-rename is create-only\n"
             "and generates a name report; Windows NT profile does not yet support it.\n"
@@ -4557,6 +4578,14 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
     if (rc == BP_OK && g_create_micro && (g_win_skipped_items != 0 || list.count == 0)) {
         fprintf(stderr, "boltpack: Micro creation requires regular files\n");
         rc = BP_ERR_UNSUPPORTED_FEATURE;
+    }
+    if (rc == BP_OK && g_micro_profile != TARGET_PROFILE_NONE) {
+        const char *bad_name;
+        rc = bp_micro_target_preflight(&list, g_micro_profile, &bad_name);
+        if (bad_name)
+            fprintf(stderr, "boltpack: path cannot be stored for this Micro target: %s\n", bad_name);
+        else if (rc != BP_OK)
+            fprintf(stderr, "boltpack: cannot prepare Micro target inputs: %s\n", bp_strerror(rc));
     }
     if (rc != BP_OK) {
         bp_archive_close(&ar);
@@ -5684,7 +5713,10 @@ int main(int argc, char **argv)
                 fprintf(stderr, "boltpack: select only one target profile\n");
                 return 1;
             }
-            if (strcmp(argv[i] + 17, "windows-nt-lfn-v1") == 0) {
+            if (bp_micro_target_block_size(auto_profile)) {
+                g_create_micro = 1;
+                g_micro_profile = auto_profile;
+            } else if (strcmp(argv[i] + 17, "windows-nt-lfn-v1") == 0) {
                 if (classic_hfs_profile || amiga_profile || atari_st_profile ||
                     ql_profile || riscos_profile || x68000_profile || cpm86_profile ||
                     dos_83_profile != WIN_DOS_PROFILE_NONE) {
@@ -5951,13 +5983,15 @@ int main(int argc, char **argv)
 
     {
         int incompatible = command != 'c' || interchange_profile || g_volume_mode || g_pause ||
-                           target_profile_seen || target_auto_rename || target_name_report
+                           (target_profile_seen && g_micro_profile == TARGET_PROFILE_NONE) ||
+                           target_auto_rename || target_name_report
 #ifdef BOLTPACK_ENCRYPTION
                            || g_enc_encrypt
 #endif
             ;
-        const char *error = bp_micro_create_options(g_create_micro, incompatible,
-                                                   block_size, codec_given, &method);
+        const char *error = bp_micro_target_options(g_micro_profile, g_create_micro,
+                                                   incompatible, &block_size, codec_given,
+                                                   &method, &opt_level);
         if (error != NULL) {
             fprintf(stderr, "boltpack: %s\n", error);
             return 1;
@@ -5988,7 +6022,7 @@ int main(int argc, char **argv)
                 "boltpack: quality presets are only supported for BoltLZ and Fluff\n");
         return 1;
     }
-    if (opt_level > 0) {
+    if (!g_create_micro && opt_level > 0) {
         if (method == BP_METHOD_BOLTLZ && opt_level > 2) {
             fprintf(stderr, "boltpack: BoltLZ level must be 1-2\n");
             return 1;
