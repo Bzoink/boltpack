@@ -44,7 +44,7 @@ static unsigned slen(const char *s)
 
 static int fold(int c)
 {
-    return (c >= 'a' && c <= 'z') ? c - 32 : c;
+    return (c >= 0x61 && c <= 0x7A) ? c - 32 : c;       /* ASCII letters, as numbers */
 }
 
 static int same_name(const mu_u8 *a, unsigned al, const mu_u8 *b, unsigned bl)

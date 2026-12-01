@@ -103,7 +103,7 @@ int mu_write_begin(unsigned code)
     mu_u16 crc;
 
     if (code < MU_MIN_CODE || code > MU_MAX_CODE) return MU_ERR_ARG;
-    h[0] = (mu_u8)'B'; h[1] = (mu_u8)'O'; h[2] = (mu_u8)'L'; h[3] = (mu_u8)'T';
+    h[0] = 0x42; h[1] = 0x4F; h[2] = 0x4C; h[3] = 0x54;   /* BOLT, as numbers: see micro_crc.c */
     h[4] = (mu_u8)(MU_FORMAT_VERSION & 255U); h[5] = (mu_u8)(MU_FORMAT_VERSION >> 8);
     h[6] = (mu_u8)code; h[7] = 0;
     crc = mu_crc16(0U, h, 8U);

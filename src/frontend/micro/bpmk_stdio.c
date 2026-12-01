@@ -58,8 +58,8 @@ unsigned bpmk_archive_name(const char *native, unsigned char *out)
     while (*p != '\0' && n < MU_NAME_MAX) {
         unsigned char c = (unsigned char)*p++;
 #ifdef __CBM__
-        if (c >= 0xC1U && c <= 0xDAU) c = (unsigned char)(c - 0xC1U + 'A');
-        else if (c >= 0x41U && c <= 0x5AU) c = (unsigned char)(c - 0x41U + 'a');
+        if (c >= 0xC1U && c <= 0xDAU) c = (unsigned char)(c - 0xC1U + 0x41U);
+        else if (c >= 0x41U && c <= 0x5AU) c = (unsigned char)(c - 0x41U + 0x61U);
 #endif
         out[n++] = c;
     }

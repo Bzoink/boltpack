@@ -86,8 +86,8 @@ int mu_extract(mu_u8 *inb, mu_u8 *outb)
 
     if (inb == 0 || outb == 0) return MU_ERR_ARG;
     got = mu_in_read(h, 10U);
-    if (got >= 4U && (h[0] != (mu_u8)'B' || h[1] != (mu_u8)'O' ||
-                      h[2] != (mu_u8)'L' || h[3] != (mu_u8)'T'))
+    if (got >= 4U && (h[0] != 0x42U || h[1] != 0x4FU ||
+                      h[2] != 0x4CU || h[3] != 0x54U))   /* BOLT */
         return MU_ERR_NOT_ARCHIVE;
     if (got < 4U) return MU_ERR_NOT_ARCHIVE;
     if (got < 6U) return MU_ERR_TRUNCATED;

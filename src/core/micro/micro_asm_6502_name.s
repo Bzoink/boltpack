@@ -53,15 +53,15 @@ _mu_name_core:
         bcc one                 ; one byte: not "."
         bne loop0               ; longer than two
         lda (ptr1),y            ; two bytes: not ".."
-        cmp #'.'
+        cmp #$2E
         bne loop0
         ldy #1
         lda (ptr1),y
-        cmp #'.'
+        cmp #$2E
         beq fail
         bne loop0
 one:    lda (ptr1),y
-        cmp #'.'
+        cmp #$2E
         beq fail
 loop0:  ldy #0
 loop:   lda (ptr1),y
@@ -71,9 +71,9 @@ loop:   lda (ptr1),y
         bcc fail
         cmp #$7F
         beq fail
-        cmp #'/'
+        cmp #$2F
         beq fail
-        cmp #'\'
+        cmp #$5C                ; backslash
         beq fail
 next:   cpy len
         bcc loop

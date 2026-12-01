@@ -47,8 +47,8 @@ int bpmx_native_name(const unsigned char *name, unsigned len, char *out, unsigne
         if (c >= 0x80U) return 1;
 #endif
 #ifdef __CBM__
-        if (c >= 'a' && c <= 'z') c = (unsigned char)(c - 'a' + 0x41U);   /* the inverse of the creator's mapping */
-        else if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 0xC1U);
+        if (c >= 0x61U && c <= 0x7AU) c = (unsigned char)(c - 0x61U + 0x41U);   /* the inverse of the creator's mapping */
+        else if (c >= 0x41U && c <= 0x5AU) c = (unsigned char)(c - 0x41U + 0xC1U);
 #endif
         out[i] = (char)c;
     }

@@ -247,6 +247,12 @@ micro-creator-test:
 micro-extractor-test:
 	python3 test/check_micro_extractor.py
 
+# Micro creator and extractor on a Commodore 64 in VICE (experimental): cc65, c1541, x64sc, xvfb-run and the C64 and 1541
+# ROMs (BOLTPACK_VICE_ROMS, default /home/tony/rom/vice-roms). Skipped when something is missing; takes a few minutes.
+.PHONY: micro-c64-test
+micro-c64-test:
+	python3 test/check_micro_c64.py
+
 # Micro creator for CP/M-80 (experimental): built with SDCC and run in RunCPM (RUNCPM_DIR, default
 # /media/lagring3/boltpack-toolchains). Skipped when sdcc or RunCPM is missing.
 .PHONY: micro-cpm-test

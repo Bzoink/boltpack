@@ -44,12 +44,13 @@ int mu_name_ok(const mu_u8 *p, unsigned len)
     mu_u32 cp;
 
     if (p == 0 || len < 1U || len > MU_NAME_MAX) return 0;
-    if (len == 1U && p[0] == (mu_u8)'.') return 0;
-    if (len == 2U && p[0] == (mu_u8)'.' && p[1] == (mu_u8)'.') return 0;
+    if (len == 1U && p[0] == 0x2EU) return 0;      /* '.', written as a number: cc65 turns a character
+                                              literal into PETSCII on Commodore targets */
+    if (len == 2U && p[0] == 0x2EU && p[1] == 0x2EU) return 0;
     while (i < len) {
         c = p[i++];
         if (c < 0x80U) {
-            if (c < 0x20U || c == 0x7FU || c == (unsigned)'/' || c == (unsigned)'\\') return 0;
+            if (c < 0x20U || c == 0x7FU || c == 0x2FU || c == 0x5CU) return 0;   /* / and \ */
             continue;
         }
         if (c >= 0xC2U && c <= 0xDFU) { n = 1U; cp = (mu_u32)(c & 0x1FU); }
