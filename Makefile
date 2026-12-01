@@ -2946,7 +2946,7 @@ OS2_16_MODEL = $(or $(MINI_WATCOM_MODEL),-ml)
 mini_asm_code_flags = $(if $(filter -ml -mm -mh,$(1)),-dBOLTLITE_FAR_CODE)
 
 MICRO16_SRCS = src/frontend/micro/bpmicro.c $(addprefix $(COREDIR)/micro/,micro_crc.c micro_dec.c micro_enc.c)
-MICRO16_FLAGS = -mc -0 -os -zm -w4 -wcd=202 -DSIZEOF_INT=2 -DSIZEOF_LONG=4 -DBP_MINI -DMU_NO_LITE_ENCODE
+MICRO16_FLAGS = -mc -0 -os -zm -w4 -wcd=202 -DSIZEOF_INT=2 -DSIZEOF_LONG=4 -DBP_MINI
 micro16_objects = $(addprefix $(1)/micro-,$(notdir $(2:.c=.obj)))
 define micro16_compile
 set -e; for src in $(3); do \
@@ -3189,11 +3189,11 @@ WIN16_BOLTLITE_FLAGS = -DBOLTLITE_8086_ASM
 WIN16_BOLTLITE_OBJ = $(WIN16_BDIR)/bl8086.obj
 endif
 
-.PHONY: win16 win16-optimized
+.PHONY: win16 win16-optimized win16-micro
 win16-optimized:
 	$(MAKE) win16 WIN16_BDIR=build/win16-optimized$(MINI_ENC_SUFFIX) WIN16_BOLTLITE_ASM=1
 
-win16: $(WIN16_BOLTLITE_OBJ)
+win16: $(WIN16_BOLTLITE_OBJ) win16-micro
 	mkdir -p $(WIN16_BDIR)
 	$(MINI_ENV) $(WCC16) $(WIN16_CORE)  $(MINI_INCS) -fo=$(WIN16_BDIR)/archiver.obj   $(MINI_COREDIR)/archiver.c
 	$(MINI_ENV) $(WCC16) $(WIN16_CORE)  $(MINI_INCS) -fo=$(WIN16_BDIR)/compress.obj   $(MINI_COREDIR)/compress.c
@@ -3219,6 +3219,16 @@ win16: $(WIN16_BOLTLITE_OBJ)
 	    name $(WIN16_EXE)
 	@echo "  OK    $(WIN16_EXE)"
 
+WIN16_MICRO_SRCS = $(MICRO16_SRCS) $(COREDIR)/bp_codepage.c
+win16-micro:
+	mkdir -p $(WIN16_BDIR)
+	$(call micro16_compile,$(MINI_ENV) $(WCC16),-bt=windows,$(WIN16_MICRO_SRCS),$(WIN16_BDIR))
+	$(MINI_ENV) $(WLINK16) @$(WATCOM_BIN)/wlink.lnk system windows option eliminate \
+	    option map=$(WIN16_BDIR)/bpmicro.map \
+	    file {$(call micro16_objects,$(WIN16_BDIR),$(WIN16_MICRO_SRCS))} \
+	    name $(WIN16_BDIR)/bpmicro.exe
+	@echo "  OK    $(WIN16_BDIR)/bpmicro.exe"
+
 # ---- os2-16: Open Watcom, 16-bit OS/2 1.x compact model ----------------
 # OS/2 1.x headers are in a separate subdirectory from OS/2 2.x headers.
 OS2_16_CORE  = -bt=os2 $(OS2_16_MODEL) -0 $(MINI_CORE_FLAGS) -DBP_CREATOR_OS=BP_OS_OS2
@@ -3231,11 +3241,11 @@ OS2_16_BOLTLITE_FLAGS = -DBOLTLITE_8086_ASM
 OS2_16_BOLTLITE_OBJ = $(OS2_16_BDIR)/bl8086.obj
 endif
 
-.PHONY: os2-16 os2-16-optimized
+.PHONY: os2-16 os2-16-optimized os2-16-micro
 os2-16-optimized:
 	$(MAKE) os2-16 OS2_16_BDIR=build/os2-16-optimized$(MINI_ENC_SUFFIX) OS2_16_BOLTLITE_ASM=1
 
-os2-16: $(OS2_16_BOLTLITE_OBJ)
+os2-16: $(OS2_16_BOLTLITE_OBJ) os2-16-micro
 	mkdir -p $(OS2_16_BDIR)
 	$(MINI_ENV) $(WCC16) $(OS2_16_CORE)  $(OS2_16_INCS) -fo=$(OS2_16_BDIR)/archiver.obj   $(MINI_COREDIR)/archiver.c
 	$(MINI_ENV) $(WCC16) $(OS2_16_CORE)  $(OS2_16_INCS) -fo=$(OS2_16_BDIR)/compress.obj   $(MINI_COREDIR)/compress.c
@@ -3260,6 +3270,16 @@ os2-16: $(OS2_16_BOLTLITE_OBJ)
 	    $(call mini_enc_watcom_files,$(OS2_16_BDIR)) \
 	    name $(OS2_16_EXE)
 	@echo "  OK    $(OS2_16_EXE)"
+
+OS2_16_MICRO_SRCS = $(MICRO16_SRCS) $(COREDIR)/bp_codepage.c
+os2-16-micro:
+	mkdir -p $(OS2_16_BDIR)
+	$(call micro16_compile,$(MINI_ENV) $(WCC16),-bt=os2 $(OS2_16_INCS),$(OS2_16_MICRO_SRCS),$(OS2_16_BDIR))
+	$(MINI_ENV) $(WLINK16) @$(WATCOM_BIN)/wlink.lnk system os2 option eliminate \
+	    option map=$(OS2_16_BDIR)/bpmicro.map \
+	    file {$(call micro16_objects,$(OS2_16_BDIR),$(OS2_16_MICRO_SRCS))} \
+	    name $(OS2_16_BDIR)/bpmicro.exe
+	@echo "  OK    $(OS2_16_BDIR)/bpmicro.exe"
 
 $(DOS16_BDIR)/bl8086.obj: ASM_MEMORY_MODEL = $(DOS16_MODEL)
 $(OS2_16_BDIR)/bl8086.obj: ASM_MEMORY_MODEL = $(OS2_16_MODEL)

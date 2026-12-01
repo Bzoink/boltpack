@@ -962,10 +962,10 @@ create_package() {
             ;;
     esac
 
-    # DOS16 and CP/M-86 ship a separate Micro archiver alongside BPMINI.
+    # 16-bit Mini packages ship a separate Micro archiver alongside BPMINI.
     local micro_binary=""
     case "$platform" in
-        dos16) micro_binary=bpmicro.exe ;;
+        dos16|win16|os2-16) micro_binary=bpmicro.exe ;;
         cpm86) micro_binary=BPMICRO.CMD ;;
     esac
     if [ -n "$micro_binary" ]; then

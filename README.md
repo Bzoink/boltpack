@@ -67,10 +67,10 @@ fallback, and the Atari, Amiga and Mac packages have a 68020 version.
 | Windows 32-bit GUI (FLTK)     | [boltpack-1.12-win32-fltk-gui-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-win32-fltk-gui-x86.zip)       |
 | Total Commander plugin 64-bit | [boltpack-1.12-totalcmd-plugin-win64.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-totalcmd-plugin-win64.zip) |
 | Total Commander plugin 32-bit | [boltpack-1.12-totalcmd-plugin-win32.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-totalcmd-plugin-win32.zip) |
-| Windows 3.x 16-bit (mini)     | [boltpack-1.12-win16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-win16-x86.zip)                         |
-| MS-DOS 16-bit (mini)          | [boltpack-1.12-dos16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-dos16-x86.zip)                         |
-| CP/M-86 (mini)                | [boltpack-1.12-cpm86-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-cpm86-x86.zip) |
-| OS/2 1.x 16-bit (mini)        | [boltpack-1.12-os2-16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-os2-16-x86.zip)                       |
+| Windows 3.x 16-bit (Mini + Micro)     | [boltpack-1.12-win16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-win16-x86.zip)                         |
+| MS-DOS 16-bit (Mini + Micro)          | [boltpack-1.12-dos16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-dos16-x86.zip)                         |
+| CP/M-86 (Mini + Micro)                | [boltpack-1.12-cpm86-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-cpm86-x86.zip) |
+| OS/2 1.x 16-bit (Mini + Micro)        | [boltpack-1.12-os2-16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-os2-16-x86.zip)                       |
 | Amiga 68k (CLI + GUI)         | [boltpack-1.12-amiga-m68k.lha](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-amiga-m68k.lha)                       |
 | Atari TOS + GEM GUI           | [boltpack-1.12-atari-m68k.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-atari-m68k.zip)                       |
 | Classic Mac 68k               | [boltpack-1.12-mac68k.hqx](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-mac68k.hqx) |
@@ -141,11 +141,12 @@ BoltPack frontends recognize Micro archives by their header. The 32-bit and
 - **Command line** uses `create --micro` or `c --micro`. Use `-0` for Stored
   or `-1` for BoltLite. The 32-bit Linux `bpmini` uses `c --micro` with
   `-m0` or `-m1`. Use a new archive filename on Plan 9 and Sinclair QL.
-- **16-bit DOS and CP/M-86** use a separate `BPMICRO` program. Use
-  `BPMICRO C TRANSFER.BLM FILE.TXT` to create a Stored archive and
-  `BPMICRO X TRANSFER.BLM` to extract Stored or BoltLite. Use `L` to list,
-  `T` to test, or `I` for information. The two programs identify the
-  archive format by its header and point to each other when needed.
+- **16-bit DOS, Windows 3.x, OS/2 1.x, and CP/M-86** use a separate
+  `BPMICRO` program. Use
+  `BPMICRO C -m1 TRANSFER.BLM FILE.TXT` to create a BoltLite archive.
+  Stored (`-m0`) is the default. Use `BPMICRO X TRANSFER.BLM` to extract,
+  `L` to list, `T` to test, or `I` for information. The two programs
+  identify the archive format by its header and point to each other when needed.
 - **Desktop apps** create Micro when you save with a `.blm` extension. Use
   a new filename on Classic Mac OS.
 - **Total Commander** can create Micro through the BoltPack packer plugin
@@ -166,10 +167,11 @@ ignoring ASCII case.
 Micro omits directories, links, metadata and resource forks. It uses a
 single plain archive. Create a new archive to change the set of files.
 
-`make dos16` and `make cpm86` build both programs for their respective
-platform. `BPMICRO` uses local 8.3 file names and creates new files only.
-On DOS, `BPMICRO X TRANSFER.BLM OUT` extracts into an existing directory.
-The two builds have been tested in DOSBox-X and emu2.
+`make dos16`, `make win16`, `make os2-16`, and `make cpm86` build both
+programs for their respective platform. `BPMICRO` uses local 8.3 file names
+and creates new files only. On DOS, `BPMICRO X TRANSFER.BLM OUT` extracts
+into an existing directory. DOS16 and CP/M-86 have been tested in DOSBox-X
+and emu2.
 
 Run `make micro-binaries` to build all four 8-bit targets, or use one of the
 targets below.

@@ -38,7 +38,7 @@ src/frontend/
     win/main.c          Windows CLI (MinGW, win32/win64)
     dos/main.c          MS-DOS CLI (DJGPP / Turbo C)
     cpm86/main.c        CP/M-86 CLI mini (Open Watcom, BPMINI.CMD)
-    micro/bpmicro.c     DOS16 and CP/M-86 CLI for Micro archives
+    micro/bpmicro.c     16-bit Mini CLI companion for Micro archives
     os2/main.c          OS/2 CLI (Open Watcom / GCC+EMX)
     amiga/main.c        AmigaOS 2.x/3.x CLI (m68k-amigaos-gcc)
     amigaos4/main.c     AmigaOS 4.x CLI (ppc-amigaos-gcc)             — thin Amiga wrapper
@@ -563,12 +563,14 @@ stdio streams (`BP_VOL_OWN_STREAMS`), because the program must fit one
 64 KiB code segment. The Win16, OS/2 16-bit, CP/M-86 and Linux mini CLIs use
 the same core with one-volume archives.
 
-`make dos16` and `make cpm86` build `BPMICRO` alongside `BPMINI`. Use
-`BPMICRO C` to create a Stored Micro archive, `X` to extract Stored or
-BoltLite Micro archives, and `L`, `T`, and `I` to inspect them. Each tool
+`make dos16`, `make win16`, `make os2-16`, and `make cpm86` build `BPMICRO`
+alongside `BPMINI`. Use
+`BPMICRO C -m1` to create a BoltLite Micro archive, or `C` with `-m0` or
+no method option to create a Stored archive. Use `X` to extract either
+method and `L`, `T`, and `I` to inspect the archive. Each tool
 identifies archives by their header and directs users to the companion tool
-when they select the other format. Run `make dos16-micro-test` or
-`make cpm86-micro-test` to exercise the split in DOSBox-X or emu2.
+when they select the other format. DOS16 and CP/M-86 have emulator tests in
+DOSBox-X and emu2.
 
 ```sh
 make dos16-dosboxx-volume-test   # DOSBox-X, FAT12 floppy image, Linux exchange

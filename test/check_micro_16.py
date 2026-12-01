@@ -114,9 +114,15 @@ def check_micro(args, work):
         ("x MICRO.DAT" + (" OUT" if args.platform == "dos" else ""), 0, "PAYLOAD.BIN"),
         ("c NEW.BLM INPUT.BIN ZERO", 0, None),
         ("c NEW.BLM INPUT.BIN", 1, "destination already exists"),
+        ("c -m1 LITE.BLM INPUT.BIN ZERO", 0, None),
+        ("c -m2 INVALID.BLM INPUT.BIN", 1, "use -m0 or -m1"),
         ("t NEW.BLM", 0, "Testing ZERO"),
+        ("t LITE.BLM", 0, "Testing INPUT.BIN"),
     ]
     guest(args, args.micro, work, tests)
+    (work / "INPUT.BIN").unlink()
+    (work / "ZERO").unlink()
+    guest(args, args.micro, work, [("x LITE.BLM", 0, "Extracted INPUT.BIN")])
     for refused in ("ALIAS", "BEFORE", "BROKEN"):
         assert present(work, refused) is None, refused
     assert actual_bytes(work, "INPUT.BIN") == PAYLOAD
@@ -127,6 +133,10 @@ def check_micro(args, work):
     stored = micro_ref.parse(actual_bytes(work, "NEW.BLM"))
     assert [(entry["name"], entry["data"], entry["method"]) for entry in stored] == [
         ("INPUT.BIN", PAYLOAD, 0), ("ZERO", b"", 0),
+    ]
+    lite = micro_ref.parse(actual_bytes(work, "LITE.BLM"))
+    assert [(entry["name"], entry["data"], entry["method"]) for entry in lite] == [
+        ("INPUT.BIN", PAYLOAD, 1), ("ZERO", b"", 1),
     ]
 
 

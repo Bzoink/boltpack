@@ -331,7 +331,7 @@ static long source_size(const char *path)
     return size;
 }
 
-static int create_archive(const char *path, int argc, char **argv)
+static int create_archive(const char *path, int argc, char **argv, int method)
 {
     char leaf[LOCAL_NAME_SIZE];
     char utf8[MU_NAME_MAX + 1U];
@@ -392,7 +392,7 @@ static int create_archive(const char *path, int argc, char **argv)
             break;
         }
         status = mu_write_entry((const mu_u8 *)utf8, (unsigned)strlen(utf8),
-                                (mu_u32)size, MU_METHOD_STORED, input_block, input_block);
+                                (mu_u32)size, method, input_block, output_block);
         if ((fclose(source) != 0 || io_failed) && status == MU_OK) status = MU_ERR_IO;
     }
     if (status == MU_OK) status = mu_write_end();
@@ -407,7 +407,20 @@ int main(int argc, char **argv)
 
     if (argc >= 3 && strlen(argv[1]) == 1) {
         mode = (char)tolower((unsigned char)argv[1][0]);
-        if (mode == 'c' && argc >= 4) return create_archive(argv[2], argc - 3, argv + 3);
+        if (mode == 'c') {
+            int arg = 2;
+            int method = MU_METHOD_STORED;
+            const char *option = argv[arg];
+
+            if (strlen(option) == 3 && option[0] == '-' &&
+                tolower((unsigned char)option[1]) == 'm') {
+                if (option[2] == '1') method = MU_METHOD_LITE;
+                else if (option[2] != '0') return report("use -m0 or -m1", option);
+                arg++;
+            }
+            if (argc > arg + 1)
+                return create_archive(argv[arg], argc - arg - 1, argv + arg + 1, method);
+        }
 #ifndef BP_MICRO_CPM86
         if (mode == 'x' && argc == 4) {
             struct stat status;
@@ -424,13 +437,13 @@ int main(int argc, char **argv)
             return read_archive(argv[2]);
         }
     }
-    fputs("Usage: BPMICRO C archive file...\n"
+    fputs("Usage: BPMICRO C [-m0|-m1] archive file...\n"
           "       BPMICRO L|T|I archive\n"
 #ifdef BP_MICRO_CPM86
           "       BPMICRO X archive\n"
 #else
           "       BPMICRO X archive [directory]\n"
 #endif
-          "C creates Stored archives. X extracts Stored and BoltLite archives.\n", stderr);
+          "-m0 stores files (default). -m1 compresses with BoltLite.\n", stderr);
     return 2;
 }
