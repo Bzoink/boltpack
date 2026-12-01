@@ -962,6 +962,21 @@ create_package() {
             ;;
     esac
 
+    # DOS16 and CP/M-86 ship a separate Micro archiver alongside BPMINI.
+    local micro_binary=""
+    case "$platform" in
+        dos16) micro_binary=bpmicro.exe ;;
+        cpm86) micro_binary=BPMICRO.CMD ;;
+    esac
+    if [ -n "$micro_binary" ]; then
+        local micro_source="$BUILDDIR/$platform-optimized/$micro_binary"
+        if [ ! -f "$micro_source" ]; then
+            log_error "Micro binary not found: $micro_source"
+            return 1
+        fi
+        cp "$micro_source" "$stagindir/$micro_binary" || return 1
+    fi
+
     # For Windows platforms, copy all binaries (exe, wcx, config exe)
     if [ "$platform" = "win32" ] || [ "$platform" = "win64" ]; then
         for extra in "$BUILDDIR/$platform"/boltpack*.exe \
@@ -999,6 +1014,10 @@ create_package() {
             ;;
     esac
     
+    if [ -n "$micro_binary" ]; then
+        cat "$TEMPLATESDIR/README-micro16.txt" >> "$stagindir/README.txt" || return 1
+    fi
+
     # Copy RELEASE-NOTES (8.3 systems cannot hold RELEASE-NOTES.txt)
     local notes_name="RELEASE-NOTES.txt"
     if [ -n "${PLATFORM_SHORT_NAMES[$platform]:-}" ]; then

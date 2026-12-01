@@ -37,7 +37,8 @@ src/frontend/
     linux/main.c        Linux CLI (POSIX, x86-64)   — also base for arm, arm64, riscv, musl, wasm, e2k
     win/main.c          Windows CLI (MinGW, win32/win64)
     dos/main.c          MS-DOS CLI (DJGPP / Turbo C)
-    cpm86/main.c        CP/M-86 CLI mini (Aztec C 86 / Turbo C, BPMINI.CMD)
+    cpm86/main.c        CP/M-86 CLI mini (Open Watcom, BPMINI.CMD)
+    micro/bpmicro.c     DOS16 and CP/M-86 CLI for Micro archives
     os2/main.c          OS/2 CLI (Open Watcom / GCC+EMX)
     amiga/main.c        AmigaOS 2.x/3.x CLI (m68k-amigaos-gcc)
     amigaos4/main.c     AmigaOS 4.x CLI (ppc-amigaos-gcc)             — thin Amiga wrapper
@@ -554,13 +555,20 @@ options: `bpmini c -v 1.44M --pause A:\BACKUP.BLT C:\DOCS` writes
 any volume, asking at the console for one that is missing (`--pause` also
 asks when input is redirected). Without anyone to ask, extraction first checks
 that every volume is present. Volumes are created as `BPK####.TMP` stages
-beside their final names and renamed into place; an older file of the same
-name is removed first unless it is read-only or a directory. Sizes are
+beside their final names and renamed into place. A read-only file, directory,
+or Micro archive at the target path blocks replacement. Sizes are
 parsed in 32 bits (fractions to six digits) and limited to 16K-2 GiB. It uses
 the shared `src/frontend/common/volume_files.h` with DOS handles instead of
 stdio streams (`BP_VOL_OWN_STREAMS`), because the program must fit one
 64 KiB code segment. The Win16, OS/2 16-bit, CP/M-86 and Linux mini CLIs use
 the same core with one-volume archives.
+
+`make dos16` and `make cpm86` build `BPMICRO` alongside `BPMINI`. Use
+`BPMICRO C` to create a Stored Micro archive, `X` to extract Stored or
+BoltLite Micro archives, and `L`, `T`, and `I` to inspect them. Each tool
+identifies archives by their header and directs users to the companion tool
+when they select the other format. Run `make dos16-micro-test` or
+`make cpm86-micro-test` to exercise the split in DOSBox-X or emu2.
 
 ```sh
 make dos16-dosboxx-volume-test   # DOSBox-X, FAT12 floppy image, Linux exchange

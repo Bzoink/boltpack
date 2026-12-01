@@ -9,13 +9,14 @@ FILES
 -----
 
   BPMINI.CMD       Command-line program (8086 assembly BoltLite decoder)
+  BPMICRO.CMD      Micro archive program
   C_BUILD\         Plain C build of BPMINI.CMD (see below)
   README.TXT       This file
   RELNOTES.TXT     Release notes
   LICENSE          License terms
 
-Copy BPMINI.CMD to a CP/M-86 disk. The files are plain text with CRLF line
-endings, and the names are 8.3.
+Copy BPMINI.CMD and BPMICRO.CMD to a CP/M-86 disk. The documentation uses
+CRLF line endings and all file names are 8.3.
 
 COMMANDS
 --------

@@ -2939,9 +2939,20 @@ done)
 endef
 mini_enc_watcom_files = $(foreach name,$(notdir $(MINI_ENC_SRCS:.c=.obj)),file {$(1)/$(name)})
 
-# The two readers together exceed one 64 KiB code segment on 16-bit Mini.
-MINI_WATCOM_MODEL ?= -ml
-MINI_ASM_CODE_FLAGS = $(if $(filter -ml -mm -mh,$(MINI_WATCOM_MODEL)),-dBOLTLITE_FAR_CODE)
+# DOS16 and CP/M-86 build Micro as a separate program. Encryption and the
+# combined OS/2 16-bit readers still use the large model by default.
+MINI_SPLIT_MODEL = $(or $(MINI_WATCOM_MODEL),$(if $(MINI_ENC_SUFFIX),-ml,-mc))
+OS2_16_MODEL = $(or $(MINI_WATCOM_MODEL),-ml)
+mini_asm_code_flags = $(if $(filter -ml -mm -mh,$(1)),-dBOLTLITE_FAR_CODE)
+
+MICRO16_SRCS = src/frontend/micro/bpmicro.c $(addprefix $(COREDIR)/micro/,micro_crc.c micro_dec.c micro_enc.c)
+MICRO16_FLAGS = -mc -0 -os -zm -w4 -wcd=202 -DSIZEOF_INT=2 -DSIZEOF_LONG=4 -DBP_MINI -DMU_NO_LITE_ENCODE
+micro16_objects = $(addprefix $(1)/micro-,$(notdir $(2:.c=.obj)))
+define micro16_compile
+set -e; for src in $(3); do \
+    base=$${src##*/}; $(1) $(MICRO16_FLAGS) $(2) -fo="$(4)/micro-$${base%.c}.obj" "$$src"; \
+done
+endef
 
 # ---- mini-test: Linux build to verify C89 syntax (no 16-bit flags) ------
 # Core sources are compiled with strict -ansi -pedantic to confirm C89 compliance.
@@ -3013,10 +3024,11 @@ linuxmini:
 	@echo "  OK    $(LINUXMINI_EXE)"
 
 # ---- dos16: Open Watcom, 16-bit DOS compact model -----------------------
+DOS16_MODEL = $(MINI_SPLIT_MODEL)
 DOS16_CODEPAGE_FLAGS ?=
 DOS16_TEST_FLAGS ?=
-DOS16_CORE  = -bt=dos $(MINI_WATCOM_MODEL) -0 $(MINI_CORE_FLAGS) -DBP_CREATOR_OS=BP_OS_DOS $(DOS16_CODEPAGE_FLAGS)
-DOS16_FRONT = -bt=dos $(MINI_WATCOM_MODEL) -0 $(MINI_FRONT_FLAGS) -DBP_CREATOR_OS=BP_OS_DOS $(DOS16_CODEPAGE_FLAGS) $(DOS16_TEST_FLAGS)
+DOS16_CORE  = -bt=dos $(DOS16_MODEL) -0 $(MINI_CORE_FLAGS) -DBP_MINI_EXTERNAL_MICRO -DBP_CREATOR_OS=BP_OS_DOS $(DOS16_CODEPAGE_FLAGS)
+DOS16_FRONT = -bt=dos $(DOS16_MODEL) -0 $(MINI_FRONT_FLAGS) -DBP_MINI_EXTERNAL_MICRO -DBP_CREATOR_OS=BP_OS_DOS $(DOS16_CODEPAGE_FLAGS) $(DOS16_TEST_FLAGS)
 DOS16_BDIR   = build/dos16$(MINI_ENC_SUFFIX)
 DOS16_EXE    = $(DOS16_BDIR)/bpmini.exe
 DOS16_OPT_BDIR = build/dos16-optimized$(MINI_ENC_SUFFIX)
@@ -3033,11 +3045,11 @@ DOS16_STACK_ALLOC_FLAGS = -DBP_TEST_ALLOC_ACCOUNTING \
 	-Dmalloc=bp_test_malloc -Dcalloc=bp_test_calloc \
 	-Drealloc=bp_test_realloc -Dfree=bp_test_free
 
-.PHONY: dos16 dos16-optimized
+.PHONY: dos16 dos16-optimized dos16-micro
 dos16-optimized:
 	$(MAKE) dos16 DOS16_BDIR=$(DOS16_OPT_BDIR) DOS16_BOLTLITE_ASM=1
 
-dos16: $(DOS16_BOLTLITE_OBJ)
+dos16: $(DOS16_BOLTLITE_OBJ) dos16-micro
 	mkdir -p $(DOS16_BDIR)
 	$(MINI_ENV) $(WCC16) $(DOS16_CORE)  $(MINI_INCS) -fo=$(DOS16_BDIR)/archiver.obj   $(MINI_COREDIR)/archiver.c
 	$(MINI_ENV) $(WCC16) $(DOS16_CORE)  $(MINI_INCS) -fo=$(DOS16_BDIR)/compress.obj   $(MINI_COREDIR)/compress.c
@@ -3062,10 +3074,20 @@ dos16: $(DOS16_BOLTLITE_OBJ)
 	    name $(DOS16_EXE)
 	@echo "  OK    $(DOS16_EXE)"
 
+DOS16_MICRO_SRCS = $(MICRO16_SRCS) $(COREDIR)/bp_codepage.c
+dos16-micro:
+	mkdir -p $(DOS16_BDIR)
+	$(call micro16_compile,$(MINI_ENV) $(WCC16),-bt=dos $(DOS16_CODEPAGE_FLAGS),$(DOS16_MICRO_SRCS),$(DOS16_BDIR))
+	$(MINI_ENV) $(WLINK16) @$(WATCOM_BIN)/wlink.lnk system dos option eliminate \
+	    option stack=$(DOS16_STACK_BYTES) option map=$(DOS16_BDIR)/bpmicro.map \
+	    file {$(call micro16_objects,$(DOS16_BDIR),$(DOS16_MICRO_SRCS))} \
+	    name $(DOS16_BDIR)/bpmicro.exe
+	@echo "  OK    $(DOS16_BDIR)/bpmicro.exe"
+
 DOS16_BOLTLITE_CHECK_DIR = build/$@
 DOS16_BOLTLITE_CHECK_MODEL = -mc
-DOS16_BOLTLITE_CHECK_CORE = $(filter-out $(MINI_WATCOM_MODEL),$(DOS16_CORE)) $(DOS16_BOLTLITE_CHECK_MODEL)
-DOS16_BOLTLITE_CHECK_FRONT = $(filter-out $(MINI_WATCOM_MODEL),$(DOS16_FRONT)) $(DOS16_BOLTLITE_CHECK_MODEL)
+DOS16_BOLTLITE_CHECK_CORE = $(filter-out $(DOS16_MODEL),$(DOS16_CORE)) $(DOS16_BOLTLITE_CHECK_MODEL)
+DOS16_BOLTLITE_CHECK_FRONT = $(filter-out $(DOS16_MODEL),$(DOS16_FRONT)) $(DOS16_BOLTLITE_CHECK_MODEL)
 
 .PHONY: dos16-boltlite-asm-test dos16-boltlite-far-test
 dos16-boltlite-far-test: DOS16_BOLTLITE_CHECK_MODEL = -ml
@@ -3096,6 +3118,7 @@ dos16-boltlite-asm-test dos16-boltlite-far-test:
 	@grep -q '^PASS: .* BoltLite C/8086 cases' $(DOS16_BOLTLITE_CHECK_DIR)/BLCHECK.TXT
 
 .PHONY: dos16-stack-probe
+dos16-stack-probe: DOS16_MODEL = $(or $(MINI_WATCOM_MODEL),-ml)
 dos16-stack-probe:
 	mkdir -p $(DOS16_STACK_BDIR)
 	$(MINI_ENV) $(WCC16) $(DOS16_CORE) -DBP_TEST_STACK_HIGHWATER $(DOS16_STACK_ALLOC_FLAGS) $(MINI_INCS) \
@@ -3112,7 +3135,7 @@ dos16-stack-probe:
 	    -fo=$(DOS16_STACK_BDIR)/bp_codepage.obj $(COREDIR)/bp_codepage.c
 	$(MINI_ENV) $(WCC16) $(DOS16_FRONT) -DBP_TEST_STACK_HIGHWATER $(DOS16_STACK_ALLOC_FLAGS) $(MINI_INCS) \
 	    -fo=$(DOS16_STACK_BDIR)/main.obj src/frontend/dos16/main.c
-	$(MINI_ENV) $(WCC16) -bt=dos -mc -0 -za -os -zm -w4 -wcd=202 \
+	$(MINI_ENV) $(WCC16) -bt=dos $(DOS16_MODEL) -0 -za -os -zm -w4 -wcd=202 \
 	    -i=$(WATCOM)/h -fo=$(DOS16_STACK_BDIR)/alloc_probe.obj \
 	    test/dos16_alloc_probe.c
 	$(MINI_ENV) $(WCC16) $(DOS16_FRONT) $(MINI_INCS) \
@@ -3198,8 +3221,8 @@ win16: $(WIN16_BOLTLITE_OBJ)
 
 # ---- os2-16: Open Watcom, 16-bit OS/2 1.x compact model ----------------
 # OS/2 1.x headers are in a separate subdirectory from OS/2 2.x headers.
-OS2_16_CORE  = -bt=os2 $(MINI_WATCOM_MODEL) -0 $(MINI_CORE_FLAGS) -DBP_CREATOR_OS=BP_OS_OS2
-OS2_16_FRONT = -bt=os2 $(MINI_WATCOM_MODEL) -0 $(MINI_FRONT_FLAGS) -DBP_CREATOR_OS=BP_OS_OS2
+OS2_16_CORE  = -bt=os2 $(OS2_16_MODEL) -0 $(MINI_CORE_FLAGS) -DBP_CREATOR_OS=BP_OS_OS2
+OS2_16_FRONT = -bt=os2 $(OS2_16_MODEL) -0 $(MINI_FRONT_FLAGS) -DBP_CREATOR_OS=BP_OS_OS2
 OS2_16_INCS  = $(MINI_INCS) -i=$(WATCOM_ROOT)/h/os21x
 OS2_16_BDIR  = build/os2-16$(MINI_ENC_SUFFIX)
 OS2_16_EXE   = $(OS2_16_BDIR)/bpmini.exe
@@ -3238,9 +3261,11 @@ os2-16: $(OS2_16_BOLTLITE_OBJ)
 	    name $(OS2_16_EXE)
 	@echo "  OK    $(OS2_16_EXE)"
 
+$(DOS16_BDIR)/bl8086.obj: ASM_MEMORY_MODEL = $(DOS16_MODEL)
+$(OS2_16_BDIR)/bl8086.obj: ASM_MEMORY_MODEL = $(OS2_16_MODEL)
 $(DOS16_BDIR)/bl8086.obj $(OS2_16_BDIR)/bl8086.obj: $(COREDIR)/boltlite_8086.asm Makefile
 	mkdir -p $(@D)
-	$(MINI_ENV) $(WASM16) -0 -we $(MINI_ASM_CODE_FLAGS) -fo=$@ $<
+	$(MINI_ENV) $(WASM16) -0 -we $(call mini_asm_code_flags,$(ASM_MEMORY_MODEL)) -fo=$@ $<
 
 $(WIN16_BDIR)/bl8086.obj: $(COREDIR)/boltlite_8086.asm
 	mkdir -p $(@D)
@@ -3251,8 +3276,8 @@ CPM86_WATCOM_ROOT ?= /opt/watcom-cpm86
 CPM86_WATCOM_BIN = $(CPM86_WATCOM_ROOT)/binl64
 CPM86_ENV = WATCOM=$(CPM86_WATCOM_ROOT) INCLUDE=$(CPM86_WATCOM_ROOT)/h
 CPM86_LIB = $(CPM86_WATCOM_ROOT)/lib286/cpm86
-CPM86_FLAGS = -bt=cpm86 $(MINI_WATCOM_MODEL) -0 -DBP_CREATOR_OS=BP_OS_CPM86
-CPM86_MODEL = $(patsubst -m%,%,$(MINI_WATCOM_MODEL))
+CPM86_FLAGS = -bt=cpm86 $(MINI_SPLIT_MODEL) -0 -DBP_MINI_EXTERNAL_MICRO -DBP_CREATOR_OS=BP_OS_CPM86
+CPM86_MODEL = $(patsubst -m%,%,$(MINI_SPLIT_MODEL))
 CPM86_INCS = -i=$(CPM86_WATCOM_ROOT)/h -i=$(COREDIR) -i=$(MINI_COREDIR) -i=$(MINI_SHARED)
 CPM86_BDIR = build/cpm86$(MINI_ENC_SUFFIX)
 # A 64 KiB reserve gives the CP/M runtime one far-heap segment on loaders
@@ -3264,11 +3289,11 @@ CPM86_BOLTLITE_FLAGS = -DBOLTLITE_8086_ASM
 CPM86_BOLTLITE_OBJ = $(CPM86_BDIR)/bl8086.obj
 endif
 
-.PHONY: cpm86 cpm86-optimized cpm86-boltlite-asm-test
+.PHONY: cpm86 cpm86-optimized cpm86-micro cpm86-boltlite-asm-test
 cpm86-optimized:
 	$(MAKE) cpm86 CPM86_BDIR=build/cpm86-optimized$(MINI_ENC_SUFFIX) CPM86_BOLTLITE_ASM=1
 
-cpm86: $(CPM86_BOLTLITE_OBJ)
+cpm86: $(CPM86_BOLTLITE_OBJ) cpm86-micro
 	mkdir -p $(CPM86_BDIR)
 	$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wcc $(CPM86_FLAGS) $(MINI_CORE_FLAGS) $(CPM86_INCS) -fo=$(CPM86_BDIR)/archiver.obj $(MINI_COREDIR)/archiver.c
 	$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wcc $(CPM86_FLAGS) $(MINI_CORE_FLAGS) $(CPM86_INCS) -fo=$(CPM86_BDIR)/compress.obj $(MINI_COREDIR)/compress.c
@@ -3289,7 +3314,26 @@ cpm86: $(CPM86_BOLTLITE_OBJ)
 
 $(CPM86_BDIR)/bl8086.obj: $(COREDIR)/boltlite_8086.asm Makefile
 	mkdir -p $(@D)
-	$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wasm -0 -we $(MINI_ASM_CODE_FLAGS) -fo=$@ $<
+	$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wasm -0 -we $(call mini_asm_code_flags,$(MINI_SPLIT_MODEL)) -fo=$@ $<
+
+cpm86-micro:
+	mkdir -p $(CPM86_BDIR)
+	$(call micro16_compile,$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wcc,-bt=cpm86 -DBP_MICRO_CPM86,$(MICRO16_SRCS),$(CPM86_BDIR))
+	$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wlink @$(CPM86_WATCOM_BIN)/wlink.lnk system cpm86 option eliminate \
+	    option start=_cstart_ option farheap=0x2000 option map=$(CPM86_BDIR)/bpmicro.map \
+	    file $(CPM86_LIB)/cstartcm.obj \
+	    file {$(call micro16_objects,$(CPM86_BDIR),$(MICRO16_SRCS))} \
+	    library $(CPM86_LIB)/clibc.lib name $(CPM86_BDIR)/BPMICRO.CMD
+	@echo "  OK    $(CPM86_BDIR)/BPMICRO.CMD"
+
+.PHONY: dos16-micro-test cpm86-micro-test
+dos16-micro-test: all dos16
+	python3 test/check_micro_16.py --platform dos --watcom "$(WATCOM_ROOT)" \
+	    --dosbox "$(DOSBOX_X)" --mini $(DOS16_EXE) --micro $(DOS16_BDIR)/bpmicro.exe --full $(TARGET)
+
+cpm86-micro-test: all cpm86
+	python3 test/check_micro_16.py --platform cpm86 --emu2 "$(CPM86_EMULATOR)" \
+	    --mini $(CPM86_BDIR)/BPMINI.CMD --micro $(CPM86_BDIR)/BPMICRO.CMD --full $(TARGET)
 
 cpm86-boltlite-asm-test: modern cpm86 cpm86-optimized
 	python3 test/check_cpm86_boltlite.py --emu2 "$(CPM86_EMULATOR)" \
@@ -4560,6 +4604,9 @@ UNIT_DOS16_RESOURCE_EXE = $(UNIT_DOS16_BDIR)/minires.exe
 UNIT_DOS16_ALLOC_EXE = $(UNIT_DOS16_BDIR)/miniallo.exe
 UNIT_DOS16_ALLOC_CLI_EXE = $(UNIT_DOS16_BDIR)/miniacli.exe
 UNIT_DOS16_ALLOC_DIR = $(UNIT_DOS16_BDIR)/alloc
+# Allocation instrumentation makes the test CLI too large for near code.
+UNIT_DOS16_ALLOC_CORE = $(filter-out $(DOS16_MODEL),$(DOS16_CORE)) -ml
+UNIT_DOS16_ALLOC_FRONT = $(filter-out $(DOS16_MODEL),$(DOS16_FRONT)) -ml
 UNIT_DOS16_ALLOC_FLAGS = -Dmalloc=bp_test_malloc -Dcalloc=bp_test_calloc \
 	-Drealloc=bp_test_realloc -Dfree=bp_test_free
 
@@ -4639,22 +4686,22 @@ unit-build-dos16: dos16
 	    file $(UNIT_DOS16_BDIR)/mini_resource16.obj \
 	    name $(UNIT_DOS16_RESOURCE_EXE)
 	mkdir -p $(UNIT_DOS16_ALLOC_DIR)
-	$(MINI_ENV) $(WCC16) $(DOS16_CORE) $(UNIT_DOS16_ALLOC_FLAGS) $(MINI_INCS) \
+	$(MINI_ENV) $(WCC16) $(UNIT_DOS16_ALLOC_CORE) $(UNIT_DOS16_ALLOC_FLAGS) $(MINI_INCS) \
 	    -fo=$(UNIT_DOS16_ALLOC_DIR)/archiver.obj $(MINI_COREDIR)/archiver.c
-	$(MINI_ENV) $(WCC16) $(DOS16_CORE) $(UNIT_DOS16_ALLOC_FLAGS) $(MINI_INCS) \
+	$(MINI_ENV) $(WCC16) $(UNIT_DOS16_ALLOC_CORE) $(UNIT_DOS16_ALLOC_FLAGS) $(MINI_INCS) \
 	    -fo=$(UNIT_DOS16_ALLOC_DIR)/compress.obj $(MINI_COREDIR)/compress.c
-	$(MINI_ENV) $(WCC16) $(DOS16_CORE) $(UNIT_DOS16_ALLOC_FLAGS) $(MINI_INCS) \
+	$(MINI_ENV) $(WCC16) $(UNIT_DOS16_ALLOC_CORE) $(UNIT_DOS16_ALLOC_FLAGS) $(MINI_INCS) \
 	    -fo=$(UNIT_DOS16_ALLOC_DIR)/boltlite.obj $(COREDIR)/boltlite.c
-	$(MINI_ENV) $(WCC16) $(DOS16_CORE) $(UNIT_DOS16_ALLOC_FLAGS) $(MINI_INCS) \
+	$(MINI_ENV) $(WCC16) $(UNIT_DOS16_ALLOC_CORE) $(UNIT_DOS16_ALLOC_FLAGS) $(MINI_INCS) \
 	    -fo=$(UNIT_DOS16_ALLOC_DIR)/boltlz_decomp.obj $(MINI_COREDIR)/boltlz_decomp.c
-	$(MINI_ENV) $(WCC16) $(DOS16_FRONT) $(UNIT_DOS16_ALLOC_FLAGS) $(MINI_INCS) \
+	$(MINI_ENV) $(WCC16) $(UNIT_DOS16_ALLOC_FRONT) $(UNIT_DOS16_ALLOC_FLAGS) $(MINI_INCS) \
 	    -fo=$(UNIT_DOS16_ALLOC_DIR)/mini_common.obj $(MINI_SHARED)/mini_common.c
-	$(MINI_ENV) $(WCC16) $(DOS16_CORE) $(UNIT_DOS16_ALLOC_FLAGS) $(MINI_INCS) \
+	$(MINI_ENV) $(WCC16) $(UNIT_DOS16_ALLOC_CORE) $(UNIT_DOS16_ALLOC_FLAGS) $(MINI_INCS) \
 	    -fo=$(UNIT_DOS16_ALLOC_DIR)/bp_codepage.obj $(COREDIR)/bp_codepage.c
-	$(MINI_ENV) $(WCC16) $(DOS16_FRONT) $(MINI_INCS) \
+	$(MINI_ENV) $(WCC16) $(UNIT_DOS16_ALLOC_FRONT) $(MINI_INCS) \
 	    -fo=$(UNIT_DOS16_ALLOC_DIR)/mini_test_alloc_fail.obj \
 	    test/unit/mini_test_alloc_fail.c
-	$(MINI_ENV) $(WCC16) $(DOS16_FRONT) $(MINI_INCS) \
+	$(MINI_ENV) $(WCC16) $(UNIT_DOS16_ALLOC_FRONT) $(MINI_INCS) \
 	    -fo=$(UNIT_DOS16_ALLOC_DIR)/mini_test_allocator.obj \
 	    test/unit/mini_test_allocator.c
 	$(MINI_ENV) WATCOM=$(WATCOM_ROOT) $(WLINK16) @$(WATCOM_BIN)/wlink.lnk \
@@ -4668,7 +4715,7 @@ unit-build-dos16: dos16
 	    file $(UNIT_DOS16_ALLOC_DIR)/mini_test_alloc_fail.obj \
 	    file $(UNIT_DOS16_ALLOC_DIR)/mini_test_allocator.obj \
 	    name $(UNIT_DOS16_ALLOC_EXE)
-	$(MINI_ENV) $(WCC16) $(DOS16_FRONT) $(UNIT_DOS16_ALLOC_FLAGS) \
+	$(MINI_ENV) $(WCC16) $(UNIT_DOS16_ALLOC_FRONT) $(UNIT_DOS16_ALLOC_FLAGS) \
 	    -DBP_TEST_ALLOC_CLI $(MINI_INCS) \
 	    -fo=$(UNIT_DOS16_ALLOC_DIR)/dos16_main.obj src/frontend/dos16/main.c
 	$(MINI_ENV) WATCOM=$(WATCOM_ROOT) $(WLINK16) @$(WATCOM_BIN)/wlink.lnk \

@@ -128,7 +128,7 @@ password- or key-protected archives (`boltpack create --encrypt ...`, format 8).
 cryptographer, the format may still change, and only the POSIX command lines that wrap it, the macOS command line and the Windows command line read it (tested on a Linux host and under Wine, not on those systems). Read
 [docs/encryption.md](docs/encryption.md) before using it.
 
-## BoltPack Micro for 8-bit systems
+## BoltPack Micro
 
 The initial experimental Micro targets are the Commodore 64, Z80 CP/M-80,
 Apple II with ProDOS, and Atari 800. Each build includes `BPMK` to create
@@ -141,6 +141,11 @@ BoltPack frontends recognize Micro archives by their header. The 32-bit and
 - **Command line** uses `create --micro` or `c --micro`. Use `-0` for Stored
   or `-1` for BoltLite. The 32-bit Linux `bpmini` uses `c --micro` with
   `-m0` or `-m1`. Use a new archive filename on Plan 9 and Sinclair QL.
+- **16-bit DOS and CP/M-86** use a separate `BPMICRO` program. Use
+  `BPMICRO C TRANSFER.BLM FILE.TXT` to create a Stored archive and
+  `BPMICRO X TRANSFER.BLM` to extract Stored or BoltLite. Use `L` to list,
+  `T` to test, or `I` for information. The two programs identify the
+  archive format by its header and point to each other when needed.
 - **Desktop apps** create Micro when you save with a `.blm` extension. Use
   a new filename on Classic Mac OS.
 - **Total Commander** can create Micro through the BoltPack packer plugin
@@ -153,14 +158,21 @@ BoltPack frontends recognize Micro archives by their header. The 32-bit and
 ./build/linux/boltpack extract -o received transfer.blm
 ```
 
-Micro defaults to BoltLite and 8 KiB blocks. The CLI accepts `512`, `1k`,
-`2k`, `4k`, or `8k` with `-b`. Use the joined form, such as `-b2k`, in
-`bpmini`. The archive contains regular files under their basenames. Names
-must be valid UTF-8 of at most 63 bytes and distinct ignoring ASCII case.
+The `create --micro` command defaults to BoltLite and 8 KiB blocks. It
+accepts `512`, `1k`, `2k`, `4k`, or `8k` with `-b`. Use the joined form,
+such as `-b2k`, in `bpmini`. The archive contains regular files under their
+basenames. Names must be valid UTF-8 of at most 63 bytes and distinct
+ignoring ASCII case.
 Micro omits directories, links, metadata and resource forks. It uses a
 single plain archive. Create a new archive to change the set of files.
 
-Run `make micro-binaries` to build all four, or use one of the targets below.
+`make dos16` and `make cpm86` build both programs for their respective
+platform. `BPMICRO` uses local 8.3 file names and creates new files only.
+On DOS, `BPMICRO X TRANSFER.BLM OUT` extracts into an existing directory.
+The two builds have been tested in DOSBox-X and emu2.
+
+Run `make micro-binaries` to build all four 8-bit targets, or use one of the
+targets below.
 The builds need Python 3 and the compiler indicated for each platform.
 
 | Platform | Make target | Compiler | Binaries |

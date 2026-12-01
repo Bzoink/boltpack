@@ -27,10 +27,14 @@
  * Licensed under the BSD 2-Clause License
  */
 
+#ifdef BP_MINI_EXTERNAL_MICRO
+#include "../../core/archive_peek.h"
+#endif
 #include "../../core/mini/archiver.h"
 #include "../../core/mini/stack_probe.h"
 #include "../mini_shared/mini_common.h"
 #include "../mini_shared/dos_time.h"
+#include "path83.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -953,6 +957,10 @@ static int dos16_publish_archive(const char *target, const char *stage,
 #define BP_VOL_PATH_MAX BP_MAX_PATH
 #define BP_VOL_PROG     PROG_NAME
 
+#ifdef BP_MINI_EXTERNAL_MICRO
+static int dos16_existing_micro(const char *path);
+#endif
+
 #ifdef __WATCOMC__
 /* Volume files are DOS handles, like the archive files of this frontend
  * (stdio streams would not fit the 64 KiB code segment). */
@@ -1025,6 +1033,13 @@ static int vol_hook_sync(bp_vol_stream_t s)
 static int vol_hook_publish(const char *tmp, const char *target)
 {
     unsigned attr;
+#ifdef BP_MINI_EXTERNAL_MICRO
+    if (dos16_existing_micro(target)) {
+        fprintf(stderr, "Micro archive %s. Use BPMICRO to open it.\n", target);
+        errno = EEXIST;
+        return -1;
+    }
+#endif
     if (_dos_getfileattr(target, &attr) == 0 &&
         ((attr & (_A_SUBDIR | _A_RDONLY)) != 0 || remove(target) != 0))
         return -1;
@@ -1092,10 +1107,34 @@ static int vol_hook_verbose(void)
 
 static bp_vol_files_t g_vf;
 
+#ifdef BP_MINI_EXTERNAL_MICRO
+static int dos16_existing_micro(const char *path)
+{
+    bp_vol_stream_t file;
+    unsigned char header[6];
+    long got;
+
+    if (!dos16_path_is_83(path, BP_TYPE_DATA)) return 0;
+    file = vol_hook_open_read(path);
+    if (file == BP_VOL_NO_STREAM) return 0;
+    got = vol_hook_read(file, header, sizeof header);
+    vol_hook_close(file);
+    return got == (long)sizeof header &&
+           bp_header_format_version(header) == BP_FORMAT_MICRO_VERSION;
+}
+#endif
+
 /* Open the archive (any volume of a set) for reading. */
 static int open_source(const char *arc_path, bp_volume_source_t *src)
 {
-    return vol_source_open(&g_vf, src, arc_path, g_pause);
+    int rc = vol_source_open(&g_vf, src, arc_path, g_pause);
+#ifdef BP_MINI_EXTERNAL_MICRO
+    if (rc == 0 && !g_vf.last_given && dos16_existing_micro(arc_path)) {
+        strcpy(g_vf.last_name, arc_path);
+        g_vf.last_given = 1;
+    }
+#endif
+    return rc;
 }
 
 /* Report a failed operation, naming the volume when one was at fault. */
@@ -1209,6 +1248,12 @@ static int cmd_create(const char *arc_path, int argc, char **argv,
     BP_STACK_PROBE();
 
 #ifdef __WATCOMC__
+#ifdef BP_MINI_EXTERNAL_MICRO
+    if (!g_pause && dos16_existing_micro(arc_path)) {
+        fputs("Micro archive. Use BPMICRO to open it.\n", stderr);
+        return 1;
+    }
+#endif
     if (g_volume_size != 0)
         return cmd_create_volumes(arc_path, argc, argv, block_size, method);
     if (access(arc_path, 0) == 0) {
@@ -1331,75 +1376,6 @@ static int cmd_create(const char *arc_path, int argc, char **argv,
 }
 
 /* ---- cmd_extract ------------------------------------------------------- */
-
-static int dos16_component_is_83(const char *component, size_t length)
-{
-    size_t stem = 0, ext = 0, i;
-    char upper[5];
-    if (length == 0 || component[length - 1U] == '.' ||
-        component[length - 1U] == ' ') return 0;
-    while (stem < length && component[stem] != '.') stem++;
-    if (stem == 0 || stem > 8U) return 0;
-    if (stem < length) {
-        if (stem + 1U == length) return 0;
-        ext = length - stem - 1U;
-        if (ext > 3U || memchr(component + stem + 1U, '.', ext) != NULL)
-            return 0;
-    }
-    for (i = 0; i < length; i++) {
-        unsigned char ch = (unsigned char)component[i];
-        if (ch == '.') continue;
-        if (ch >= 0x80U) continue;
-        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
-              (ch >= '0' && ch <= '9') || strchr("$%'-_@~`!(){}^#&", ch)))
-            return 0;
-    }
-    if (stem <= 4U) {
-        for (i = 0; i < stem; i++) {
-            unsigned char ch = (unsigned char)component[i];
-            upper[i] = (char)(ch >= 'a' && ch <= 'z' ? ch - 'a' + 'A' : ch);
-        }
-        upper[stem] = '\0';
-        if (strcmp(upper, "CON") == 0 || strcmp(upper, "PRN") == 0 ||
-            strcmp(upper, "AUX") == 0 || strcmp(upper, "NUL") == 0 ||
-            (stem == 4U && upper[3] >= '1' && upper[3] <= '9' &&
-             (memcmp(upper, "COM", 3) == 0 || memcmp(upper, "LPT", 3) == 0)))
-            return 0;
-    }
-    return 1;
-}
-
-static int dos16_path_is_83(const char *path, bp_uint8 entry_type)
-{
-    const char *p = path;
-    const char *start;
-    const char *end;
-    size_t length;
-    if (path == NULL || *path == '\0') return 1;
-    length = strlen(path);
-    if (entry_type == BP_TYPE_DIR && length != 0 &&
-        (path[length - 1U] == '/' || path[length - 1U] == '\\'))
-        length--;
-    end = path + length;
-    if (((p[0] >= 'A' && p[0] <= 'Z') ||
-         (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':') p += 2;
-    while (p < end && (*p == '/' || *p == '\\')) p++;
-    if (p >= end) return 1;
-    start = p;
-    for (p = start; ; p++) {
-        size_t component_length;
-        if (p == end || *p == '/' || *p == '\\') {
-            component_length = (size_t)(p - start);
-            if (component_length != 0 &&
-                !((component_length == 1U && start[0] == '.') ||
-                  (component_length == 2U && start[0] == '.' && start[1] == '.')) &&
-                !dos16_component_is_83(start, component_length)) return 0;
-            if (p == end) break;
-            start = p + 1;
-        }
-    }
-    return 1;
-}
 
 static int dos16_projected_name_preflight(const bp_mini_entry_t *entry,
                                           void *user_data)
@@ -1723,6 +1699,9 @@ static void usage(void)
           "  extract:  store (0), BoltLite (1), boltlz (2)\n",
           stderr);
 #endif
+#ifdef BP_MINI_EXTERNAL_MICRO
+    fputs("Use BPMICRO for Micro archives.\n", stderr);
+#endif
 #ifdef BP_MINI_ENCRYPTION
     bp_mini_crypto_usage();
 #endif
@@ -1769,6 +1748,12 @@ int main(int argc, char **argv)
     {
         int out = 1;
         for (i = 1; i < argc; i++) {
+#ifdef BP_MINI_EXTERNAL_MICRO
+            if (strcmp(argv[i], "--micro") == 0 || strcmp(argv[i], "--MICRO") == 0) {
+                fputs("Use BPMICRO C to create a Micro archive.\n", stderr);
+                return 1;
+            }
+#endif
             if (strcmp(argv[i], "--pause") == 0) {
                 g_pause = 1;
             } else if (strcmp(argv[i], "-v") == 0) {

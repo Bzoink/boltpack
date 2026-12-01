@@ -18,6 +18,9 @@
 #include "../bp_types.h"
 #include "../bp_metadata.h"
 
+/* A DOS16 or CP/M-86 Mini build delegates Micro to BPMICRO. */
+#define BP_ERR_MICRO_TOOL (-24)
+
 /* Maximum file name length in bytes (same as full archiver) */
 #define BP_MAX_NAME_LEN  65493U
 
@@ -55,7 +58,7 @@ typedef struct {
     bp_uint32         entry_list_cap;
     bp_uint64         archive_orig_total;
     bp_uint64         archive_comp_total;
-#if !defined(SIZEOF_INT) || SIZEOF_INT >= 4
+#if !defined(BP_MINI_EXTERNAL_MICRO) && (!defined(SIZEOF_INT) || SIZEOF_INT >= 4)
     void             *micro;
 #endif
     /* format 7 writer state */
@@ -121,7 +124,7 @@ void bp_mini_u64_print(bp_uint64 v);
 int bp_mini_archive_create(bp_mini_archive_t *ar, bp_io_t *io,
                            bp_uint32 block_size, bp_uint8 method);
 
-#if !defined(SIZEOF_INT) || SIZEOF_INT >= 4
+#if !defined(BP_MINI_EXTERNAL_MICRO) && (!defined(SIZEOF_INT) || SIZEOF_INT >= 4)
 int bp_mini_archive_create_micro(bp_mini_archive_t *ar, bp_io_t *io,
                                  bp_uint32 block_size, bp_uint8 method);
 #endif

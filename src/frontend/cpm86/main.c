@@ -22,6 +22,9 @@
  * Licensed under the BSD 2-Clause License
  */
 
+#ifdef BP_MINI_EXTERNAL_MICRO
+#include "../../core/archive_peek.h"
+#endif
 #include "../../core/mini/archiver.h"
 #include "../mini_shared/mini_common.h"
 #include "cpm86_path.h"
@@ -223,6 +226,15 @@ static int cmd_create(const char *arc_path, int argc, char **argv,
 
     fp = fopen(arc_path, "rb");
     if (fp != NULL) {
+#ifdef BP_MINI_EXTERNAL_MICRO
+        bp_uint8 header[6];
+        if (fread(header, 1, sizeof header, fp) == sizeof header &&
+            bp_header_format_version(header) == BP_FORMAT_MICRO_VERSION) {
+            fclose(fp);
+            fputs("Micro archive. Use BPMICRO to open it.\n", stderr);
+            return 1;
+        }
+#endif
         fclose(fp);
         fprintf(stderr, PROG_NAME ": archive already exists: %s\n", arc_path);
         return 1;
@@ -451,6 +463,9 @@ static void usage(void)
     fputs("Compression:\n"
           "  create:   store (0), BoltLite (1)\n"
           "  extract:  store (0), BoltLite (1), boltlz (2)\n", stderr);
+#ifdef BP_MINI_EXTERNAL_MICRO
+    fputs("Use BPMICRO for Micro archives.\n", stderr);
+#endif
 #ifdef BP_MINI_ENCRYPTION
     bp_mini_crypto_usage();
 #endif
@@ -488,6 +503,12 @@ int main(int argc, char **argv)
 
     for (i = 1; i < argc; i++) {
         if (argv[i][0] == '-') {
+#ifdef BP_MINI_EXTERNAL_MICRO
+            if (option_is(argv[i], "--micro")) {
+                fputs("Use BPMICRO C to create a Micro archive.\n", stderr);
+                return 1;
+            }
+#endif
             if (option_is(argv[i], "-b8k")) { block_size = 8192U; }
             else if (option_is(argv[i], "-b16k")) { block_size = 16384U; }
             else if (option_is(argv[i], "-b32k")) { block_size = 32768U; }

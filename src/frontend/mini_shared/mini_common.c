@@ -508,6 +508,9 @@ const char *bp_mini_strerror(int code)
     case BP_ERR_OVERFLOW:            return "block size too large; re-create archive with -b 32k";
     case BP_ERR_NAME_TOO_LONG:       return "entry name too long";
     case BP_ERR_UNSUPPORTED_METHOD:  return "compression method not supported by mini";
+#ifdef BP_MINI_EXTERNAL_MICRO
+    case BP_ERR_MICRO_TOOL:          return "Micro archive. Use BPMICRO to open it";
+#endif
     case BP_ERR_UNSUPPORTED_FEATURE: return "unsupported archive feature";
     case BP_ERR_COMPRESS:            return "compression failed";
     case BP_ERR_DECOMPRESS:          return "decompression failed";

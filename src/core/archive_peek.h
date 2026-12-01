@@ -7,6 +7,15 @@
 #define BP_ARCHIVE_PEEK_H
 #include "bp_types.h"
 
+/* The caller supplies the first six bytes of a potential archive. */
+static int bp_header_format_version(const bp_uint8 *h)
+{
+    if (h[0] != BP_MAGIC_0 || h[1] != BP_MAGIC_1 ||
+        h[2] != BP_MAGIC_2 || h[3] != BP_MAGIC_3)
+        return 0;
+    return (int)bp_read_le16(h + 4);
+}
+
 typedef struct {
     bp_volume_source_t real;
     bp_io_t           *held;      /* the last volume, opened to read its version */
@@ -48,10 +57,9 @@ static int peek_version(peek_t *p)
     if (io == NULL) return -1;       /* the format 7 reader reports this as BP_ERR_VOLUME */
     p->held = io;
     if (io->seek == NULL || io->read == NULL || io->seek(io->handle, 0, 0) != 0 ||
-        io->read(io->handle, h, 6) != 6 ||
-        h[0] != BP_MAGIC_0 || h[1] != BP_MAGIC_1 || h[2] != BP_MAGIC_2 || h[3] != BP_MAGIC_3)
+        io->read(io->handle, h, 6) != 6)
         return 0;
-    return (int)bp_read_le16(h + 4);
+    return bp_header_format_version(h);
 }
 
 static void peek_release(peek_t *p)
