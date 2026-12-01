@@ -431,10 +431,31 @@ static void optimal_parser(void)
 }
 #endif
 
+static void distance_lookup(void)
+{
+    fl_u32 dist, sym, bits, value, expected = 0;
+    int ok = 1;
+
+    /* Check every distance, including the direct-table and bucket boundaries. */
+    for (dist = 0; dist < FLUFF_WINDOW_SIZE; dist++) {
+        while (expected + 1U < (fl_u32)FLUFF_NUM_DIST_SYMS &&
+               dist >= s_dist_base[expected + 1U])
+            expected++;
+        sym = fl_dist_to_sym(dist, &value, &bits);
+        if (sym != expected || bits != s_dist_extra[expected] ||
+            value != (dist == 0 ? 0 : dist - s_dist_base[expected])) {
+            ok = 0;
+            break;
+        }
+    }
+    UNIT_CHECK(ok, "encoder distance lookup matches every symbol and extra-bit value");
+}
+
 int main(void)
 {
     fluff_init();
     UNIT_SECTION("Fluff direct codec");
+    distance_lookup();
     reader_refills(); ans_transitions(); legacy_streams(); reset_stream(); boundaries(); history(); preload_history(); damaged_streams();
     allocation_lifecycle();
 #ifdef FLUFF_OPTIMAL

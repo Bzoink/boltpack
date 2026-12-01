@@ -342,12 +342,16 @@ typedef struct {
 
 static fl_len_lut_t s_len_lut[FLUFF_MAX_MATCH - FLUFF_MIN_MATCH + 1]; /* 256 */
 
-/*
- * Fast distance extra-bits lookup for the savings estimator.
- * s_dist_eb_lut[dist-1] for dist in [1, 512] (symbols 0..17, 7 bits or less).
- * Built by fl_build_luts().
- */
-static fl_u8 s_dist_eb_lut[512];
+#define FL_DIST_DIRECT_COUNT 512U
+#define FL_DIST_BUCKET_SHIFT 7
+#define FL_DIST_BUCKET_COUNT (FLUFF_WINDOW_SIZE >> FL_DIST_BUCKET_SHIFT)
+
+/* Encoding looks up distances 1..512 directly. Above 512, every
+ * symbol base minus one is a multiple of 128, so each bucket has
+ * a single symbol. Keep the direct extra-bits table for the estimator. */
+static fl_u8 s_dist_near_sym[FL_DIST_DIRECT_COUNT];
+static fl_u8 s_dist_far_sym[FL_DIST_BUCKET_COUNT];
+static fl_u8 s_dist_eb_lut[FL_DIST_DIRECT_COUNT];
 
 static int s_luts_built = 0;
 
@@ -388,17 +392,26 @@ static void fl_build_luts(void)
         }
     }
 
-    /* Distance extra-bits LUT for dist 1..512 (one forward sweep). */
+    /* Build the distance lookups in one forward sweep of the symbol bases. */
     s = 0;
-    for (i = 0; i < 512U; i++) {
+    for (i = 0; i < FL_DIST_DIRECT_COUNT; i++) {
         fl_u32 dist = i + 1U;
         while (s + 1U < (fl_u32)FLUFF_NUM_DIST_SYMS &&
                dist >= (fl_u32)s_dist_base[s + 1U]) {
             s++;
         }
+        s_dist_near_sym[i] = (fl_u8)s;
         s_dist_eb_lut[i] = s_dist_extra[s];
     }
-
+    for (i = FL_DIST_DIRECT_COUNT >> FL_DIST_BUCKET_SHIFT;
+         i < FL_DIST_BUCKET_COUNT; i++) {
+        fl_u32 dist = 1U + (i << FL_DIST_BUCKET_SHIFT);
+        while (s + 1U < (fl_u32)FLUFF_NUM_DIST_SYMS &&
+               dist >= (fl_u32)s_dist_base[s + 1U]) {
+            s++;
+        }
+        s_dist_far_sym[i] = (fl_u8)s;
+    }
     s_luts_built = 1;
 }
 
@@ -412,7 +425,7 @@ static void fl_build_luts(void)
  */
 static fl_u32 fl_dist_extra_bits_fast(fl_u32 dist)
 {
-    if (dist <= 512U) {
+    if (dist <= FL_DIST_DIRECT_COUNT) {
         return (fl_u32)s_dist_eb_lut[dist - 1U];
     }
     if (dist <= 32768U) {
@@ -2481,18 +2494,18 @@ static fl_u32 fl_len_to_sym(fl_u32 length, fl_u32 *extra_val,
 static fl_u32 fl_dist_to_sym(fl_u32 dist, fl_u32 *extra_val,
                              fl_u32 *extra_bits)
 {
-    fl_u32 i;
-    fl_u32 n = (fl_u32)FLUFF_NUM_DIST_SYMS;
-    for (i = n; i > 0; i--) {
-        if (dist >= s_dist_base[i - 1]) {
-            *extra_val  = dist - s_dist_base[i - 1];
-            *extra_bits = s_dist_extra[i - 1];
-            return i - 1;
-        }
+    fl_u32 sym;
+    if (dist == 0) {
+        *extra_val = 0;
+        *extra_bits = 0;
+        return 0;
     }
-    *extra_val = 0;
-    *extra_bits = 0;
-    return 0;
+    /* The match finders limit positive distances to the history window. */
+    sym = dist <= FL_DIST_DIRECT_COUNT ? s_dist_near_sym[dist - 1U]
+        : s_dist_far_sym[(dist - 1U) >> FL_DIST_BUCKET_SHIFT];
+    *extra_val = dist - s_dist_base[sym];
+    *extra_bits = s_dist_extra[sym];
+    return sym;
 }
 
 static fl_u32 fl_match_savings_est(fl_u32 length, fl_u32 distance,
