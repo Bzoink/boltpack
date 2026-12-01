@@ -1065,7 +1065,7 @@ static int g_fluff_multithread =
 #endif
 static int g_interchange_profile = 0;
 #ifdef BOLTPACK_ENCRYPTION
-/* Encrypted archives (experimental): the Create dialog's choices that are remembered.  Whether to encrypt is asked each time. */
+/* Encrypted archives: the Create dialog's choices that are remembered.  Whether to encrypt is asked each time. */
 static int         g_enc_kind    = 0;        /* 0 password, 1 key file */
 static int         g_enc_profile = 1;        /* password strength: 0 fast, 1 standard, 2 strong */
 static std::string g_enc_keyfile;            /* the key file of the dialog (the path only) */
@@ -1908,7 +1908,7 @@ static int show_compression_dialog()
 
 #ifdef BOLTPACK_ENCRYPTION
     {
-        Fl_Box *el = new Fl_Box(10, enc_y, W - 20, 18, "Encryption (experimental)");
+        Fl_Box *el = new Fl_Box(10, enc_y, W - 20, 18, "Encryption (review pending)");
         el->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE);
         el->labelfont(FL_HELVETICA_BOLD);
         s.enc_btn = new Fl_Check_Button(18, enc_y + 20, W - 28, 22, "Encrypt the archive");
@@ -4804,6 +4804,8 @@ static void menu_extract_cb(Fl_Widget *, void *)
     do_extract_selected();
 }
 
+#include "../gui_common/target_check_gui.h"
+
 static void menu_validate_cb(Fl_Widget *, void *)
 {
     do_validate();
@@ -5069,6 +5071,7 @@ int main(int argc, char **argv)
     g_menu->add("Archive/Extract Selected", 0,             menu_extract_cb);
     g_menu->add("Archive/Close",            FL_CTRL + 'w', menu_close_cb, 0, FL_MENU_DIVIDER);
     g_menu->add("Archive/Validate",         FL_CTRL + 't', menu_validate_cb);
+    g_menu->add("Archive/Check Destination...", FL_CTRL + FL_SHIFT + 't', menu_check_destination_cb);
     g_menu->add("Archive/Information",      FL_CTRL + 'i', menu_info_cb, 0, FL_MENU_DIVIDER);
     g_menu->add("Archive/Create New...",    FL_CTRL + 'n', menu_create_cb, 0, FL_MENU_DIVIDER);
     g_menu->add("Archive/Exit",             FL_CTRL + 'q', menu_exit_cb);

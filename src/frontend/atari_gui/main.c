@@ -35,7 +35,7 @@
 #include "../common/bp_68k_levels.h"
 #include "../atari/atari_path.h"
 
-/* Encrypted archives (format 8, experimental; make ENABLE_ENCRYPTION=1 atari-gui): key files only, suite S2.  The calls below that
+/* Encrypted archives (format 8; make ENABLE_ENCRYPTION=1 atari-gui): key files only, suite S2.  The calls below that
  * read or finish an archive go through src/frontend/common/gui_enc_retro.h, which hands a plain archive to the old code. */
 #ifdef BOLTPACK_ENCRYPTION
 #include "../common/gui_enc_retro.h"

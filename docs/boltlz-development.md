@@ -1,16 +1,16 @@
 # BoltLZ development guide
 
 BoltLZ is BoltPack's fast general-purpose codec: archive method 2, raw
-block format 2, archive format 6. It is the default on 32-bit CLIs; 64-bit
+block format 2. It is the default on 32-bit CLIs; 64-bit
 CLIs default to Fluff, and target profiles can choose other defaults.
 Balanced is BoltLZ's default mode. `-2` or `--boltlz` selects the codec;
 `-l 1` selects Fast and `-l 2` selects Balanced. The CLI
 accepts only levels 1 and 2 and rejects other numeric levels. `--light` maps to
-Fast; `--standard` and `--best` both map to Balanced. Readers accept only
-archive format 6.
+Fast and `--standard` and `--best` both map to Balanced. Current standard
+archives use format 7.
 
 The [design document](boltlz-design.md) explains the encoder and selected
-optimizations. The [specification](specification-1.0.md) defines the complete
+optimizations. The [specification](specification-2.0.md) defines the complete
 stream and archive layouts. The existing ratio/speed defaults were retained
 during integration; no match-finding or parsing tradeoff was changed.
 

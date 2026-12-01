@@ -2,7 +2,7 @@
 """The encrypting Atari GEM GUI (make ENABLE_ENCRYPTION=1 atari-gui) driven in Hatari with hconsole key presses, like the other
 check_hatari_gui_*.py tests: open an encrypted archive made by the Linux program (the key file selector appears), extract it, then
 make an encrypted archive with the GUI (Encrypt on with Ctrl+K, the key file selector, the file of random bytes) and check it with
-the Linux program.  Experimental; the timing is Hatari's (TOS 1.62, STE).
+the Linux program.  Timings are from Hatari (TOS 1.62, STE).
 
 usage: check_hatari_gui_enc.py --tos TOS162 --gui-prg build/atari-enc/boltpack.prg --linux-cli build/linux-enc/boltpack
 """

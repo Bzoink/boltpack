@@ -4,7 +4,7 @@ presses and mouse movements on a private Xvfb display: the Right-Amiga shortcuts
 right Super key), the ASL file requesters, and the pointer for the one menu without a usable shortcut.  It opens an encrypted archive
 made by the Linux program (a wrong key file is refused, then the right one is chosen), extracts it, and makes an encrypted archive
 (Encrypt on with Right-Amiga K, the key file, the file of random bytes the machine has to be given), which the Linux program then
-checks.  Experimental; the timing is the emulator's.  Needs FS-UAE, Xvfb, xdotool, Pillow (screenshots, kept with --keep) and xdftool.
+checks.  Timings are from the emulator.  Needs FS-UAE, Xvfb, xdotool, Pillow (screenshots, kept with --keep) and xdftool.
 
 usage: check_fsuae_gui_enc.py --rom KICK204 --workbench WB204.adf --gui build/amiga-enc/boltpack-gui --linux-cli build/linux-enc/boltpack
 """

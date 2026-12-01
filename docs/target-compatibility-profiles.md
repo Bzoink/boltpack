@@ -64,7 +64,10 @@ The existing Interchange Profile 1 is a general writer-side limit set; it is
 not recorded in the archive. Its codec and size bounds are a useful base, but
 they do not establish that a target filesystem can represent every path.
 Profiles should compose these format limits with the target reader and
-filesystem limits.
+filesystem limits. The 8-bit profiles select Micro and use its own format
+limits.
+
+Paths under `build/` refer to local test artifacts.
 
 ## FLTK GUIs
 
@@ -72,13 +75,67 @@ The Linux and Windows FLTK Create Archive dialogs expose a single
 **Compatibility Profile** dropdown containing `None`, `Interchange Profile 1`,
 and the shared target profile set, plus an automatic-alias checkbox. Selecting
 a legacy profile forces BoltLite with 16 KiB blocks (Interchange Profile 1);
-CP/M-86 forces BoltLite with 32 KiB blocks; Linux mini and Plan 9 retain the
-selected codec within their own ceilings. Create collects the complete source
-tree before publishing, runs the same preflight as the CLI, writes Plan 9 mode
+CP/M-86 forces BoltLite with 32 KiB blocks. Linux Mini and Plan 9 retain the
+selected codec within their own ceilings. The 8-bit profiles select Micro
+with 4 KiB or 8 KiB blocks depending on the target. Create collects the complete
+source tree before publishing, runs the same preflight as the CLI, writes Plan 9 mode
 records where required, and adds `BPNAMES.TXT` when automatic aliases are
 selected. The last selection is persisted in the GUI preferences. `make
 linux-gui-target-profile-test` drives the Linux dialog under Xvfb and verifies
 an Atari ST alias/report archive and a Plan 9 archive through the Linux CLI.
+
+## 8-bit Micro profiles
+
+The Linux, Windows and macOS CLIs and the Linux and Windows FLTK GUIs can
+create [Micro 1.2](micro-format-1.2.md) archives for these destinations.
+
+| Profile | Maximum block size | Accepted names |
+| --- | --- | --- |
+| `c64` | 8 KiB | Flat, up to 16 ASCII letters, digits, periods, hyphens or underscores |
+| `cpm80` | 8 KiB | Flat 8.3, ASCII letters, digits and `!#$%&'()-@^_{}~` within the name or extension |
+| `apple2` | 4 KiB | ProDOS folders and files. Up to 15 ASCII letters, digits or periods per component, starting with a letter |
+| `atari800` | 8 KiB | Flat 8.3, ASCII letters and digits, starting with a letter |
+
+These profiles default to BoltLite level 2. In the CLI, use `-0` for Stored,
+`-l 1` for faster BoltLite compression or `-b` to select a smaller block
+size. The profiles are create-only and require valid names as supplied.
+Apple II and Atari paths are stored in uppercase. The preflight rejects
+case-folded collisions. The flat profiles require individual files.
+
+```sh
+boltpack create --target-profile=apple2 TRANSFER.BLM DOCUMENTS
+boltpack create --target-profile=cpm80 -0 TRANSFER.BLM README.TXT
+```
+
+## Check an existing archive
+
+The full Linux, Windows and macOS CLIs can check an archive against a
+destination profile before you transfer it. Use `check-target --help` to see
+the supported profiles. The Linux and Windows FLTK apps offer the same
+check under **Archive → Check Destination**.
+
+```sh
+boltpack check-target --target-profile=apple2 TRANSFER.BLM
+boltpack check-target --target-profile=dos16-cp850-mini BACKUP.000
+```
+
+The four 8-bit profiles (`c64`, `cpm80`, `apple2`, `atari800`) check Micro
+1.1 and 1.2. The Apple II profile checks the 4 KiB block ceiling and that
+folders can be created before their files are extracted. The other three
+check flat names and allow blocks up to 8 KiB. The `dos16-cp850-mini` and
+`cpm86-83` profiles check standard format 7 archives for BPMINI. DOS16 can
+check a complete volume set, and CP/M-86 requires a single volume.
+
+The check is read-only. For the archive family selected by the profile,
+it verifies data integrity and checks compression methods, block sizes,
+projected names and entry types. It reports metadata outside the selected
+profile. Keep all volumes together in one directory during the check.
+Available disk space, the extraction directory and existing destination
+files depend on the receiving machine.
+
+Exit status `0` means the archive passed, `1` means it falls outside the
+profile, and `2` means the check could not verify it or the command was
+invalid.
 
 ## Implemented Linux POSIX and mini profiles
 
@@ -211,9 +268,9 @@ mtools reads back that exact Unicode name and payload. The baseline create/
 append/delete and no-replace rename checks run separately under DOSBox-X
 defaults; the LFN-enabled session isolates the profile test. Evidence is
 retained in
-[`dosboxx-cp850-lfn-nonascii-20261101/manifest.json`](../build/dosboxx-cp850-lfn-nonascii-20261101/manifest.json);
+`dosboxx-cp850-lfn-nonascii-20261101/manifest.json` (`build/dosboxx-cp850-lfn-nonascii-20261101/manifest.json`);
 the earlier ASCII-only run remains at
-[`dosboxx-lfn-profile-20261101/manifest.json`](../build/dosboxx-lfn-profile-20261101/manifest.json).
+`dosboxx-lfn-profile-20261101/manifest.json` (`build/dosboxx-lfn-profile-20261101/manifest.json`).
 CP850 mapping on other DOS implementations and filesystems remains unqualified.
 
 ## Implemented Windows NT LFN profile
@@ -271,9 +328,9 @@ preflight has two Wine collision cases: `make
 win64-fltk-wine-source-collision-test` refuses `Case.txt`/`case.txt`, and
 `make win64-fltk-wine-nfc-collision-test` refuses composed `café.txt` and
 decomposed `café.txt`. Both show the preflight alert before the save dialog
-and publish no archive. Run records retain the alert screenshots: [case
-collision](../build/r08-win64-fltk-wine-create-dn0h0ceg/run.json) and [NFC
-collision](../build/r08-win64-fltk-wine-create-t8eqezop/run.json). The WCX `PackFiles` and
+and publish no archive. Run records retain the alert screenshots for the
+case collision (`build/r08-win64-fltk-wine-create-dn0h0ceg/run.json`) and the
+NFC collision (`build/r08-win64-fltk-wine-create-t8eqezop/run.json`). The WCX `PackFiles` and
 `PackFilesW` exports now preflight the full incoming list and existing archive
 before staging. They enforce UTF-16/NFC Windows names, reserved-name and
 length rules, duplicate/prefix checks, regular-file/directory types, and
@@ -310,7 +367,7 @@ MacBinary APPL and create an HFS disk image. The final Rez step must consume the
 `.r` resource source: passing the intermediate raw `.rsrc` fork silently
 omitted the GUI resources. The build-time guard verifies the `APPL/BoPk`
 identity against `kCreatorCode` and requires the GUI, code, and sizing resource
-types in the packaged MacBinary ([resource package audit](../build/macos-classic-qemu/resource-package-20261101/run.json)).
+types in the packaged MacBinary (resource package audit, `build/macos-classic-qemu/resource-package-20261101/run.json`).
 QEMU 10.0.13 boots System 7.5.3 and mounts a hybrid HFS CD
 containing the corrected package and a Linux-created profile archive. The
 corrected app visibly launches. On a writable HFS test disk it extracted a
@@ -320,13 +377,13 @@ fixed a staging-name check that rejected every stage below a directory. After
 that fix, the guest created both nested directories and materialized three
 root-level data files with expected lengths, but left the nested 21-byte file
 as `BP0003.TMP` instead of publishing it as `Grüße.dat`; the app reported
-partial restoration. The [run record](../build/macos-classic-qemu/resource-package-20261101/runtime-nested-stage-fix-20261101.json)
-and [HFS tree](../build/macos-classic-qemu/resource-package-20261101/hfs-tree-after-stage-fix.txt)
+partial restoration. The run record (`build/macos-classic-qemu/resource-package-20261101/runtime-nested-stage-fix-20261101.json`)
+and HFS tree (`build/macos-classic-qemu/resource-package-20261101/hfs-tree-after-stage-fix.txt`)
 retain this limited evidence. Nested file publication and byte equality are
 not qualified. Non-ASCII MacRoman names, HFS collision behavior, and metadata
 restoration also remain unqualified. See the
 [emulator notes](emulator-setup.md) and retained
-[runtime artifacts](../build/macos-classic-qemu/resource-package-20261101/).
+runtime artifacts (`build/macos-classic-qemu/resource-package-20261101/`).
 
 ## Implemented Haiku BFS profile
 
@@ -382,7 +439,7 @@ slash-to-underscore projection, case aliases, the 36-byte path ceiling,
 supported entry types, file size, and the Stored/BoltLite 16 KiB codec policy.
 `make CC=clang macosx-host-test` verifies create and append, metadata
 omission/refusal, flat/nested projection collisions, limits, and Linux-reader
-archive integrity on the POSIX host shim ([run record](../build/macosx-host/runs/macosx-host-01_ynba0/run.json)).
+archive integrity on the POSIX host shim (run record, `build/macosx-host/runs/macosx-host-01_ynba0/run.json`).
 This does not qualify native macOS xattrs or QDOS runtime behavior.
 
 ## Implemented RISC OS profile
@@ -411,7 +468,7 @@ existing case-alias and append refusal, metadata omission, codec limits, and
 Linux-reader acceptance. The macOS POSIX host shim separately checks RISC OS
 profile Latin-1 names, FileCore syntax, ten-byte components, 255-byte paths,
 case aliases, metadata refusal, append preservation, codec limits, and Linux
-reader integrity ([run record](../build/macosx-host/runs/macosx-host-irdb43l9/run.json)).
+reader integrity (run record, `build/macosx-host/runs/macosx-host-irdb43l9/run.json`).
 These are host checks; native macOS and filing-system equivalence, metadata
 defaults, and runtime qualification remain open.
 
@@ -552,7 +609,7 @@ size is configurable with `ATARI_HATARI_MEMSIZE`.
 The 2026-11-01 Hatari/TOS 1.62 FAT12 rerun also creates an archive from the
 Linux UTF-8 filename `öong.txt` with `--target-auto-rename`, extracts it on the
 Atari guest, and verifies both the `BPNAMES.TXT` mapping and byte-identical
-payload under the reported alias ([run record](../build/atari-hatari-alias-profile-20261101-rerun/run.json)).
+payload under the reported alias (run record, `build/atari-hatari-alias-profile-20261101-rerun/run.json`).
 
 The filename encoding step uses the Atari ST codepage, but classic GEMDOS
 filename syntax separately rejects every byte greater than `0x7f`. Therefore
@@ -593,7 +650,7 @@ coverage is in `test/check_target_dos_profiles.py`; it does not replace target
 runtime qualification. The CP850 8.3 Linux-created archive now also passes the
 DOSBox-X FAT12 round trip: DOS extracts `Ø.TXT`, while Linux integrity-tests
 and extracts the DOS-created archive. The run record is
-[`r02-dosboxx-cp850-s4b_r8eo/run.json`](../build/r02-dosboxx-cp850-s4b_r8eo/run.json).
+`r02-dosboxx-cp850-s4b_r8eo/run.json` (`build/r02-dosboxx-cp850-s4b_r8eo/run.json`).
 This qualifies the emulated DOSBox-X/FAT12 path for this CP850 character and
 profile, not every DOS implementation or filesystem.
 
@@ -653,15 +710,16 @@ do not establish native macOS qualification. FS-UAE 3.1.66 with Kickstart
 2.04 verifies a Linux-created profile archive containing `café.txt` on both
 OFS and FFS floppies: the Amiga CLI exits successfully, and `xdftool` reads the
 exact path and payload back from each disk. Run records are
-[`OFS`](../build/amiga-native-ofs-target-profile-getvar-20261101/manifest.txt)
-and [`FFS`](../build/amiga-native-ffs-target-profile-getvar-20261101/manifest.txt).
+`OFS` (`build/amiga-native-ofs-target-profile-getvar-20261101/manifest.txt`)
+and `FFS` (`build/amiga-native-ffs-target-profile-getvar-20261101/manifest.txt`).
 This qualifies that profile transfer on the tested emulator/filesystem
 combination, not every AmigaDOS volume or OS version.
 
 ## Writer behavior
 
-The shared POSIX, macOS, and Windows creators accept target profiles on
-create and append, with the client/profile coverage listed above. For example:
+The shared POSIX, macOS and Windows creators accept standard target profiles
+on create and append, with the client and profile coverage listed above.
+Micro profiles are available on create.
 
 ```text
 boltpack create --target-profile=atari-st archive.blt source/
@@ -709,11 +767,11 @@ profile and refuses an archive that already violates it.
 
 ## Archive representation
 
-Profiles are writer-side constraints and are not serialized in format 6.
-The reserved archive-header flags remain zero. Creator OS/CPU fields describe
-the creator, not an intended destination, and `boltpack info` cannot recover
-the selected target profile. Select the profile again when appending.
-Readers still validate ordinary format records and native path mappings.
+Profiles are writer-side constraints. Standard profiles select
+[format 7](specification-2.0.md), and 8-bit profiles select Micro 1.2. Neither
+format stores the profile ID. Format 7's OS and CPU fields identify the
+creator. Select the standard profile again when appending. Readers validate
+the archive records and native path mappings.
 
 ## Profile catalog
 
@@ -726,21 +784,21 @@ can make a strong compatibility promise.
 | --- | --- | --- | --- |
 | `linux-posix-v1` | Valid canonical UTF-8 paths; 255-byte components and bounded 4,095-byte paths; case-sensitive names; reject duplicate and file/directory-prefix conflicts. Refuse resource and metadata entries skipped by the Linux extractor; allow symlinks. | Full reader codecs compiled into the target. Optional Interchange Profile 1 limits. | The shared POSIX, Windows, and macOS CLI writer option `--target-profile=linux-posix-v1`; host checks cover path encoding, symlinks, case-sensitive names, and Linux-reader acceptance. Win64 Wine and the macOS POSIX host shim also cover automatic aliases and reports. |
 | `linux-mini-v1` | Same Linux path mapping; bounded preflight; regular files and directories only; check existing archive when appending. | Stored, BoltLite, and BoltLZ; 32 KiB maximum block; 65,535 physical entries; 4,294,967,295-byte per-file limit; 2,147,483,647-byte serialized archive limit. | The shared POSIX, Windows, and macOS CLI writer option `--target-profile=linux-mini-v1`; integration checks use the native 32-bit mini reader for integrity and extracted payloads. Runtime checks cover this Linux target profile directly. |
-| `windows-nt-lfn-v1` | Windows CLI: UTF-8 paths mapped through UTF-16; NFC collision keys; reject reserved device names, trailing dots/spaces, case-insensitive aliases, and file/directory conflicts; 255-unit components and 259-unit relative paths. Win32, .NET, FLTK, and WCX apply create-side preflight. | Methods supported by the selected Windows reader build; optional Interchange Profile 1 limits. Portable Windows FAT metadata is best effort. | Native Windows CLI option `--target-profile=windows-nt-lfn-v1`; `make win64-target-profile-test` runs create/append and Linux-created collision/invalid-name archives under Wine. `make win32-target-profile-test` runs the same corpus against the Win32 binary when 32-bit Wine is installed; this machine has the MinGW Win32 compiler but Wine reports that its 32-bit runtime is missing. Win32 GUI changes compile and `make win64-gui-profile-test` exercises its production preflight under Wine; full dialog/create flow remains unqualified. Mono 6.12 compiles the .NET GUI sources and `make win-gui-net-profile-host-test` exercises its production create validator and collision rules. SDK-style .NET 4.8 project build and Windows WinForms runtime remain unqualified. `make win64-fltk-wine-create-test` verifies GUI creation with a supplementary-Unicode filename, Linux full/mini integrity, and exact payload extraction; case and NFC source-collision suites verify refusal before the save dialog and archive publication ([case](../build/r08-win64-fltk-wine-create-dn0h0ceg/run.json), [NFC](../build/r08-win64-fltk-wine-create-t8eqezop/run.json)). `make win64-wcx-wine-test` verifies Unicode pack/append and refuses case/NFC collision fixtures while preserving the archive on failed append. Native Windows volume behavior remains unqualified. |
-| `dos-cp850-83-v1` | CP850 conversion; DOS legal-character/device-name checks; uppercase/case-fold collision checks; flat 8.3 components and path limits. | Conservative Stored/BoltLite and Interchange Profile 1 limits for broad 16-bit compatibility. | Linux x86-64, macOS, and Windows 32/64 CLI writer option `--target-profile=dos-cp850-83`; Linux integration, the macOS POSIX host shim, and Win64 Wine cover encoding, reserved names, collisions, append, and archive integrity. DOSBox-X 2025.02.01/FAT12 verifies the profile-created `Ø.TXT` archive extracts on DOS16 and a DOS16-created archive extracts on Linux; [run record](../build/r02-dosboxx-cp850-s4b_r8eo/run.json). FreeDOS 1.4 on QEMU 10.0.13/FAT12 also verifies lowercase `ø.TXT` lookup and create with CP850 selected, exact archive transfer in both directions, nested directories and FAT flags, low-space replacement preservation, and backup recovery ([run record](../build/freedos-cp850-profile-audit-20261101/run.json)). This does not qualify every DOS filesystem. |
-| `dos-cp437-83-v1` | Same DOS 8.3 and path rules, using CP437 conversion and CP437 case folding. | Conservative Stored/BoltLite and Interchange Profile 1 limits. | Linux x86-64, macOS, and Windows 32/64 CLI writer option `--target-profile=dos-cp437-83`; Linux integration, the macOS POSIX host shim, and Win64 Wine verify CP437 projection and Linux-reader acceptance. DOSBox-X 2025.02.01/FAT12 extracts the profile-created `café.txt` archive and verifies the DOS16-created archive on Linux; [run record](../build/r02-dosboxx-cp437-p5c1f2hy/run.json). The fixture reports partial because DOS cannot restore Linux metadata; this does not qualify every DOS filesystem. |
-| `dos-cp850-lfn-v1` | Exact CP850 conversion; DOS LFN forbidden-character/device rules; 255-byte components, 259-byte paths, case-fold collision and prefix checks. DOS reader probes destination LFN support when extracting; choose `--target-profile=dos-cp850-83` for guaranteed short-name-only transfer. | Stored/BoltLite and Interchange Profile 1 bounds; signed 32-bit file-size ceiling; regular files/directories and DOS/portable FAT attributes. | Linux x86-64, macOS, and Windows 32/64 CLI writer option `--target-profile=dos-cp850-lfn-v1`; Linux, macOS host-shim, and Win64 Wine checks cover long CP850 names, reserved names, collisions, append, codec refusal, and Linux-reader acceptance. DOS host LFN simulation and DJGPP DOSBox-X 2025.02.01/FAT12 with LFN enabled and `KEYB UK 850` verify extraction of `Long Filename Ø With Spaces.txt`; mtools reads the exact Unicode name and payload; [run record](../build/dosboxx-cp850-lfn-nonascii-20261101/manifest.json). Earlier ASCII-only evidence remains at [this run record](../build/dosboxx-lfn-profile-20261101/manifest.json). Native DOS and other filesystems remain unqualified. |
+| `windows-nt-lfn-v1` | Windows CLI: UTF-8 paths mapped through UTF-16; NFC collision keys; reject reserved device names, trailing dots/spaces, case-insensitive aliases, and file/directory conflicts; 255-unit components and 259-unit relative paths. Win32, .NET, FLTK, and WCX apply create-side preflight. | Methods supported by the selected Windows reader build; optional Interchange Profile 1 limits. Portable Windows FAT metadata is best effort. | Native Windows CLI option `--target-profile=windows-nt-lfn-v1`; `make win64-target-profile-test` runs create/append and Linux-created collision/invalid-name archives under Wine. `make win32-target-profile-test` runs the same corpus against the Win32 binary when 32-bit Wine is installed; this machine has the MinGW Win32 compiler but Wine reports that its 32-bit runtime is missing. Win32 GUI changes compile and `make win64-gui-profile-test` exercises its production preflight under Wine; full dialog/create flow remains unqualified. Mono 6.12 compiles the .NET GUI sources and `make win-gui-net-profile-host-test` exercises its production create validator and collision rules. SDK-style .NET 4.8 project build and Windows WinForms runtime remain unqualified. `make win64-fltk-wine-create-test` verifies GUI creation with a supplementary-Unicode filename, Linux full/mini integrity, and exact payload extraction; case and NFC source-collision suites verify refusal before the save dialog and archive publication (case (`build/r08-win64-fltk-wine-create-dn0h0ceg/run.json`), NFC (`build/r08-win64-fltk-wine-create-t8eqezop/run.json`)). `make win64-wcx-wine-test` verifies Unicode pack/append and refuses case/NFC collision fixtures while preserving the archive on failed append. Native Windows volume behavior remains unqualified. |
+| `dos-cp850-83-v1` | CP850 conversion; DOS legal-character/device-name checks; uppercase/case-fold collision checks; flat 8.3 components and path limits. | Conservative Stored/BoltLite and Interchange Profile 1 limits for broad 16-bit compatibility. | Linux x86-64, macOS, and Windows 32/64 CLI writer option `--target-profile=dos-cp850-83`; Linux integration, the macOS POSIX host shim, and Win64 Wine cover encoding, reserved names, collisions, append, and archive integrity. DOSBox-X 2025.02.01/FAT12 verifies the profile-created `Ø.TXT` archive extracts on DOS16 and a DOS16-created archive extracts on Linux; run record (`build/r02-dosboxx-cp850-s4b_r8eo/run.json`). FreeDOS 1.4 on QEMU 10.0.13/FAT12 also verifies lowercase `ø.TXT` lookup and create with CP850 selected, exact archive transfer in both directions, nested directories and FAT flags, low-space replacement preservation, and backup recovery (run record, `build/freedos-cp850-profile-audit-20261101/run.json`). This does not qualify every DOS filesystem. |
+| `dos-cp437-83-v1` | Same DOS 8.3 and path rules, using CP437 conversion and CP437 case folding. | Conservative Stored/BoltLite and Interchange Profile 1 limits. | Linux x86-64, macOS, and Windows 32/64 CLI writer option `--target-profile=dos-cp437-83`; Linux integration, the macOS POSIX host shim, and Win64 Wine verify CP437 projection and Linux-reader acceptance. DOSBox-X 2025.02.01/FAT12 extracts the profile-created `café.txt` archive and verifies the DOS16-created archive on Linux; run record (`build/r02-dosboxx-cp437-p5c1f2hy/run.json`). The fixture reports partial because DOS cannot restore Linux metadata; this does not qualify every DOS filesystem. |
+| `dos-cp850-lfn-v1` | Exact CP850 conversion; DOS LFN forbidden-character/device rules; 255-byte components, 259-byte paths, case-fold collision and prefix checks. DOS reader probes destination LFN support when extracting; choose `--target-profile=dos-cp850-83` for guaranteed short-name-only transfer. | Stored/BoltLite and Interchange Profile 1 bounds; signed 32-bit file-size ceiling; regular files/directories and DOS/portable FAT attributes. | Linux x86-64, macOS, and Windows 32/64 CLI writer option `--target-profile=dos-cp850-lfn-v1`; Linux, macOS host-shim, and Win64 Wine checks cover long CP850 names, reserved names, collisions, append, codec refusal, and Linux-reader acceptance. DOS host LFN simulation and DJGPP DOSBox-X 2025.02.01/FAT12 with LFN enabled and `KEYB UK 850` verify extraction of `Long Filename Ø With Spaces.txt`; mtools reads the exact Unicode name and payload; run record (`build/dosboxx-cp850-lfn-nonascii-20261101/manifest.json`). Earlier ASCII-only evidence remains at this run record (`build/dosboxx-lfn-profile-20261101/manifest.json`). Native DOS and other filesystems remain unqualified. |
 | `dos16-cp850-mini-v1` | CP850 conversion under the DOS16 mini client's 8.3, device-name, path, collision, and buffer limits. | Mini-compatible Stored/BoltLite limits. | Linux x86-64, macOS, and Windows 32/64 CLI writer option `--target-profile=dos16-cp850-mini`; host integration covers shared constraints and Win64 Wine verifies profile creation and Linux-reader acceptance. DOS16 emulator tests cover reader behavior, not native target-volume behavior. |
 | `win16-cp437-mini-v1` | CP437 conversion; 16-bit path and buffer limits; case-fold preflight; Windows 3.x filesystem rules. | Mini-compatible Stored/BoltLite limits. | Linux x86-64, macOS, and Windows 32/64 CLI writer option `--target-profile=win16-cp437-mini`; host integration covers shared constraints and Win64 Wine verifies profile creation and Linux-reader acceptance. Win16 runtime remains unqualified. |
 | `os2-16-cp850-mini-v1` | CP850 conversion; 16-bit path and buffer limits; filesystem-specific case and name projection. | Mini-compatible Stored/BoltLite limits. | Linux x86-64, macOS, and Windows 32/64 CLI writer option `--target-profile=os2-16-cp850-mini`; host integration covers shared constraints and Win64 Wine verifies profile creation and Linux-reader acceptance. OS/2-16 runtime remains unqualified. |
 | `os2-fat-cp850-v1` | CP850 conversion; FAT 8.3 rules, case-folding, reserved names, and OS/2 path limits. | Stored/BoltLite for conservative transfer; signed-I/O and Interchange Profile 1 limits. | Linux x86-64, macOS, and Windows 32/64 CLI writer option `--target-profile=os2-fat-cp850`; host integration covers shared FAT name constraints and Win64 Wine verifies profile creation and Linux-reader acceptance. OS/2 full CLI cross-build and publication tests exist; native filesystem runtime remains unqualified. HPFS or other IFS targets require separate profiles. |
-| `atari-st-gemdos-v1` | Exact Atari ST codepage conversion followed by classic GEMDOS legality checks; GEMDOS excludes bytes above `0x7f`, with 8.3 components, 125-byte full file-specification cap, ASCII case folding, and collision/prefix preflight. Strict mode refuses shortening or high-bit filename bytes; Linux auto-rename creates ASCII aliases with a mapping report. | Stored/BoltLite, 16 KiB blocks, Interchange Profile 1 count/archive-size limits, and a 1,024-entry/32 KiB name-index budget. The signed-long GEMDOS seek path motivates the 2,147,483,647-byte archive/file ceiling. Current full Atari CLI requires at least 1 MiB RAM (Hatari/TOS 1.62); 512 KiB cannot load the executable. | The shared POSIX, macOS, and Windows CLIs accept `--target-profile=atari-st` and `--target-auto-rename`. Linux host integration verifies strict rejection of Atari-codepage-representable `ö` plus alias/report behavior. `make macosx-host-test` verifies strict create/append, GEMDOS case collision and high-bit refusal, codec limits, and mode-metadata omission ([run](../build/macosx-host/runs/macosx-host-hclhqtxq/run.json)); it does not qualify native macOS metadata behavior. `make win64-target-profile-test` under Wine covers projected-name refusal, creation, append collision, codec refusal, and Linux-reader acceptance. Hatari/TOS 1.62 FAT12 verifies profile extraction, and a [guest alias-transfer run](../build/atari-hatari-alias-profile-20261101-rerun/run.json) confirms the report and exact payload for an accented source name. The [4 MiB run](../build/atari-hatari-fat-20261101-135330/run.json) and [1 MiB run](../build/atari-hatari-fat-20261101-135525/run.json) passed; the [512 KiB failure record](../build/atari-hatari-fat-20261101-135705/run.json) retains Hatari’s “Program too large” diagnostic; the 317,438-byte `-Os` build failed the same way in [this run](../build/atari-hatari-fat-512k-os/run.json). Physical Atari and other TOS/filesystem behavior remain open. |
-| `amigaos-68k-latin1-v1` | Exact Latin-1 projection; reject colon, absolute paths, empty/dot components, and control characters; 30-byte component and 255-byte relative-path v1 ceilings; Latin-1 case-fold collision and prefix checks. | Stored/BoltLite with Interchange Profile 1 bounds; signed 32-bit per-file I/O ceiling. | Linux x86-64, macOS, and Windows 32/64 CLI options `--target-profile=amigaos-68k-latin1`; Linux integration plus macOS POSIX-host and Win64 Wine tests cover creation, append, encoding, limits, metadata omission/refusal, and Linux-reader acceptance. FS-UAE 3.1.66/Kickstart 2.04 extracts Linux-created profile archives and reads back `café.txt` and exact bytes on OFS and FFS; [OFS](../build/amiga-native-ofs-target-profile-getvar-20261101/manifest.txt), [FFS](../build/amiga-native-ffs-target-profile-getvar-20261101/manifest.txt). Native macOS and other Amiga versions/filesystems remain unqualified. OS4, MorphOS, and AROS need separate profiles. |
+| `atari-st-gemdos-v1` | Exact Atari ST codepage conversion followed by classic GEMDOS legality checks; GEMDOS excludes bytes above `0x7f`, with 8.3 components, 125-byte full file-specification cap, ASCII case folding, and collision/prefix preflight. Strict mode refuses shortening or high-bit filename bytes; Linux auto-rename creates ASCII aliases with a mapping report. | Stored/BoltLite, 16 KiB blocks, Interchange Profile 1 count/archive-size limits, and a 1,024-entry/32 KiB name-index budget. The signed-long GEMDOS seek path motivates the 2,147,483,647-byte archive/file ceiling. Current full Atari CLI requires at least 1 MiB RAM (Hatari/TOS 1.62); 512 KiB cannot load the executable. | The shared POSIX, macOS, and Windows CLIs accept `--target-profile=atari-st` and `--target-auto-rename`. Linux host integration verifies strict rejection of Atari-codepage-representable `ö` plus alias/report behavior. `make macosx-host-test` verifies strict create/append, GEMDOS case collision and high-bit refusal, codec limits, and mode-metadata omission (run, `build/macosx-host/runs/macosx-host-hclhqtxq/run.json`); it does not qualify native macOS metadata behavior. `make win64-target-profile-test` under Wine covers projected-name refusal, creation, append collision, codec refusal, and Linux-reader acceptance. Hatari/TOS 1.62 FAT12 verifies profile extraction, and a guest alias-transfer run (`build/atari-hatari-alias-profile-20261101-rerun/run.json`) confirms the report and exact payload for an accented source name. The 4 MiB run (`build/atari-hatari-fat-20261101-135330/run.json`) and 1 MiB run (`build/atari-hatari-fat-20261101-135525/run.json`) passed; the 512 KiB failure record (`build/atari-hatari-fat-20261101-135705/run.json`) retains Hatari’s “Program too large” diagnostic; the 317,438-byte `-Os` build failed the same way in this run (`build/atari-hatari-fat-512k-os/run.json`). Physical Atari and other TOS/filesystem behavior remain open. |
+| `amigaos-68k-latin1-v1` | Exact Latin-1 projection; reject colon, absolute paths, empty/dot components, and control characters; 30-byte component and 255-byte relative-path v1 ceilings; Latin-1 case-fold collision and prefix checks. | Stored/BoltLite with Interchange Profile 1 bounds; signed 32-bit per-file I/O ceiling. | Linux x86-64, macOS, and Windows 32/64 CLI options `--target-profile=amigaos-68k-latin1`; Linux integration plus macOS POSIX-host and Win64 Wine tests cover creation, append, encoding, limits, metadata omission/refusal, and Linux-reader acceptance. FS-UAE 3.1.66/Kickstart 2.04 extracts Linux-created profile archives and reads back `café.txt` and exact bytes on OFS and FFS; OFS (`build/amiga-native-ofs-target-profile-getvar-20261101/manifest.txt`), FFS (`build/amiga-native-ffs-target-profile-getvar-20261101/manifest.txt`). Native macOS and other Amiga versions/filesystems remain unqualified. OS4, MorphOS, and AROS need separate profiles. |
 | `cpm86-83-v1` | Flat uppercase ASCII 8.3 names; regular files only; reject directories, separators, unsupported characters, and projected collisions. | Stored/BoltLite, 32 KiB max blocks, 256 entries, signed 32-bit files, 2,147,483,647-byte archive ceiling. | Linux x86-64, macOS, and Windows 32/64 CLI writer option `--target-profile=cpm86-83`; Linux integration extracts with the CP/M-86 frontend and checks limits, macOS host-shim and Windows Wine checks cover projection, append, collisions, metadata omission, codec refusal, and Linux-reader acceptance. Native CP/M-86 runtime remains unqualified. |
-| `sinclair-ql-latin1-v1` | Exact Latin-1 conversion; project `/` to QDOS `_` before collision checks; reject empty/dot components, controls, colon, and backslash; 36-byte relative-path ceiling; case-fold aliases. QL native source creation strips recognized device prefixes; Linux, macOS, and Windows writers validate archive-member output projection. | Stored/BoltLite and Interchange Profile 1 bounds; signed 32-bit per-file I/O ceiling; data and directories only, no metadata, resource forks, or links. Timestamp restoration depends on QDOS range and timezone. | Linux x86-64, macOS, and Windows CLIs accept `--target-profile=sinclair-ql-latin1-v1`. Linux and macOS host suites check projection, aliases, limits, metadata policy, append, and refusals; macOS evidence is [the macOS host record](../build/macosx-host/runs/macosx-host-01_ynba0/run.json). `ql-host-test` checks frontend extraction, and Minerva 1.98 sQLux hostFS extracts Linux-created Latin-1 flat/nested names byte-identically. Win64 Wine checks creation, slash collisions, append refusal, unmappable names, codec refusal, and Linux-reader acceptance. Physical QL disks and native macOS behavior remain unqualified. |
+| `sinclair-ql-latin1-v1` | Exact Latin-1 conversion; project `/` to QDOS `_` before collision checks; reject empty/dot components, controls, colon, and backslash; 36-byte relative-path ceiling; case-fold aliases. QL native source creation strips recognized device prefixes; Linux, macOS, and Windows writers validate archive-member output projection. | Stored/BoltLite and Interchange Profile 1 bounds; signed 32-bit per-file I/O ceiling; data and directories only, no metadata, resource forks, or links. Timestamp restoration depends on QDOS range and timezone. | Linux x86-64, macOS, and Windows CLIs accept `--target-profile=sinclair-ql-latin1-v1`. Linux and macOS host suites check projection, aliases, limits, metadata policy, append, and refusals; macOS evidence is the macOS host record (`build/macosx-host/runs/macosx-host-01_ynba0/run.json`). `ql-host-test` checks frontend extraction, and Minerva 1.98 sQLux hostFS extracts Linux-created Latin-1 flat/nested names byte-identically. Win64 Wine checks creation, slash collisions, append refusal, unmappable names, codec refusal, and Linux-reader acceptance. Physical QL disks and native macOS behavior remain unqualified. |
 | `x68000-sjis-v1` | Human68k v3 18.3 names in strict standard Shift-JIS; 18-byte stem, 3-byte extension, 255-byte relative path; reject CP932 extensions, DOS-forbidden characters, malformed dot/separator syntax, ASCII case aliases, and file/directory conflicts; scanner respects Shift-JIS trail bytes. | Stored/BoltLite with Interchange Profile 1 bounds; signed 32-bit per-file I/O ceiling; data and directories only, no links, resource forks, or metadata. | The shared POSIX, Windows, and macOS CLI writer option `--target-profile=x68000-sjis-v1`; host integration cross-extracts through the X68000 frontend and verifies raw Shift-JIS paths. Win64 Wine covers 18.3, trail-byte handling, a greater-than-255-byte existing path refusal, case/prefix collisions, codec refusal, metadata omission, and Linux-reader acceptance. Native Human68k v3 behavior and older 8.3 systems remain unqualified. |
-| `riscos-latin1-v1` | Exact Latin-1 conversion; 10-byte components and conservative 255-byte relative paths; reject absolute paths, empty/dot components, RISC OS syntax characters, and literal dots that alias directory separators; FileSwitch Latin-1 case-fold and file/directory-prefix checks. Data and directories only. Linux, Windows, and macOS writers omit native/portable host metadata; the RISC OS client uses destination defaults. | Stored/BoltLite with Interchange Profile 1 limits (16 KiB blocks, 65,535 physical entries, 4 GiB per file and 2 GiB serialized archive); additionally cap files at signed 32-bit I/O size. | Linux x86-64, Windows, and macOS CLI writer option `--target-profile=riscos-latin1-v1`; Linux and macOS host integration check Latin-1 names, FileCore limits, aliases, append validation, and archive integrity. RISC OS host-shim tests verify native-writer output through Linux full/mini readers. Win64 Wine checks Latin-1 creation, component/dot refusals, existing case-alias refusal, metadata omission, codec limits, and Linux-reader acceptance. macOS host shim also verifies metadata omission/refusal and failed-append preservation ([run record](../build/macosx-host/runs/macosx-host-irdb43l9/run.json)). Native filing-system equivalence and metadata defaults remain unqualified. |
-| `macos-classic-hfs-v1` | MacRoman mapping; HFS component limit of 31 bytes; conservative 255-byte path limit; reject colon, controls, backslash, dot components, and unmappable names; MacRoman case-fold and file/directory conflict checks. Refuses links, resource forks, and metadata; the macOS CLI omits Unix mode records and refuses source Finder/resource-fork data, while the Windows CLI omits FAT records and refuses read-only/hidden/system sources. | Stored/BoltLite and Interchange Profile 1 bounds; signed 32-bit per-file I/O ceiling. | Linux x86-64, macOS, and native Windows CLI writer options `--target-profile=macos-classic-hfs-v1`; Linux and macOS host integration plus Win64 under Wine check conversion, collisions, limits, create, append, metadata/type policy, and integrity. QEMU 10.0.13 q800 boots System 7.5.3; the 68k app launches and extracts a stored root-level file with byte-identical payload readback. A later profile run creates both nested directories and three root-level files with expected lengths, but leaves the nested 21-byte payload under staging name `BP0003.TMP` and reports partial; the stage-prefix bug found in that run is fixed. Nested publication and payload hashes remain unqualified. Non-ASCII MacRoman behavior and metadata restoration remain unqualified. See [runtime notes](emulator-setup.md) and [nested run record](../build/macos-classic-qemu/resource-package-20261101/runtime-nested-stage-fix-20261101.json). HFS and HFS+ are separate. |
+| `riscos-latin1-v1` | Exact Latin-1 conversion; 10-byte components and conservative 255-byte relative paths; reject absolute paths, empty/dot components, RISC OS syntax characters, and literal dots that alias directory separators; FileSwitch Latin-1 case-fold and file/directory-prefix checks. Data and directories only. Linux, Windows, and macOS writers omit native/portable host metadata; the RISC OS client uses destination defaults. | Stored/BoltLite with Interchange Profile 1 limits (16 KiB blocks, 65,535 physical entries, 4 GiB per file and 2 GiB serialized archive); additionally cap files at signed 32-bit I/O size. | Linux x86-64, Windows, and macOS CLI writer option `--target-profile=riscos-latin1-v1`; Linux and macOS host integration check Latin-1 names, FileCore limits, aliases, append validation, and archive integrity. RISC OS host-shim tests verify native-writer output through Linux full/mini readers. Win64 Wine checks Latin-1 creation, component/dot refusals, existing case-alias refusal, metadata omission, codec limits, and Linux-reader acceptance. macOS host shim also verifies metadata omission/refusal and failed-append preservation (run record, `build/macosx-host/runs/macosx-host-irdb43l9/run.json`). Native filing-system equivalence and metadata defaults remain unqualified. |
+| `macos-classic-hfs-v1` | MacRoman mapping; HFS component limit of 31 bytes; conservative 255-byte path limit; reject colon, controls, backslash, dot components, and unmappable names; MacRoman case-fold and file/directory conflict checks. Refuses links, resource forks, and metadata; the macOS CLI omits Unix mode records and refuses source Finder/resource-fork data, while the Windows CLI omits FAT records and refuses read-only/hidden/system sources. | Stored/BoltLite and Interchange Profile 1 bounds; signed 32-bit per-file I/O ceiling. | Linux x86-64, macOS, and native Windows CLI writer options `--target-profile=macos-classic-hfs-v1`; Linux and macOS host integration plus Win64 under Wine check conversion, collisions, limits, create, append, metadata/type policy, and integrity. QEMU 10.0.13 q800 boots System 7.5.3; the 68k app launches and extracts a stored root-level file with byte-identical payload readback. A later profile run creates both nested directories and three root-level files with expected lengths, but leaves the nested 21-byte payload under staging name `BP0003.TMP` and reports partial; the stage-prefix bug found in that run is fixed. Nested publication and payload hashes remain unqualified. Non-ASCII MacRoman behavior and metadata restoration remain unqualified. See [runtime notes](emulator-setup.md) and nested run record (`build/macos-classic-qemu/resource-package-20261101/runtime-nested-stage-fix-20261101.json`). HFS and HFS+ are separate. |
 | `macos-modern-v1` | UTF-8 archive paths; native CoreFoundation decomposition and case-fold collision checks, applied conservatively even on case-sensitive volumes; reject unsafe paths and names exceeding compile-time `NAME_MAX`/`PATH_MAX`; reject file/directory prefix conflicts. | Full codec set compiled into the macOS CLI; optional Interchange Profile 1 can be combined. Actual volume-specific limits and `off_t`/filesystem size remain platform constraints. | macOS CLI option `--target-profile=macos-modern-v1` on create/add performs writer preflight over the complete resulting archive. It uses the same checks as extraction. The Linux host shim can test ASCII case aliases and size/prefix checks but its fallback name key is ASCII-only; native CoreFoundation Unicode normalization and APFS/HFS+ volume behavior require macOS runtime qualification. Native metadata capture remains the regular macOS CLI policy: resource forks, Finder info, mode, and checked times are captured where available. |
 | `haiku-bfs-v1` | Canonical UTF-8 byte paths; BFS byte-sensitive, case-sensitive lookup; 255-byte components and 1,023-byte relative paths; duplicate and file/directory-prefix checks. Data, directories, safe symlinks, and Haiku `BP_OS_BEOS` metadata are supported; refuse resource forks and foreign metadata. | Stored/BoltLite with Interchange Profile 1 bounds. | The shared POSIX, Windows, and macOS CLI writer option `--target-profile=haiku-bfs-v1`; `make haiku-host-stage-test` cross-extracts case/normalization-distinct names, a 255-byte component, and a symlink through the Haiku host shim, and checks safe-link append, path, codec, and refusal behavior. Win64 Wine and the macOS POSIX host shim cover automatic aliases, reports, and Linux-reader acceptance. Native BFS, MIME semantics, and runtime remain unqualified; native qualification was deferred. |
 | `plan9-utf8-v1` | Canonical UTF-8; case-sensitive paths; reject controls, DEL, unsafe components, symlinks, and foreign metadata; paths up to 511 bytes, components up to 255 bytes; conservatively bound path-index resources. Writes source rwx permissions as two-byte `BP_OS_PLAN9` metadata; refuses setuid, setgid, and sticky bits; known timestamps must fit unsigned 32-bit seconds. | Stored, BoltLite, BoltLZ, or Fluff; blocks up to 256 KiB. Do not impose a stronger file-size ceiling without evidence from the selected file server. | The shared POSIX, Windows, and macOS CLI writer option `--target-profile=plan9-utf8-v1`; the Windows writer synthesizes 0644/0755 mode records because it has no POSIX mode to preserve. The Plan 9 reader uses `-o` to extract into a new private root, restores supported mode/time metadata, and refuses existing roots and implicit current-directory extraction. `make plan9-host-test` verifies writer create/append, exact mode metadata, timestamp range, codec limits, unsafe names, long paths, symlinks, exact extraction bytes, nested/case-sensitive names, metadata, dry-run, and existing-root preservation. Win64 Wine and the macOS POSIX host shim cover automatic aliases and Linux-reader acceptance. Native runtime and successful transfer remain unqualified. |

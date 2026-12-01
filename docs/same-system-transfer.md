@@ -14,7 +14,7 @@ It is not about moving archives between different systems. That case needs name
 and attribute mapping, and is covered by the
 [interoperability matrix](interoperability-matrix.md), the
 [target compatibility profiles](target-compatibility-profiles.md) and the
-[specification](specification-1.0.md).
+[specification](specification-2.0.md).
 
 It describes what the code is written to do, taken from the frontend sources and
 the matrix, together with how well each system has been verified. Where a

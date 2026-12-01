@@ -3,7 +3,7 @@
  *
  * Included by the frontend's main.c, after the system headers and after any redefinition of fopen/open for UTF-8 paths.  Everything below exists only when the CLI is built with ENABLE_ENCRYPTION=1
  * (-DBOLTPACK_ENCRYPTION); otherwise the cli_*_volumes names are the format 7 functions themselves and a build is
- * exactly what it was.  The feature is experimental until the cryptographic review of decision D10.
+ * exactly what it was.
  *
  * Secrets never travel on the command line: a password comes from a terminal prompt, a file, a descriptor or an
  * environment variable; a key from a key file or a descriptor.  Exit status: 1 for errors as before, 3 when the
@@ -185,7 +185,8 @@ static int enc_cli_take_option(int *i, int argc, char **argv)
 static void usage_encryption(void)
 {
     fprintf(stderr,
-        "\nEncrypted archives (experimental, format 8; key file only on this system):\n"
+        "\nEncrypted archives (format 8, key files only)\n"
+        "  Independent security review is pending.\n"
         "  --key-file FILE        the key in FILE (32 bytes or 64 hex digits, made by 'boltpack keygen' on another system)\n"
         "  --entropy-file FILE    32 or more random bytes, to seed the generator for create and add (use a file once)\n"
         "  --encrypt              with create: make an encrypted archive (Ascon-AEAD128, BoltLZ unless -0, -1 or -F)\n"
@@ -199,7 +200,8 @@ static void usage_encryption(void)
 static void usage_encryption(void)
 {
     fprintf(stderr,
-        "\nEncrypted archives (experimental, format 8):\n"
+        "\nEncrypted archives (format 8)\n"
+        "  Independent security review is pending.\n"
         "  keygen FILE      Make a new 256-bit key file (64 hex digits" ENC_KEYGEN_NOTE "; --force replaces)\n"
         "  A password or key is never given on the command line:\n"
         "  --password-file FILE   read the password from FILE (one trailing line ending is dropped)\n"

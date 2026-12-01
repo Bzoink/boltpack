@@ -28,7 +28,7 @@
  * archive name and must not be applied unless the subject extracted.
  *
  * This header is C89, byte-order neutral, and has no dependencies beyond the
- * C library.  See docs/specification-1.0.md section 2.3.1.2.
+ * C library.  See docs/specification-2.0.md section 2.3.1.2.
  *
  * Copyright (C) 2026 Tony Mattsson
  * Licensed under the BSD 2-Clause License

@@ -297,7 +297,7 @@ static const char *bp_strerror(int code)
     }
 }
 
-/* Encrypted archives (format 8, experimental, key file only: no password, no terminal prompt). */
+/* Encrypted archives (format 8, key file only: no password, no terminal prompt). */
 #define ENC_WEAK_A() ((unsigned long)time(NULL))
 #define ENC_WEAK_B() ((unsigned long)clock())
 #include "../common/enc_cli.h"

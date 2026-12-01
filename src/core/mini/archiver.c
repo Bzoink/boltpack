@@ -597,7 +597,7 @@ int bp_mini_archive_add_entry_ex(bp_mini_archive_t *ar, const char *name,
         rc = mini_entry_list_grow(ar);
         if (rc != BP_OK) return rc;
         ent = &ar->entry_list[ar->entries_written];
-        rc = micro_writer_add((micro_writer_t *)ar->micro, ent, name,
+        rc = micro_writer_add((micro_writer_t *)ar->micro, ent, name, entry_type,
                               file_io, file_size, ar->method, 0);
         if (rc == BP_OK) {
             ar->entries_written++;

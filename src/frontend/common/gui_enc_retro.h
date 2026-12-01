@@ -1,5 +1,5 @@
 /*
- * gui_enc_retro.h -- encrypted archives (format 8, experimental) for the Amiga and Atari GUIs.  Strict C89, no system calls beyond
+ * gui_enc_retro.h -- encrypted archives (format 8) for the Amiga and Atari GUIs.  Strict C89, no system calls beyond
  * stdio, so it is compiled for the 68000 and tested on a Linux host (test/retro_gui_enc_tool.c) and in the emulators.
  *
  * These machines get the key-file suite only (Ascon-AEAD128, "S2"): a password needs Argon2id and 64 MiB of memory, which is out

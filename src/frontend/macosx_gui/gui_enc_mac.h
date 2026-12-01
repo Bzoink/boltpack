@@ -1,5 +1,5 @@
 /*
- * gui_enc_mac.h -- encrypted archives (format 8, experimental) for the macOS Cocoa GUI.  Plain C, no Cocoa: main.m includes it
+ * gui_enc_mac.h -- encrypted archives (format 8) for the macOS Cocoa GUI.  Plain C, no Cocoa: main.m includes it
  * only in a modern build with BOLTPACK_ENCRYPTION (not the legacy 10.5 GUI), and it is compiled and tested on any POSIX host by
  * test/macosx_gui_enc_tool.c.  The Cocoa side (dialogs, menus) is in main.m.
  *

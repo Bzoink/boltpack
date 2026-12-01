@@ -58,6 +58,6 @@ not evidence of compatibility with current format-6 archives or Fluff
 | `fluff_db_analyzer.py` | Queries a prototype SQLite `parse_trace` schema; current codec trace wrappers do not populate that database. |
 
 For exact format rules, use the
-[specification](../../docs/specification-1.0.md). Current implementation details
+[specification](../../docs/specification-2.0.md). Current implementation details
 are in [algorithms.md](../../docs/algorithms.md); measured experiments and their
 retained artifacts are indexed in [the documentation guide](../../docs/README.md).

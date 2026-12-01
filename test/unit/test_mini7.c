@@ -341,8 +341,8 @@ static void test_header_bytes(void)
     free(mem.buf);
 }
 
-/* This 170-byte archive is laid out from docs/specification-1.0.md sections
- * 2.2, 2.3, 4, and 5, not emitted by bp_archive_create().  It contains one
+/* This 170-byte archive follows the format 6 specification from the v1.11
+ * release, sections 2.2, 2.3, 4, and 5. It contains one
  * Stored entry named "x" with payload "A".  The four CRC-32 values are the
  * standard IEEE CRC-32 values for the payload, block, table, and header. */
 static const unsigned char FORMAT6_GOLDEN_ARCHIVE[] = {
@@ -2953,10 +2953,10 @@ static void test_micro_shared_readers(void)
     x.output.cap = (long)sizeof bytes;
     x.io = make_mem_io(&x.output);
 
-    UNIT_CHECK(bp_archive_info(&io, &full_info) == BP_OK && full_info.version == BP_FORMAT_MICRO_VERSION &&
+    UNIT_CHECK(bp_archive_info(&io, &full_info) == BP_OK && full_info.version == BP_FORMAT_MICRO_VERSION_1 &&
                full_info.archive_size.lo == 31 && full_info.total_compressed.lo == 5,
                "full info detects Micro and excludes CP/M padding");
-    UNIT_CHECK(bp_mini_archive_info(&io, &mini_info) == BP_OK && mini_info.version == BP_FORMAT_MICRO_VERSION &&
+    UNIT_CHECK(bp_mini_archive_info(&io, &mini_info) == BP_OK && mini_info.version == BP_FORMAT_MICRO_VERSION_1 &&
                mini_info.volume_count == 1 && mini_info.total_original.lo == 100,
                "Mini info detects Micro as a single archive");
     UNIT_CHECK(bp_mini_archive_list(&io, micro_mini_list, &matched) == BP_OK && matched == 1,
@@ -3014,22 +3014,19 @@ static void test_micro_shared_writers(void)
                                      BP_OS_UNKNOWN, &file_io, size, zero, 0);
     UNIT_CHECK(rc == BP_OK && full.entries_written == 1 &&
                full.entry_list[0].compressed_size.lo < size.lo &&
-               strcmp(full.entry_list[0].name, "NAME") == 0,
-               "full Micro writer compresses and stores a flat basename");
+               strcmp(full.entry_list[0].name, "input/NAME") == 0,
+               "full Micro writer compresses and preserves the relative path");
 
     after_first = full_out.size;
     source.pos = 0;
-    UNIT_CHECK(bp_archive_add_entry_ex(&full, "other/name", BP_TYPE_DATA,
+    UNIT_CHECK(bp_archive_add_entry_ex(&full, "INPUT/name", BP_TYPE_DATA,
                    BP_OS_UNKNOWN, &file_io, size, zero, 0) == BP_ERR_INVALID_ARG &&
                full_out.size == after_first && source.pos == 0,
                "Micro writer rejects ASCII-case aliases before writing or reading");
-    UNIT_CHECK(bp_archive_add_entry_ex(&full, "folder/", BP_TYPE_DIR,
-                   BP_OS_UNKNOWN, NULL, zero, zero, 0) == BP_ERR_UNSUPPORTED_FEATURE &&
-               full_out.size == after_first,
-               "Micro writer rejects a directory without writing");
+    source.size = source.pos = 0;
     if (rc == BP_OK)
         rc = bp_archive_add_entry_ex(&full, "EMPTY", BP_TYPE_DATA,
-                                     BP_OS_UNKNOWN, NULL, zero, zero, 0);
+                                     BP_OS_UNKNOWN, &file_io, zero, zero, 0);
     if (rc == BP_OK) rc = bp_archive_finalize(&full);
     UNIT_CHECK(rc == BP_OK && bp_archive_output_size(&full, &written) == BP_OK &&
                written.lo == (bp_uint32)full_out.size &&
@@ -3038,13 +3035,20 @@ static void test_micro_shared_writers(void)
     bp_archive_close(&full);
 
     rc = bp_mini_archive_create_micro(&mini, &mini_io, 512, BP_METHOD_BOLTLITE);
+    source.size = sizeof data;
     source.pos = 0;
     if (rc == BP_OK)
-        rc = bp_mini_archive_add_entry_ex(&mini, "NAME", BP_TYPE_DATA,
+        rc = bp_mini_archive_add_entry_ex(&mini, "input/NAME", BP_TYPE_DATA,
                                           BP_OS_UNKNOWN, &file_io, size, zero, 0);
+    after_first = mini_out.size;
+    UNIT_CHECK(bp_mini_archive_add_entry_ex(&mini, "folder/", BP_TYPE_DIR,
+                   BP_OS_UNKNOWN, NULL, zero, zero, 0) == BP_ERR_UNSUPPORTED_FEATURE &&
+               mini_out.size == after_first,
+               "Mini Micro writer rejects a directory without writing");
+    source.size = source.pos = 0;
     if (rc == BP_OK)
         rc = bp_mini_archive_add_entry_ex(&mini, "EMPTY", BP_TYPE_DATA,
-                                          BP_OS_UNKNOWN, NULL, zero, zero, 0);
+                                          BP_OS_UNKNOWN, &file_io, zero, zero, 0);
     if (rc == BP_OK) rc = bp_mini_archive_finalize(&mini);
     UNIT_CHECK(rc == BP_OK && full_out.size == mini_out.size &&
                memcmp(full_bytes, mini_bytes, (size_t)full_out.size) == 0 &&
@@ -3052,6 +3056,17 @@ static void test_micro_shared_writers(void)
                "Mini and full Micro writers produce identical level 1 archives");
     bp_mini_archive_close(&mini);
 
+    full_out.size = full_out.pos = 0;
+    rc = bp_archive_create_micro(&full, &full_io, 512, BP_METHOD_STORED);
+    if (rc == BP_OK)
+        rc = bp_archive_add_entry_ex(&full, "folder", BP_TYPE_DIR,
+                                     BP_OS_UNKNOWN, NULL, zero, zero, 0);
+    if (rc == BP_OK) rc = bp_archive_finalize(&full);
+    UNIT_CHECK(rc == BP_OK && bp_archive_test(&full_io, NULL, NULL) == BP_OK,
+               "full Micro writer emits a directory record");
+    bp_archive_close(&full);
+
+    source.size = sizeof data;
     source.pos = 0;
     full_out.size = full_out.pos = 0;
     rc = bp_archive_create_micro(&full, &full_io, 0, BP_METHOD_STORED);

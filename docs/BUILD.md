@@ -6,6 +6,12 @@ native toolchain is required.
 
 ## Quick Start
 
+`build.sh` uses Bash and checks for GNU Make before dispatching a target.
+Install the compiler or SDK required by the target you select. The
+`scripts/create-packages.sh` packaging script also requires `tar` and `zip`.
+When `iconv` is unavailable it keeps documentation in UTF-8. When `lha` is
+unavailable it packages Amiga builds as ZIP.
+
 ### Linux build
 
 From the full repository checkout, the default `make` target builds the Linux
@@ -29,11 +35,11 @@ make modern
 make arm64
 make win32
 make win64
-make linux-gui                          # add ENABLE_ENCRYPTION=1 for encrypted archives (experimental, docs/encryption.md)
-make win32-fltk-gui                      # add ENABLE_ENCRYPTION=1 for encrypted archives (experimental, docs/encryption.md)
+make linux-gui                          # add ENABLE_ENCRYPTION=1 for encrypted archives (see docs/encryption.md)
+make win32-fltk-gui                      # add ENABLE_ENCRYPTION=1 for encrypted archives (see docs/encryption.md)
 make win64-fltk-gui
 make haiku-gui
-make macosx-gui                         # add ENABLE_ENCRYPTION=1 for encrypted archives (experimental, docs/encryption.md); on a Mac use scripts/macos/build-native.sh
+make macosx-gui                         # add ENABLE_ENCRYPTION=1 for encrypted archives (see docs/encryption.md); on a Mac use scripts/macos/build-native.sh
 ```
 
 `make modern` builds the Linux x86-64 CLI with OpenMP enabled. `make arm64`
@@ -63,6 +69,27 @@ outside the generic Linux CLI target.
 Platform-specific targets and native build instructions are listed in
 [`frontends.md`](frontends.md) and [`portability.md`](portability.md). No
 `build/Makefile.*` files are shipped for Plan 9, z/OS, or OpenVMS.
+
+### BoltPack Micro for 8-bit systems
+
+`make micro-binaries` builds the creator (`BPMK`) and extractor (`BPMX`)
+for all four platforms. Each build uses Python 3 and the compiler below.
+
+| Target | Compiler | Outputs under `build/micro/` |
+| --- | --- | --- |
+| `make micro-c64` | cc65 | `c64/BPMK.prg`, `c64/BPMX.prg` |
+| `make micro-cpm80` | SDCC and sdasz80 | `cpm80/BPMK.COM`, `cpm80/BPMX.COM` |
+| `make micro-apple2` | cc65 | `apple2/BPMK.as`, `apple2/BPMX.as` |
+| `make micro-atari800` | cc65 | `atari800/BPMK.xex`, `atari800/BPMX.xex` |
+
+Import the AppleSingle `.as` files onto a ProDOS disk with a tool that
+preserves the BIN file type and load address. Start the resulting binaries
+with `BRUN BPMK` or `BRUN BPMX` from BASIC.SYSTEM. The Apple II build accepts
+blocks up to 4 KiB. The other three builds accept up to 8 KiB.
+
+See the [Micro frontend guide](frontends.md#micro-archives) for usage and
+the [target profiles](target-compatibility-profiles.md#8-bit-micro-profiles)
+for host-side archive creation.
 
 ### Cross-building for Windows ARM64, FreeBSD and NetBSD
 
@@ -113,7 +140,7 @@ non-UTF-8 Windows ANSI code page, it also verifies that the legacy ANSI header
 API refuses an unrepresentable entry name. The fixture is not a Total
 Commander host test.
 
-The plugin with encrypted-archive support (experimental, see `docs/encryption.md`)
+The plugin with encrypted-archive support (see [encryption.md](encryption.md))
 is built with `make ENABLE_ENCRYPTION=1 win64-wcx win32-wcx`; the plain build is
 unchanged. `make win64-wcx-enc-test` builds a test variant of it (no password
 window) and runs `test/check_wcx_enc_wine.py` under Wine against the Linux
@@ -150,7 +177,7 @@ make recover-sidecar-test     # protect / check / repair
 make win-recover-test         # the same suites for both Windows builds, under Wine
 ```
 
-### Encryption (experimental, Linux CLI and its POSIX wrappers)
+### Opt-in encryption
 
 Encrypted archives (format 8, [encryption.md](encryption.md)) are built only on request and are not part of the default
 target:
@@ -295,7 +322,8 @@ the `.r` resource source directly; passing the intermediate raw `.rsrc` fork
 omitted the GUI resources. A build check now verifies `APPL/BoPk` against
 `kCreatorCode` and requires the GUI, code, and sizing resource types in the
 MacBinary resource fork. This verifies package construction, not runtime
-behavior on Mac OS 9 ([resource package audit](../build/macos-classic-qemu/resource-package-20261101/run.json)).
+behavior on Mac OS 9. The local package audit is at
+`build/macos-classic-qemu/resource-package-20261101/run.json`.
 `macos9-ppc-xcoff` uses the Retro68 PowerPC compiler and Universal import
 libraries to build `build/macos9-ppc/BoltPack.xcoff`. This checks frontend
 compilation and linking only: Retro68 emits XCOFF, not a runnable Mac OS 9
@@ -625,6 +653,9 @@ make win16
 make os2-16
 ```
 
+These targets and `make cpm86` also build [BPMICRO](mini.md#micro-archives)
+alongside the standard Mini executable.
+
 The `-optimized` builds use 8086 assembly for BoltLite, the default mini
 codec, and produce the same BoltLite bitstream as the C builds. Release
 packages for DOS, Windows 3.x and OS/2 1.x ship them as `bpmini.exe`, with the
@@ -648,7 +679,7 @@ The CP/M-86 targets require the compact-model runtime from the CP/M-86 Open
 Watcom fork. Set `CPM86_WATCOM_ROOT` to the toolchain directory (default
 `/opt/watcom-cpm86`; it must hold `binl64/`, `h/` and `lib286/cpm86/`). `make
 cpm86` builds the C version.
-Use `make ENABLE_ENCRYPTION=1 cpm86` for experimental Ascon support. That build
+Use `make ENABLE_ENCRYPTION=1 cpm86` for opt-in Ascon support. That build
 uses `cstartlm.obj` and `clibl.lib` and writes to `build/cpm86-enc/`.
 
 To build the toolchain on a Linux host, follow the fork's CI workflow

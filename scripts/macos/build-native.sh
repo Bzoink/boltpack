@@ -31,7 +31,7 @@ Environment:
     LEGACY_GUI_CFLAGS Extra legacy Cocoa GUI compiler flags
     LEGACY_INTEL_ARCH Intel arch for legacy GUI build (default: i386)
     BUILD_GUI         Set to 0 to skip the Cocoa GUI for intel/arm64
-    ENABLE_ENCRYPTION Set to 1 to build the experimental encrypted-archive (format 8) support into the CLI and the modern
+    ENABLE_ENCRYPTION Set to 1 to enable encrypted archives (format 8) in the CLI and the modern
                       Cocoa GUI (not the legacy GUIs, not PowerPC).  The results go to build/...-enc.  See docs/encryption.md.
 
 Notes:
@@ -115,7 +115,7 @@ EOF
     printf 'APPL????' > "$bundle_dir/Contents/PkgInfo"
 }
 
-# Encrypted archives (ENABLE_ENCRYPTION=1, experimental): the format 8 reader and writer, the dispatcher and the crypto layer, built as
+# Encrypted archives (ENABLE_ENCRYPTION=1): the format 8 reader and writer, the dispatcher and the crypto layer, built as
 # objects in $outdir/enc.  The S1 suite (passwords, XChaCha20-Poly1305) is C99; the rest of the encryption code is strict C89.
 ENC_NAMES="archive_any archiver_enc bp_cutil bp_crypto bp_entropy bp_entropy_os_posix bp_ascon_c89 bp_password bp_s1 monocypher"
 

@@ -1,14 +1,14 @@
 # BoltPack Compression Algorithms
 
 **Status:** Stable
-**Scope:** Current codec implementations shipped in BoltPack v1.12
+**Scope:** Current codec implementations in this source tree
 
 This document describes the algorithms that are actually implemented in the
 current codebase. It intentionally covers only the kept codecs and their
 current behavior. Retired prototypes, intermediate Fluff stream layouts, and
 implementation-plan history are excluded.
 
-For the on-disk archive format, see [specification-1.0.md](specification-1.0.md).
+For the on-disk archive format, see [specification-2.0.md](specification-2.0.md).
 
 ## 1. Methods at a Glance
 
@@ -130,9 +130,9 @@ worst_case = src_len + src_len / 8 + 16
 ```
 
 The public API requires `BOLTLITE_WORK_SIZE` bytes for compression; the decoder's
-work argument is ignored and may be null. The method-1 bitstream changed with
-archive format 5; current readers accept format 6 only. Previous
-BoltPack binaries remain available to extract those archives.
+work argument is ignored and may be null. Format 7, encrypted format 8 and
+Micro use the same compact BoltLite bitstream. See the [format overview](format.md)
+for opening retired archive versions.
 
 ## 4. Method 2: BoltLZ
 
@@ -147,7 +147,7 @@ Fast searches one hash candidate with adaptive skipping. Balanced searches
 two candidates plus the previous distance and uses bounded lazy matching.
 Both extend matches backwards through pending literals. The byte-oriented
 stream has combined literal/match tokens, canonical ULEB128 extensions,
-and a repeated-distance bit. The [normative specification](specification-1.0.md)
+and a repeated-distance bit. The [normative specification](specification-2.0.md)
 defines the complete representation.
 
 The core codec allocates no memory. The archive writer caches a 64 KiB
@@ -216,7 +216,7 @@ BoltPack 1.8 introduced the current encoder layout, `0x09`/`0x89`, using the
 same headers, alphabets, and table sizes with a shifted ANS state interval.
 The parser is unchanged. Earlier BoltPack versions reject these streams; the
 current decoder retains the older layouts. See [the experiment results](fluff-experiments-2026-10-15.md)
-and [state-transition equations](specification-1.0.md#346b-versions-0x09-and-0x89-shifted-state-fse).
+and [state-transition equations](specification-2.0.md#346b-versions-0x09-and-0x89-shifted-state-fse).
 
 ### 5.2 Format-Fixed Parameters
 
@@ -318,6 +318,13 @@ The current Fluff encoder is best understood as the following concrete stages.
    before committing. This is the current kept parser. Discarded parser
    experiments and profiling-only heuristics are not part of the shipped
    algorithm.
+1. **Distance-symbol lookup.**
+   At every level, a direct table covers distances through 512 bytes and
+   128-position buckets cover longer distances. The encoder derives both
+   tables from the existing symbol bases during initialization, using 2.5 KiB
+   of shared storage. Pricing and emission use the same symbols, extra-bit
+   widths and values as the previous scan. Level 9 retains its optimal parser
+   and four-byte match key. The emitted bitstream is unchanged.
 1. **FSE/tANS emission.**
    After tokenization, the encoder normalizes lit/len and distance symbol
    frequencies to power-of-two table sizes (`L = 1024` for lit/len,
@@ -484,15 +491,13 @@ There is no dedicated Fluff libFuzzer target; the generic `make fuzz` recipe
 references an absent script. The working BoltLZ fuzzer does not exercise
 Fluff.
 
-This reference tracks the codecs shipped in BoltPack 1.12. Historical experiment
-reports remain separate from the implementation description.
+The dated reports in the [documentation index](README.md) describe their
+measured revisions.
 
 ## 9. References
 
 1. Haruhiko Okumura, original LZSS design and binary-search-tree matcher.
 1. J. Duda, “Asymmetric numeral systems,” arXiv:0902.0271, 2009 — theoretical
    basis for the FSE/tANS entropy coder in Fluff.
-1. [specification-1.0.md](specification-1.0.md) for the exact BoltPack wire
+1. [specification-2.0.md](specification-2.0.md) for the exact BoltPack wire
    format.
-
-**Last reviewed:** October 2026

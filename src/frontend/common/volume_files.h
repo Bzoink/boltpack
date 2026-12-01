@@ -92,6 +92,7 @@ static int vol_hook_close(bp_vol_stream_t s)
     return fclose(s);
 }
 
+#ifndef BP_VOL_READ_ONLY
 static int vol_hook_flush(bp_vol_stream_t s)
 {
     return fflush(s);
@@ -101,6 +102,7 @@ static long vol_hook_read(bp_vol_stream_t s, void *buf, unsigned n)
 {
     return (long)fread(buf, 1, n, s);
 }
+#endif
 
 static void vol_hook_io(bp_io_t *io, bp_vol_stream_t s)
 {
@@ -217,19 +219,24 @@ static int vol_exists(const char *path)
     return vol_hook_exists(path);
 }
 
-/* Name of the last volume: what the user typed, else stem.bolt or
- * stem.blt, whichever exists (stem.bolt when neither does). */
+/* Use the supplied final name, or look up a standard suffix. FAT media
+ * commonly presents uppercase suffixes when copied to a case-sensitive host. */
 static void vol_last_name(const bp_vol_files_t *v, char *out, size_t size)
 {
+    static const char *suffixes[] = { "blt", "bolt", "BLT", "BOLT" };
+    size_t i;
     if (v->last_given) {
         strncpy(out, v->last_name, size - 1);
         out[size - 1] = '\0';
         return;
     }
     if (strlen(v->stem) + 6 > size) { out[0] = '\0'; return; }
-    strcpy(out, v->stem);
-    strcat(out, BP_VOL_EXT_STR "blt");
-    if (vol_exists(out)) return;
+    for (i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+        strcpy(out, v->stem);
+        strcat(out, BP_VOL_EXT_STR);
+        strcat(out, suffixes[i]);
+        if (vol_exists(out)) return;
+    }
     strcpy(out, v->stem);
     strcat(out, BP_VOL_EXT_STR "bolt");
 }
@@ -406,6 +413,7 @@ static int vol_all_present(const bp_vol_files_t *v, unsigned count)
 
 /* ---- writing ----------------------------------------------------------- */
 
+#ifndef BP_VOL_READ_ONLY
 static bp_io_t *vol_sink_create(void *user, bp_uint16 number)
 {
     bp_vol_files_t *v = (bp_vol_files_t *)user;
@@ -531,4 +539,5 @@ static void vol_remove_stale(bp_vol_files_t *v, unsigned count)
     }
 }
 
+#endif /* BP_VOL_READ_ONLY */
 #endif /* BP_COMMON_VOLUME_FILES_H */

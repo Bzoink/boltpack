@@ -3,8 +3,8 @@
 BoltLZ is an original general-purpose, byte-oriented LZ77 codec implemented
 in portable C89. Its two encoder modes share one bounds-checked decoder.
 The default Balanced mode favours compressed size; Fast reduces search work.
-Archive method 2 was introduced in format 5 and remains available in current
-format 6.
+Archive method 2 was introduced in format 5 and is available in current
+standard and encrypted archives.
 
 ## Representation
 
@@ -12,7 +12,7 @@ A compressed block begins with format byte `0x02`. Tokens combine literal
 and match lengths, with canonical ULEB128 extensions and a flag to reuse the
 previous match distance. There is no entropy-coding stage. The decoder can
 reconstruct a block without encoder state or heap scratch memory.
-The [archive specification](specification-1.0.md) defines the bitstream.
+The [archive specification](specification-2.0.md) defines the bitstream.
 
 ## Match finding and parsing
 

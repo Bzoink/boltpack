@@ -79,7 +79,7 @@
 #endif
 
 /* ====================================================================== */
-/*  Encrypted archives (format 8, experimental)                           */
+/*  Encrypted archives (format 8)                           */
 /* ====================================================================== */
 
 /* Only the modern GUI, and only in a build with BOLTPACK_ENCRYPTION (make ENABLE_ENCRYPTION=1 macosx-gui, or
@@ -3474,7 +3474,7 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
 #if BP_GUI_ENC
     encButton = [[NSButton alloc] initWithFrame:NSMakeRect(0, 34, 310, 22)];
     [encButton setButtonType:NSSwitchButton];
-    [encButton setTitle:@"Encrypt the archive (experimental)"];
+    [encButton setTitle:@"Encrypt the archive (review pending)"];
     [encButton setState:NSOffState];
     encPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 4, 310, 26) pullsDown:NO];
     [encPopup addItemsWithTitles:[NSArray arrayWithObjects:

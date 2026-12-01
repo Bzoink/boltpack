@@ -17,7 +17,7 @@
  *
  * Use boltpack-config.exe to configure the method interactively, or the plugin's own Configure button (ConfigurePacker, see
  * wcx_ui.h), which also sets the level (CompressionLevel) and, in an encrypting build, the encryption settings (wcx_settings.h,
- * wcx_enc.h: format 8, experimental, never run in a real Total Commander).
+ * wcx_enc.h: format 8, never run in a real Total Commander).
  *
  * Build as a DLL (MinGW cross-compiler from Linux):
  *   i686-w64-mingw32-gcc   -shared -Wall -O2 -I... ... -Wl,--kill-at -o boltpack.wcx

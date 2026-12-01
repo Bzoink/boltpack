@@ -11,10 +11,10 @@
 > strictly in order and never return to an earlier volume, so a set can be
 > written straight onto removable media one disk after another. The file
 > table and the end record are always in the last volume.
-> This specification defines version 7. Readers of this specification accept only version 7 and reject every
-> other archive version, including format 6, with `BP_ERR_VERSION`. (Version 8, the optional encrypted format, is
-> defined in [encryption.md](encryption.md); a reader that does not implement it rejects it the same way.) The codec
-> representations (methods 0–3) are unchanged from format 6.
+> A format 7 reader accepts version 7 and returns `BP_ERR_VERSION` for every
+> other version. Frontends that also support [encrypted format 8](encryption.md)
+> or [Micro](micro-format-1.2.md) select a reader using the full 16-bit version
+> field. The codec representations (methods 0–3) are unchanged from format 6.
 
 ## 1. Introduction
 
@@ -1790,9 +1790,10 @@ Before any output it validates the whole file table, and for a one-volume
 archive it also walks every entry's framing. The 16-bit DOS, Win16, OS/2
 16-bit, CP/M-86 and Linux mini CLIs use it.
 
-Every GUI also uses this core, for single-volume archives: they report a
-volume set as needing the command-line tool. The earlier format 6 core was
-removed; releases before this one still read and write format 6.
+The GUIs use the full core. Amiga GadTools and Atari GEM also expose
+multi-volume operations. See the [frontend guide](frontends.md#volume-sets-on-the-other-clis)
+for platform limits. Use a release that supports
+[format 6](format.md#retired-formats) to open an archive of that version.
 
 The library is self-contained (includes BoltLite, BoltLZ, and Fluff codecs)
 and compiles with strict ANSI C89.

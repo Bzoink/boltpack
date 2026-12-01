@@ -143,8 +143,8 @@ Start from `templates/` and an existing frontend close to your target.
   **not** test for lack of a toolchain or emulator — that is expected and fine,
   just say so
 - Include screenshots for GUI changes
-- Update the relevant docs in the same PR; format changes must also update
-  [docs/specification-1.0.md](docs/specification-1.0.md)
+- Update the relevant docs in the same PR. For wire-format changes, update
+  the specification listed in the [archive format overview](docs/format.md).
 
 CI builds and tests the Linux x86-64 and musl static targets on every push. It
 cannot cover the vintage platforms, so portability review is done by reading.

@@ -66,7 +66,7 @@ fixed data/marker expectations are in `test/reference/usable-roundtrip.json`.
 
 The combined 2026-11-13 run passed Linux, DOS16/DOSBox-X FAT12, Atari TOS 1.62
 FAT12 and Amiga FS-UAE host-directory checks. Its retained
-[run record](../build/usable-roundtrip-g9sblzzy/run.json) includes expected
+run record (`build/usable-roundtrip-g9sblzzy/run.json`) includes expected
 partial outcomes for Linux unsafe links and DOS/Atari directory timestamps.
 This is host/emulator evidence, not physical-hardware qualification.
 

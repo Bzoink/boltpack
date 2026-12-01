@@ -1,5 +1,5 @@
 #!/bin/sh
-# The macOS CLI with encryption (experimental), built on a Linux host: src/frontend/macosx/main.c compiled with -U__linux__
+# The macOS CLI with encryption, built on a Linux host: src/frontend/macosx/main.c compiled with -U__linux__
 # (the POSIX parts, no Apple APIs, as test/check_macosx_host.py does) plus the format 8 code, and the CLI checks of
 # check_enc_cli.py run against it.  This shows that the hooks compile and behave like the Linux CLI's; it does NOT run
 # anything on macOS (no Apple random source branch, no Terminal prompt, no Keychain, no xattr).

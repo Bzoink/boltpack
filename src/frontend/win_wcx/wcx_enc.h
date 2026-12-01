@@ -1,5 +1,5 @@
 /*
- * wcx_enc.h -- encrypted archives (format 8, experimental) for the Total Commander plugin.  Included by boltpack_wcx.c only in a
+ * wcx_enc.h -- encrypted archives (format 8) for the Total Commander plugin.  Included by boltpack_wcx.c only in a
  * build with BOLTPACK_ENCRYPTION (make ENABLE_ENCRYPTION=1 win64-wcx / win32-wcx).  Never run in a real Total Commander: it is
  * tested under Wine with a stand-in host (test/wcx_unicode_wine.c).
  *

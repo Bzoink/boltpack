@@ -4,6 +4,7 @@ This is the working setup observed on Tony's Debian machine on 2026-10-28.
 Paths are local to this machine; other installations should provide their own
 images and use the corresponding paths. Keep ROMs and system disks outside the
 repository and run tests against disposable working copies.
+Paths under `build/` refer to local test artifacts.
 
 ## Classic Macintosh 68k: System 7.5.3 boot smoke test
 
@@ -23,11 +24,11 @@ remains unqualified.
 Non-ASCII MacRoman projection, collision behavior, resource forks, Finder
 fields, directory dates, partial failures, and append behavior also remain
 untested in the guest. The boot, media, and package records are
-[boot smoke-test record](../build/macos-classic-qemu/boot-smoke-20261101/run.json) and
-[HFS media record](../build/macos-classic-qemu/hfs-media-20261101/run.json) and
-[resource-package record](../build/macos-classic-qemu/resource-package-20261101/run.json). The
+boot smoke-test record (`build/macos-classic-qemu/boot-smoke-20261101/run.json`) and
+HFS media record (`build/macos-classic-qemu/hfs-media-20261101/run.json`) and
+resource-package record (`build/macos-classic-qemu/resource-package-20261101/run.json`). The
 runtime transfer record is
-[root-file transfer record](../build/macos-classic-qemu/resource-package-20261101/runtime-root-file-transfer.json).
+root-file transfer record (`build/macos-classic-qemu/resource-package-20261101/runtime-root-file-transfer.json`).
 The hybrid-CD preparation below needs `genisoimage` (`sudo apt install
 genisoimage` on Debian).
 
@@ -97,13 +98,13 @@ debug application, `Profile.blt`, and `boltpack.log`. Host-side inspection and
 copying use the Retro68 `hmount`, `hls`, `hcopy`, and `humount` utilities; exit
 QEMU before mounting the image on the host. The root-file transfer is
 summarized in the
-[root-file record](../build/macos-classic-qemu/resource-package-20261101/runtime-root-file-transfer.json).
+root-file record (`build/macos-classic-qemu/resource-package-20261101/runtime-root-file-transfer.json`).
 A later nested-profile run exposed a staging collision check that rejected
 staging files below directory entries; the check now permits directory
 prefixes. The guest created nested directories and root files but left the
 final nested payload under its stage name. See the
-[nested run record](../build/macos-classic-qemu/resource-package-20261101/runtime-nested-stage-fix-20261101.json)
-and [HFS tree listing](../build/macos-classic-qemu/resource-package-20261101/hfs-tree-after-stage-fix.txt).
+nested run record (`build/macos-classic-qemu/resource-package-20261101/runtime-nested-stage-fix-20261101.json`)
+and HFS tree listing (`build/macos-classic-qemu/resource-package-20261101/hfs-tree-after-stage-fix.txt`).
 
 ## Sinclair QL: XTC68/C68 and sQLux
 
@@ -207,7 +208,7 @@ probe now reads the 64-byte `QDTEST_ONEFILE` and `QDTEST_SUBDIR` entries through
 `IO_FSTRG`, and the production frontend creates an archive with both nested
 files and both directories. Linux full and mini readers test and extract the
 archive with exact path and byte comparisons. The hash-indexed run record is
-[`build/r07-ql-qdirect-final-20261031/run.json`](../build/r07-ql-qdirect-final-20261031/run.json).
+`build/r07-ql-qdirect-final-20261031/run.json`.
 This qualifies recursive source enumeration on sQLux qdos-like hostFS. Native
 rollback after publication failure, crash durability, QDOS protection bits,
 and physical QDOS filing systems remain unqualified.
@@ -326,7 +327,7 @@ logs for inspection. Linux reports partial where DOS cannot restore foreign
 metadata. This emulator run qualifies the emulated FAT12 path and DOSBox-X DOS
 API behavior, not every DOS implementation or filesystem.
 The profile-backed run record is
-[`build/r02-dosboxx-cp437-p5c1f2hy/run.json`](../build/r02-dosboxx-cp437-p5c1f2hy/run.json).
+`build/r02-dosboxx-cp437-p5c1f2hy/run.json`.
 The independent expected-result manifest is
 [`test/reference/interoperability/dos16-fat12.json`](../test/reference/interoperability/dos16-fat12.json).
 It pins the CP437 spelling and bytes, source and replacement payload hashes,
@@ -344,7 +345,7 @@ the input archive with `--target-profile=dos-cp850-83 -0`, then the guest
 extracts it from FAT12; Linux also checks and extracts the guest-created
 archive. The fixture verifies the DOS batch arguments, CP850 archive names,
 payload bytes, and on-disk 8.3 byte (`0x9D`). The successful run is retained at
-[`build/r02-dosboxx-cp850-s4b_r8eo/run.json`](../build/r02-dosboxx-cp850-s4b_r8eo/run.json).
+`build/r02-dosboxx-cp850-s4b_r8eo/run.json`.
 Pass `--output DIR` to
 `test/check_dosboxx_cp850.py` to retain the image and logs. This checks uppercase
 `Ø`. Although the guest reports codepage 850, DOS `DIR ø.TXT` still searches
@@ -435,9 +436,9 @@ LFN disabled and code page 437, so the runner enables `lfn=true` and switches
 to code page 850 only for this profile session. The baseline lifecycle and
 rename tests run with their original settings. The successful non-ASCII
 evidence is
-[`build/dosboxx-cp850-lfn-nonascii-20261101/manifest.json`](../build/dosboxx-cp850-lfn-nonascii-20261101/manifest.json).
+`build/dosboxx-cp850-lfn-nonascii-20261101/manifest.json`.
 The earlier ASCII-only evidence remains at
-[`build/dosboxx-lfn-profile-20261101/manifest.json`](../build/dosboxx-lfn-profile-20261101/manifest.json).
+`build/dosboxx-lfn-profile-20261101/manifest.json`.
 
 ## Atari: Hatari
 
@@ -944,8 +945,8 @@ The native runner also creates `AMIPROF.BLT` on Linux with
 `--target-profile=amigaos-68k-latin1`, extracts it under AmigaDOS, then reads
 `PROFILE/café.txt` back from the OFS/FFS floppy image and verifies its exact
 payload. Both runs passed on 2026-11-01:
-[`OFS`](../build/amiga-native-ofs-target-profile-getvar-20261101/manifest.txt)
-and [`FFS`](../build/amiga-native-ffs-target-profile-getvar-20261101/manifest.txt).
+`OFS` (`build/amiga-native-ofs-target-profile-getvar-20261101/manifest.txt`)
+and `FFS` (`build/amiga-native-ffs-target-profile-getvar-20261101/manifest.txt`).
 The startup fixture assigns `ENV:` before setting `BP_TZ_OFFSET`; the Amiga
 time helper reads AmigaDOS global variables with `GetVar` when C `getenv` has
 no value, so timestamp restoration is exercised instead of returning partial.

@@ -1,8 +1,7 @@
 """Byte-level helpers for tests that inspect or damage single-volume archives.
 
-Archive format 7 (docs/specification-2.0.md) is what every CLI writes; format
-6 (docs/specification-1.0.md) is still written by the GUI frontends, so the
-helpers read both.  Offsets are into one archive file's bytes.
+These helpers read current format 7 (docs/specification-2.0.md) and legacy
+format 6 fixtures. Offsets are into one archive file's bytes.
 """
 import struct
 

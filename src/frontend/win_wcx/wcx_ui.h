@@ -253,7 +253,7 @@ static void wcx_show_options(HWND parent)
                  L"BoltLZ: 1 is fast, 2 to 9 balanced. Fluff: its level (1 to 9). 0 is the codec's default.");
     y += 24;
 #ifdef BOLTPACK_ENCRYPTION
-    wcx_dlg_item(&d, WCX_BUTTON, BS_GROUPBOX, 110, 6, y, 250, 86, L"Encrypted archives (experimental)");
+    wcx_dlg_item(&d, WCX_BUTTON, BS_GROUPBOX, 110, 6, y, 250, 86, L"Encryption (review pending)");
     wcx_dlg_item(&d, WCX_STATIC, SS_LEFT, 118, 12, y + 11, 238, 10, L"Used when Encrypt is ticked in the Pack files dialog.");
     wcx_dlg_item(&d, WCX_BUTTON, BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, WCX_ID_KIND_PW, 12, y + 23, 96, 10,
                  L"Password (asked for)");

@@ -26,6 +26,8 @@ to ease data transfer and archival between platforms.
 
 Pre-built binaries for the current release (**v1.12**) are below. Every release
 also ships `SHA256SUMS.txt` for verification.
+Features listed under [Unreleased](RELEASE-NOTES.md#unreleased), including
+Micro, are available from the source checkout.
 
 The Atari, Amiga, Classic Mac 68k, QL, X68000, RISC OS, DOS 16-bit, Windows 3.x,
 OS/2 1.x, CP/M-86 and Linux m68k programs are the assembly-optimized builds; each package also
@@ -67,10 +69,10 @@ fallback, and the Atari, Amiga and Mac packages have a 68020 version.
 | Windows 32-bit GUI (FLTK)     | [boltpack-1.12-win32-fltk-gui-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-win32-fltk-gui-x86.zip)       |
 | Total Commander plugin 64-bit | [boltpack-1.12-totalcmd-plugin-win64.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-totalcmd-plugin-win64.zip) |
 | Total Commander plugin 32-bit | [boltpack-1.12-totalcmd-plugin-win32.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-totalcmd-plugin-win32.zip) |
-| Windows 3.x 16-bit (Mini + Micro)     | [boltpack-1.12-win16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-win16-x86.zip)                         |
-| MS-DOS 16-bit (Mini + Micro)          | [boltpack-1.12-dos16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-dos16-x86.zip)                         |
-| CP/M-86 (Mini + Micro)                | [boltpack-1.12-cpm86-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-cpm86-x86.zip) |
-| OS/2 1.x 16-bit (Mini + Micro)        | [boltpack-1.12-os2-16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-os2-16-x86.zip)                       |
+| Windows 3.x 16-bit (Mini)     | [boltpack-1.12-win16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-win16-x86.zip)                         |
+| MS-DOS 16-bit (Mini)          | [boltpack-1.12-dos16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-dos16-x86.zip)                         |
+| CP/M-86 (Mini)                | [boltpack-1.12-cpm86-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-cpm86-x86.zip) |
+| OS/2 1.x 16-bit (Mini)        | [boltpack-1.12-os2-16-x86.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-os2-16-x86.zip)                       |
 | Amiga 68k (CLI + GUI)         | [boltpack-1.12-amiga-m68k.lha](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-amiga-m68k.lha)                       |
 | Atari TOS + GEM GUI           | [boltpack-1.12-atari-m68k.zip](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-atari-m68k.zip)                       |
 | Classic Mac 68k               | [boltpack-1.12-mac68k.hqx](https://github.com/Bzoink/boltpack/releases/download/v1.12/boltpack-1.12-mac68k.hqx) |
@@ -103,7 +105,7 @@ For maximum compression on a modern machine:
 
 ```sh
 make modern
-./build/linux/boltpack c -F archive.bolt myfiles/
+./build/linux/boltpack c -F --best archive.bolt myfiles/
 ```
 
 To split an archive over diskettes, CDs or other media (Linux CLI):
@@ -114,19 +116,20 @@ To split an archive over diskettes, CDs or other media (Linux CLI):
 ```
 
 Sizes use K, M, G (x1000) or Ki, Mi, Gi (x1024); `--pause` asks for new media
-before each volume. Every full CLI except the GUIs takes the same options,
-as do the 16-bit DOS, Win16 and Linux mini CLIs (`bpmini c -v 1.44M --pause A:\BACKUP.BLT DOCS`
-on an 8086). Archive format 7 is written by every CLI and every GUI; the GUIs read one volume
-at a time, so a volume set must be read with a CLI (see
-[docs/format.md](docs/format.md)).
+before each volume. Full CLIs with volume support and the DOS16, Win16 and
+Linux Mini CLIs accept these options. On DOS16, for example, use
+`bpmini c -v 1.44M --pause A:\BACKUP.BLT DOCS`. Use a CLI with volume
+support to read a complete set. See the [frontend guide](docs/frontends.md#volume-sets-on-the-other-clis)
+for platform limits.
 
 Run `boltpack help` for the full command list, or `boltpack help advanced` for
 expert tuning switches.
 
-**Experimental encryption (Linux CLI, opt-in).** `make ENABLE_ENCRYPTION=1` builds a CLI that can also write and read
-password- or key-protected archives (`boltpack create --encrypt ...`, format 8). It has not been reviewed by a
-cryptographer, the format may still change, and only the POSIX command lines that wrap it, the macOS command line and the Windows command line read it (tested on a Linux host and under Wine, not on those systems). Read
-[docs/encryption.md](docs/encryption.md) before using it.
+**Opt-in encryption.** `make ENABLE_ENCRYPTION=1` builds the
+Linux CLI with password- and key-protected archives (`boltpack create --encrypt ...`,
+format 8). Other supported builds and their test coverage are listed in the
+[encryption guide](docs/encryption.md). The format 8 wire layout is frozen
+for both suites. Independent security review is pending.
 
 ## BoltPack Micro
 
@@ -162,11 +165,11 @@ BoltPack frontends recognize Micro archives by their header. The 32-bit and
 
 The `create --micro` command defaults to BoltLite and 8 KiB blocks. It
 accepts `512`, `1k`, `2k`, `4k`, or `8k` with `-b`. Use the joined form,
-such as `-b2k`, in `bpmini`. Directory inputs are traversed recursively,
-including empty directories, and archived with relative paths. Names must be
-valid UTF-8, at most 63 bytes per full path, safe, and unique ignoring ASCII
-case. Micro omits links, metadata and resource forks. It uses a single plain
-archive. Create a new archive to change the set of files.
+such as `-b2k`, in `bpmini`. The full Linux CLI traverses directory inputs
+recursively and stores empty directories. Linux Mini takes individual
+regular files. Paths must be valid UTF-8, safe, at most 63 bytes, and unique
+ignoring ASCII case. Micro omits links, metadata and resource forks. It uses
+a single plain archive. Create a new archive to change the set of files.
 
 For transfers to 8-bit systems, use `--target-profile` with `create` in the
 Linux, Windows, or macOS CLI. The Linux and Windows FLTK apps offer the same
@@ -287,10 +290,10 @@ python3 test/check_boltpack.py --verbose     # integration tests, verbose
 | File                                                   | Purpose                                                   |
 | ------------------------------------------------------ | --------------------------------------------------------- |
 | [docs/architecture.md](docs/architecture.md)           | Layer boundaries, core interfaces, and error codes        |
-| [docs/specification-2.0.md](docs/specification-2.0.md) | Archive format 7 (volume sets): every CLI                |
-| [docs/specification-1.0.md](docs/specification-1.0.md) | Archive format 6 (retired, for reference)                 |
-| [docs/format.md](docs/format.md)                       | Concise `.bolt` / `.blt` archive format overview          |
-| [docs/encryption.md](docs/encryption.md)               | Experimental encrypted archives (format 8): use, limits, specification |
+| [docs/specification-2.0.md](docs/specification-2.0.md) | Standard archive format 7, including volume sets         |
+| [docs/micro-format-1.2.md](docs/micro-format-1.2.md)   | Micro 1.2 and compatibility with Micro 1.1               |
+| [docs/format.md](docs/format.md)                       | Archive formats and how to open older archives          |
+| [docs/encryption.md](docs/encryption.md)               | Opt-in encrypted archives (format 8): use, limits, specification |
 | [docs/algorithms.md](docs/algorithms.md)               | BoltLite, BoltLZ, and Fluff implementation details            |
 | [docs/portability.md](docs/portability.md)             | Supported platforms, C89 constraints, and toolchain notes |
 | [docs/frontends.md](docs/frontends.md)                 | Frontend responsibilities and platform integration guide  |

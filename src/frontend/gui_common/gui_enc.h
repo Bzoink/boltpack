@@ -1,5 +1,5 @@
 /*
- * gui_enc.h -- encrypted archives (format 8, experimental) for the FLTK GUIs (Linux and Windows).  Included by main.cpp only in a
+ * gui_enc.h -- encrypted archives (format 8) for the FLTK GUIs (Linux and Windows).  Included by main.cpp only in a
  * build with BOLTPACK_ENCRYPTION (make ENABLE_ENCRYPTION=1 linux-gui, win64-fltk-gui, win32-fltk-gui); the plain build is unchanged
  * and refuses a format 8 archive.  The main.cpp that includes it defines, before the include: ProgressCtx, u64_to_double, the
  * preferences g_enc_kind, g_enc_profile and g_enc_keyfile, and (Windows) win_utf8_to_wide and a UTF-8 fopen.

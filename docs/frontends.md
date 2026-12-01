@@ -4,6 +4,27 @@ BoltPack separates platform-specific code from the archive core. Each **frontend
 
 This document covers all frontends: their design, platform-specific concerns, and build instructions.
 
+For read-only destination checks in the Linux, Windows and macOS CLIs and
+the Linux and Windows FLTK apps, see [Check an existing archive](target-compatibility-profiles.md#check-an-existing-archive).
+
+## Micro archives
+
+The [Micro format](micro-format-1.2.md) supports Stored and BoltLite in one
+unencrypted archive. Frontends identify it by the version in the header.
+Create a new archive to change its contents.
+
+| Frontend | How to create a Micro archive |
+| --- | --- |
+| Full CLI | `boltpack create --micro transfer.blm FILE.TXT`. Use `-0` for Stored or `-1` for BoltLite. The Linux CLI also accepts directory trees, including empty directories. |
+| Linux Mini | `bpmini c --micro -m1 transfer.blm FILE.TXT`. Use `-m0` for Stored. Pass individual regular files with relative paths. |
+| DOS16, Win16, OS/2 1.x, CP/M-86 | `BPMICRO C -m1 TRANSFER.BLM FILE.TXT`. Use `-m0` for Stored, the default. See the [Mini guide](mini.md#micro-archives) for extraction and inspection. |
+| Supported desktop apps and Total Commander packer plugin | Name the new archive with the `.blm` extension. |
+| C64, CP/M-80, Apple II ProDOS, Atari 800 | Use `BPMK` for Stored or `BPMK -z` for BoltLite. Use `BPMX` to extract either method. See the [8-bit build guide](BUILD.md#boltpack-micro-for-8-bit-systems). |
+
+Use the [8-bit Micro profiles](target-compatibility-profiles.md#8-bit-micro-profiles)
+in the full CLI or FLTK GUI when preparing archives for a specific 8-bit
+filesystem.
+
 ## Frontend Responsibilities
 
 Every frontend must:
@@ -193,7 +214,7 @@ item, the attribute and `errno` and ended with a count, and `BOLTPACK_DEBUG=1`
 traces each attribute. Target profiles and Interchange Profile 1 carry neither.
 FIFOs, sockets and device nodes are not archived; each is named in a warning and
 counted, and the command still exits 0 (like `tar`). See the
-[specification](specification-1.0.md) (section 2.3.1.2) and
+[specification](specification-2.0.md) (section 2.3.1.2) and
 [same-system-transfer.md](same-system-transfer.md).
 
 `--interchange-profile-1` is valid only for `create` and `add`. Append checks the
@@ -560,8 +581,8 @@ or Micro archive at the target path blocks replacement. Sizes are
 parsed in 32 bits (fractions to six digits) and limited to 16K-2 GiB. It uses
 the shared `src/frontend/common/volume_files.h` with DOS handles instead of
 stdio streams (`BP_VOL_OWN_STREAMS`), because the program must fit one
-64 KiB code segment. The Win16, OS/2 16-bit, CP/M-86 and Linux mini CLIs use
-the same core with one-volume archives.
+64 KiB code segment. Win16 and Linux Mini also support volume sets. The
+OS/2 16-bit and CP/M-86 frontends use one-volume archives.
 
 `make dos16`, `make win16`, `make os2-16`, and `make cpm86` build `BPMICRO`
 alongside `BPMINI`. Use
@@ -1480,7 +1501,7 @@ Besides the Unix mode, the resource fork and the Finder info, the macOS CLI
 stores a file's or directory's other extended attributes (Finder tags,
 "where from" URLs, comments) in one native attribute container entry
 (`list` shows it as `ATTR`). Extraction on macOS applies them. The container
-format is in the [specification](specification-1.0.md); other readers skip it,
+format is in the [specification](specification-2.0.md); other readers skip it,
 and `add`/`delete` keep it. It is written only for plain macOS archives, not
 with Interchange Profile 1 or any target profile. Not stored: attributes over
 32 KiB, attributes past 64 per item or 64 KiB per item, system-managed names,
@@ -2693,16 +2714,13 @@ first where the platform's rename does not replace).
 | Win16 mini | handle hooks in `src/frontend/win16/main.c`, as DOS16 | `BPVnnnnn.TMP` staging; 32-bit sizes, 16K-2 GiB; code segments 47,139 and 36,084 bytes | Open Watcom build only (0 warnings); no Windows 3.x runtime |
 | Linux mini | POSIX hooks, mini core | 32-bit sizes, 16K-2 GiB | `test/check_linuxmini_volumes.py`, part of `make linuxmini-interoperability-test` |
 
-The OS/2 16-bit and CP/M-86 mini CLIs read and write archive format 7 but
-have no `-v`: the OS/2 16-bit build's single code segment is 64,503 of 65,536
-bytes (the volume code would need the program split over segments), and the
-CP/M-86 toolchain is not installed here. Every GUI (Linux and
-Windows FLTK, Win32, .NET, Haiku, Amiga, Atari, macOS, Classic Mac) reads and
-writes format 7 archives of one volume and tells the user to use the CLI for
-a set. The Amiga GUI mixes the `DateStamp` into new set IDs like the Amiga
-CLI. The Haiku, macOS and .NET GUIs are not built here (no toolchain or
-C# compiler); the others are checked in the host, Wine, Hatari and FS-UAE
-environments of their existing tests.
+The OS/2 16-bit and CP/M-86 Mini CLIs use single-volume format 7 archives.
+The OS/2 16-bit build's single code segment is 64,503 of 65,536 bytes.
+
+The Amiga GadTools and Atari GEM GUIs can create multi-volume archives
+through their Disks menus and read a set starting from its last volume.
+The Amiga GUI mixes the `DateStamp` into new set IDs like the Amiga CLI.
+Use a CLI with volume support if your desktop app requires a single volume.
 
 On AmigaOS 2.04 the format 7 core must not call `time()`: libnix links its
 time-zone and locale startup code, which opens `locale.library` and stops the
@@ -2750,8 +2768,9 @@ UI model:
   Method, Date
 - **Progress indicator** during extract and create operations with cancel support
 - **Drag-and-drop** support (all platforms except Atari GEM)
-- **Auto-classification** of dropped/opened files: `.bolt`/`.blt` files are
-  opened as archives; other files and directories trigger archive creation
+- **Auto-classification** of dropped files by extension. Supported archive
+  extensions include `.bolt`, `.blt` and `.blm` in clients with Micro support.
+  Other files and directories trigger archive creation.
 
 Shared constants (application name, version, copyright, and a documentation
 help string) live in `src/frontend/gui_common/help_text.h`, included by every

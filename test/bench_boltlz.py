@@ -74,7 +74,7 @@ def development_corpus(destination: Path) -> list[dict]:
     sources = [p for p in sources if p.name != "boltlz.c"]
     sources += [ROOT / "src/frontend/linux/main.c"]
     prose = [ROOT / "docs" / name for name in (
-        "specification-1.0.md", "algorithms.md", "architecture.md", "portability.md")]
+        "specification-2.0.md", "algorithms.md", "architecture.md", "portability.md")]
     source_data = b"\n".join(p.read_bytes() for p in sources)[:1024 * 1024]
     prose_data = b"\n".join(p.read_bytes() for p in prose)[:1024 * 1024]
     add("source.bin", "source", source_data, [str(p.relative_to(ROOT)) for p in sources])

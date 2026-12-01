@@ -41,7 +41,7 @@ priority issues are in the read path:
 - Anything that lets a crafted archive cause code execution or unintended file
   writes
 - The encrypted-archive code (`archiver_enc.c`, `archive_any.c`, `src/core/crypto/`, and the options in
-  `src/frontend/common/enc_cli.h`; experimental, built only with `ENABLE_ENCRYPTION=1`): a change to an
+  `src/frontend/common/enc_cli.h`, built with `ENABLE_ENCRYPTION=1`): a change to an
   encrypted archive that is accepted without the secret, a way to make a reader return unauthenticated data as
   genuine, a path from a hostile key header to unbounded memory or time before the password check, a nonce
   repeated by a writer that has a working operating-system random source, a secret reaching a command line, a log
@@ -66,14 +66,15 @@ priority issues are in the read path:
 - Weak passwords: an offline guess costs one Argon2id run per try, and nothing can stop a weak password from being
   guessed
 
-## Encryption threat model (experimental)
+## Encryption threat model
 
 Encrypted archives (format 8) assume an attacker who holds copies of the archive files, may modify, reorder, replace,
 truncate or replay them, and can guess passwords offline at the cost of the key derivation; the attacker does not see
 the machine's memory, the keyboard or the key file. Names, sizes, times and contents are sealed and every change is
-detected on reading. The design has been examined only by AI-assisted reviews and an independent reimplementation,
-not by a cryptographer, so the feature is labelled experimental: do not rely on it as the only protection of data whose
-exposure would be serious. Reports of cryptographic or key-handling flaws are welcome and are handled like any other
+detected on reading. The wire format is frozen, and independent review of
+the encryption design by a qualified cryptographer is pending. Use
+additional protection for data whose exposure would be serious. Reports
+of cryptographic or key-handling flaws are handled like any other
 vulnerability above.
 
 ## Supported Versions

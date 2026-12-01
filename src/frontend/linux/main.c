@@ -2943,6 +2943,8 @@ static void test_cb(const bp_entry_t *entry, int result, void *user_data)
 
 /* ---- usage ------------------------------------------------------------- */
 
+#include "../common/target_check_cli.h"
+
 static void usage_basic(void)
 {
     fprintf(stderr,
@@ -2958,6 +2960,7 @@ static void usage_basic(void)
         "  info (i)     Show archive information\n"
         "  delete (d)   Delete files from archive\n",
         BP_VERSION_MAJOR, BP_VERSION_MINOR, AUTHOR_MESSAGE);
+    fputs(BP_TARGET_CHECK_USAGE, stderr);
     fprintf(stderr,
         "\nCommon options:\n"
         "  -b SIZE          Block size: 8k, 16k, 32k, 64k, 256k\n"
@@ -3034,6 +3037,7 @@ static void usage_advanced(void)
         "  delete (d)       Delete files from archive\n"
         "  debug-fluff (T)  Compress file with fluff (test/debug mode, Linux only)\n",
         BP_VERSION_MAJOR, BP_VERSION_MINOR, AUTHOR_MESSAGE);
+    fputs(BP_TARGET_CHECK_USAGE, stderr);
     fprintf(stderr, "\nOptions:\n");
     fprintf(stderr,
 #if defined(__LP64__) || defined(_LP64)
@@ -5283,6 +5287,9 @@ int main(int argc, char **argv)
     }
 
     /* first arg is the command */
+    if (strcmp(argv[1], "check-target") == 0)
+        return bp_target_check_cli(argc, argv);
+
     command = parse_command_name(argv[1]);
     if (command == '\0') {
         fprintf(stderr, "boltpack: unknown command: %s\n", argv[1]);

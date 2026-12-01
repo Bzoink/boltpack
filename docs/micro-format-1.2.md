@@ -9,8 +9,8 @@ The implementation and compatibility tests are in the BoltPack repository.
 Micro is a small, sequential archive format for 8-bit machines (6502, Z80,
 8080). It carries files and directories with relative paths, stores or
 compresses each file in small independent blocks, and checks each file with a
-16-bit CRC. Host-side and selected 8-bit tools create it. The full BoltPack
-tool converts between Micro and format 7 (section 13).
+16-bit CRC. Host-side and selected 8-bit tools create it. See the
+[frontend guide](frontends.md#micro-archives) for commands.
 
 Goals:
 
@@ -68,12 +68,10 @@ names the variant:
 | `00` | Standard (full) | `0007` format 7, `0008` format 8 (encrypted) |
 | `01` | Micro | `0101` Micro 1.1; `0102` Micro 1.2 (this document) |
 
-Variants other than `00` use their own version numbers, so they do not use
-up numbers in the standard sequence. How format 8 ends up is not decided and
-does not affect Micro. A reader that does not know a value MUST reject it with
-an unsupported-version error. Format 6, 7 and 8 readers already do this: they
-compare the whole 16-bit field, so a Micro archive shows up as an unsupported
-version, not as a damaged or foreign file.
+Variants other than `00` use their own version numbers, independently of
+the standard sequence. A reader that does not know a value MUST reject it
+with an unsupported-version error. A frontend that supports multiple
+formats uses the whole field to select the corresponding reader.
 
 A Micro 1.2 reader MUST accept `0x0101` and `0x0102`. Version 1.1 has flat
 names and requires zero entry flags. Version 1.2 permits paths and directory
@@ -117,24 +115,22 @@ bit set, PETSCII, ATASCII, ZX Spectrum, JIS-based sets, national variants), and
 the code of a character is not the same on each. The archive therefore names
 characters, not machine codes, and each reader maps them to its own set.
 
-- 1 to 63 bytes of UTF-8. A writer MUST write valid UTF-8 and MUST NOT use
-  control characters (U+0000 to U+001F, U+007F), `/` or `\`.
-- The names `.` and `..` MUST NOT be used.
-- In 1.1 names are flat. In 1.2 a name is a canonical relative path: `/`
-  separates components; paths cannot start or end with `/`, contain `//`, or
-  contain `.` or `..` components. Backslash, colon, absolute paths and empty
-  components are forbidden. Each component follows the same UTF-8 and
-  character rules as a 1.1 name.
+- The entire name is 1 to 63 bytes of valid UTF-8. Components MUST NOT
+  contain control characters (U+0000 to U+001F, U+007F), `/` or `\`.
+  The components `.` and `..` are forbidden.
+- In 1.1 a name is a single component. In 1.2 a name is a canonical relative
+  path with `/` between components. Leading, trailing and repeated separators
+  are forbidden, as is a colon anywhere in the 1.2 path.
 - A directory entry names a directory explicitly, including empty
-  directories. Writers SHOULD emit parent directories before their children.
-  Readers MUST also accept valid entries in any order, creating needed parent
-  directories when extracting files.
+  directories. The wire format permits entries in any order. Writers SHOULD
+  emit parent directories before their children for extractors that need the
+  parent to exist before opening a file.
 - Case is preserved. A writer MUST NOT write two names that are equal when
   ASCII letters are compared without regard to case, because many 8-bit
   systems fold case.
-- Letters `A`-`Z` and `a`-`z`, digits and the punctuation each system's file
-  names allow (at least `.`, `-`, `_`) are the common ground that 8-bit
-  readers can usually map. A writer SHOULD keep to it where it can.
+- ASCII letters and digits are widely supported. Consult the
+  [8-bit target profiles](target-compatibility-profiles.md#8-bit-micro-profiles)
+  for restrictions on punctuation, component lengths and folders.
 - A reader MUST map a name to what its file system can hold (for example 8.3
   upper case, or PETSCII). A reader with no mapping tables for characters above
   U+007F treats each of them as unmappable; it only has to recognise the
@@ -143,8 +139,6 @@ characters, not machine codes, and each reader maps them to its own set.
   mapping, it MUST report this and skip or rename the file by a rule it
   states.
 - A name that contains bytes that are not valid UTF-8 is corrupt data.
-- Anything a host tool cannot express under these rules is the converter's
-  problem (section 13), not the reader's.
 
 ### 5.3 Unknown methods
 
@@ -197,12 +191,12 @@ unsigned crc16_update(unsigned crc, unsigned char b)
 
 CRC-16/XMODEM is the CRC of the XMODEM transfer protocol, so well-tuned 6502
 and Z80 routines already exist. A reader MAY use a 32-byte nibble table, two
-256-byte tables, or the bitwise form above. Cycle measurements to choose a
-recommended method are not done yet (section 18).
+256-byte tables, or the bitwise form above.
 
-A 16-bit CRC misses a random error with probability 1 in 65,536. It is meant
-to catch media and transfer errors on small files, not tampering. Use
-format 7 for strong integrity.
+A 16-bit CRC is intended to catch accidental media and transfer errors on
+small files. An error that produces a uniformly distributed CRC has a
+1 in 65,536 chance of passing the check. Authentication is available in
+[encrypted format 8](encryption.md).
 
 ## 8. Method 0: stored
 
@@ -264,11 +258,14 @@ simplest writer:
   complete, conforming writer. It is the recommended first writer on a
   machine where compression is slow.
 - **Compressing writer (optional).** A greedy encoder with a small hash table
-  (about 0.5 to 2 KB) produces the unchanged BoltLite bitstream, so every
-  Micro and format 7 reader decodes it. It needs one input block and one
+  (about 0.5 to 2 KB) produces the same BoltLite bitstream used by format 7.
+  It needs one input block and one
   output block of at most `block_size` bytes each, plus the hash table, and it
   must store a block raw when the result is not smaller (section 6).
-  Measurements are in `8bit-decode-only-plan.md` (addendum 5).
+
+The bundled `BPMK` tools default to Stored and select BoltLite with `-z`.
+`BPMX` extracts both methods. See the [build guide](BUILD.md#boltpack-micro-for-8-bit-systems)
+for the 6502 and Z80 test targets.
 
 The `size` field comes before the data. A writer MUST know the exact number
 of bytes before it writes the first block. If it cannot know it in advance
@@ -292,43 +289,22 @@ bytes.
 A reader's own limits (disk space, memory, file-name rules) apply on top of
 these and are reported to the user, never silently exceeded.
 
-## 13. Conversion with format 7
+## 13. Recreating archives in another format
 
-Conversion is done by the full BoltPack tool on a host, never by an 8-bit
-program.
+On Linux, extract to a fresh directory, then run `boltpack create` on the
+extracted files and folders. Use `--micro` to create Micro, or leave it out
+for standard format 7. To target an 8-bit reader, use its
+[target profile](target-compatibility-profiles.md#8-bit-micro-profiles)
+instead of `--micro`.
 
-**Micro to format 7** (lossless for what Micro carries):
-
-- Each Micro file becomes a data entry with its blocks unchanged. Each block
-  gets a format 7 block header: compressed size, original size, and a CRC-32
-  of the compressed bytes. Micro directory records become format 7 directory
-  entries, including empty directories.
-- `block_size` in the entry header is the Micro block size. Format 7 allows
-  any value from 1 to 16,777,216, and writers' usual sizes start at 8 KiB.
-- A file's CRC-32 for the entry trailer and the table needs the uncompressed
-  bytes, so the tool decodes every file and also checks the
-  Micro CRC-16 while doing so. Conversion is therefore a re-wrap of the
-  compressed bytes, but not free of decoding.
-- No timestamp is set (`MTIME_VALID` clear). A new set ID and the creator
-  fields are written by the tool.
-
-**Format 7 to Micro** (lossy; the tool reports every loss):
-
-- Only data entries with methods 0 and 1 can be copied as they are. Other
-  methods are decoded and re-encoded.
-- Blocks whose size differs from the chosen Micro block size are decoded and
-  re-encoded.
-- Names must be mapped to the Micro rules (5.2) by the tool, with a refusal
-  or a stated rename when a path is too long, contains unsafe components or
-  control characters, or collides when ASCII case is ignored.
-- Empty directories can be preserved with directory records. Symlinks,
-  resource forks, metadata entries, timestamps and permissions are dropped
-  and listed.
-- Encrypted archives (format 8) must be decrypted first.
+Micro carries file data and directory records. Timestamps, permissions,
+symlinks, resource forks and other native metadata are omitted. Each path
+must meet the Micro name rules and any restrictions of the destination.
 
 ## 14. Examples
 
-The block size code is 13 (8192) in both. Header: `42 4F 4C 54 01 01 0D 00 6C E4`.
+Both examples use Micro 1.1 and block size code 13 (8192). The header is
+`42 4F 4C 54 01 01 0D 00 6C E4`.
 
 Example A, a stored file `HI.TXT` containing `HELLO` and a newline (34 bytes):
 
@@ -359,6 +335,19 @@ Both examples were checked by a reference parser; the BoltLite bytes of B
 were produced with the production encoder and decoded with the production
 decoder.
 
+Example C uses Micro 1.2 and block size code 12 (4096). It contains a
+directory record for `DOCS`, followed by the stored file `DOCS/A`, whose
+only byte is `A`.
+
+```text
+0000  42 4F 4C 54 02 01 0C 00 81 4C 04 44 4F 43 53 00
+0010  00 00 00 00 01 00 00 06 44 4F 43 53 2F 41 01 00
+0020  00 00 00 00 01 00 41 E5 58 00
+```
+
+The directory has size and method zero, flags `01`, no blocks and CRC
+`00 00`. The file has flags `00`, a one-byte block and CRC `E5 58`.
+
 ## 15. Overhead
 
 | Archive | Format 7 | Micro |
@@ -369,23 +358,22 @@ decoder.
 
 ## 16. Security notes
 
-- Names are checked before use. In 1.2 paths must be relative and cannot
-  contain `.` or `..` components, so extraction cannot climb out of the
-  target directory. Readers on flat filesystems must report unsupported
-  directory paths instead of silently merging names.
+- In 1.2, path validation rejects absolute paths and `.` or `..`
+  components. Extractors must also resolve output paths safely on the
+  destination filesystem. Flat readers that map paths to leaf names must
+  account for collisions.
 - All lengths are checked against the derived block length and the buffer
   size before copying.
-- A hostile file size cannot cause large allocation, because memory depends
-  only on `block_size` (at most 8 KiB each for input and output), not on
-  `size`. Disk space needed is checked by the reader before extraction where
-  the system allows.
+- The codec buffers use at most `block_size` bytes each for input and output
+  (8 KiB each). The declared file size still needs to fit the destination.
 - The CRC-16 is not a defence against deliberate modification.
 
 ## 17. Compatibility and extension
 
 - The first six bytes are `BOLT` plus a 16-bit version. BoltPack dispatches
   `0x0101` and `0x0102` to a Micro reader; other versions continue through
-  normal format detection. A `file(1)` magic entry can identify Micro archives.
+  normal format detection. Check the full version field to distinguish Micro
+  1.1 from 1.2.
 - A new version of Micro is a new low byte. A different kind of
   archive is a new variant (`0x02xx`). Bits in header `flags` or entry `flags`
   are for small additions; readers stop on bits they do not know.
@@ -395,12 +383,12 @@ decoder.
 
 ## 18. Implementation notes
 
-- Micro 1.2 is implemented in BoltPack's full and Mini readers/writers and in
-  the standalone Micro tools. Flat-filesystem tools report or skip paths they
-  cannot represent; filesystem support varies by target.
+- Micro 1.2 is implemented in the full clients, Linux Mini, and the standalone
+  Micro tools for 8-bit systems and 16-bit Mini targets. Filesystem support
+  varies by [frontend](frontends.md#micro-archives).
 - CRC-16 implementation is not part of the wire format; implementations may
   use the bitwise algorithm, tables, or target-specific assembly.
-- Creator OS and CPU codes are not stored in Micro. Conversion to format 7
-  assigns the converter's creator values.
+- Micro omits creator OS and CPU codes. When repacking extracted Micro files,
+  the format 7 writer records its own creator values.
 - Micro has no streaming mode. Writers know each file's size before writing
   its blocks; a future streaming design would require a new version.

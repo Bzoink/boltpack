@@ -4,8 +4,8 @@ BoltPack is a lightweight file archiver designed for maximum portability across
 vintage and modern systems. This directory holds a small set of canonical
 product documents plus a narrow set of support guides.
 
-Start with `architecture.md` for the layer model, or `specification-1.0.md` when
-you need exact format rules.
+Start with [the format overview](format.md) to choose the right format
+reference, or [the architecture guide](architecture.md) to understand the code.
 
 ## Quick Start
 
@@ -19,32 +19,31 @@ make
 
 | File | Purpose |
 | --- | --- |
-| `architecture.md` | Layer boundaries, core interfaces, progress model, and error flow |
-| `specification-2.0.md` | Normative rules for archive format 7 (volume sets), used by every CLI (the full CLIs and the mini frontends: 16-bit DOS, Win16, OS/2 16-bit, CP/M-86, Linux mini) |
-| `specification-1.0.md` | Normative rules for archive format 6, retired: no current program writes or reads it |
-| `format.md` | Concise overview of the `.bolt` / `.blt` file format |
-| [encryption.md](encryption.md) | Experimental encrypted archives (format 8): how to use them, what they protect and leak, their limits, and the format specification (Linux CLI, opt-in build) |
-| `algorithms.md` | BoltLite, boltlz, and Fluff implementation behavior |
-| `portability.md` | Supported environments, C89 constraints, and toolchain reference |
-| `frontends.md` | Frontend responsibilities and platform-specific integration notes |
+| [architecture.md](architecture.md) | Layer boundaries, core interfaces, progress model, and error flow |
+| [format.md](format.md) | Format overview and guidance for opening retired archives |
+| [specification-2.0.md](specification-2.0.md) | Standard archive format 7, including volume sets |
+| [encryption.md](encryption.md) | Opt-in encrypted format 8, supported builds, and limitations |
+| [micro-format-1.2.md](micro-format-1.2.md) | Micro 1.2 directory paths, Micro 1.1 compatibility, and the wire format |
+| [algorithms.md](algorithms.md) | BoltLite, BoltLZ, and Fluff implementation behavior |
+| [portability.md](portability.md) | Supported environments, C89 constraints, and toolchain reference |
+| [frontends.md](frontends.md) | Frontend responsibilities and platform-specific integration notes |
 
 ## Support Docs
 
 | File | Purpose |
 | ---------------------- | ------------------------------------------------------ |
-| `BUILD.md` | Native build procedures and platform-specific caveats |
-| `mini.md` | 16-bit mini variant architecture and capability limits |
+| [BUILD.md](BUILD.md) | Build prerequisites, native build procedures, and platform-specific caveats |
+| [mini.md](mini.md) | Mini architecture, capability limits, and the 16-bit Micro companion |
 | [16-bit-resource-accounting.md](16-bit-resource-accounting.md) | Watcom map sizes, 16-bit heap limits, and measured resource bounds |
 | [interoperability-requirement-ledger.md](interoperability-requirement-ledger.md) | Format, extraction, naming, metadata, and Profile 1 acceptance by frontend/build |
 | [target-compatibility-profiles.md](target-compatibility-profiles.md) | Writer-side target profiles, automatic filename aliases, and compatibility limits |
-| [emulator-setup.md](emulator-setup.md) | Verified local Atari and Amiga emulator startup settings |
+| [emulator-setup.md](emulator-setup.md) | Setup instructions and recorded emulator runs for vintage targets |
 | [same-system-transfer.md](same-system-transfer.md) | What data and filesystem resources survive create-then-extract between two systems of the same type, per system |
 | [recovery.md](recovery.md) | `boltpack-recover`: analyse, extract, rebuild and repair damaged archives and volume sets; the `.bpr` recovery file |
 | [usable-roundtrip.md](usable-roundtrip.md) | Acceptance gate that runs restored applications, checks essential metadata and verifies failure preservation |
 | [hardware-testing.md](hardware-testing.md) | How to test on real machines and report results; per-system test steps |
 | [interoperability-matrix.md](interoperability-matrix.md) | Per-frontend capabilities and validation evidence |
-| `DEPENDENCY-CHECKS.md` | Build and packaging dependency-check behavior |
-| `RELEASES.md` | Release workflow (maintainer reference) |
+| [RELEASES.md](RELEASES.md) | Release workflow (maintainer reference) |
 
 ## Codec Development and Evaluations
 
@@ -80,7 +79,3 @@ interoperability matrix, requirement ledger, and hardware-testing guide.
 | `../src/frontend/` | Platform-specific frontends                     |
 | `../test/`         | Unit tests, integration tests, and fixtures     |
 | `../scripts/`      | Build, packaging, and release scripts           |
-
-Use `specification-1.0.md` for exact rules, `algorithms.md` for current codec
-behavior, and `frontends.md` or `portability.md` when working outward from the
-core into platform-specific concerns.

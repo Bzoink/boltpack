@@ -515,16 +515,20 @@ On 16-bit compilers, `sizeof(int)` is 2. Code must never use `int` for values th
 
 An 8088 at 4.77 MHz running boltlz decompression will be slow but functional. boltlz's byte-level operations (no bit shifting, no Huffman) make it significantly faster than DEFLATE on hardware without a barrel shifter. Expect decompression throughput in the low KB/s range — useful for floppy-sized archives, not hard disk images.
 
-## 8-Bit Systems — Not Supported
+## 8-Bit Systems
 
-8-bit systems (6502-based: C64, Apple II, Atari 800; Z80-based: ZX Spectrum, CP/M; 6809-based: CoCo) are **not** BoltPack targets. The constraints are fundamental:
+The Commodore 64, Z80 CP/M-80, Apple II ProDOS and Atari 800 have separate
+Micro tools built with cc65 (6502) or SDCC (Z80). To fit their memory
+budgets, the tools use the sequential [Micro format](micro-format-1.2.md),
+small block buffers and separate programs for creation and extraction.
+Both programs support Stored and BoltLite. The 6502 and Z80 builds use
+assembly for codec routines.
 
-- **64 KB total address space** — even the mini build's program, BoltLite workspace, I/O buffers, and stack exceed practical 8-bit memory budgets.
-- **No conformant C89 compilers** — cc65 (6502) is close but has `int` = 16 bits, `long` = 32 bits via software emulation at dozens of cycles per operation. SDCC (Z80) has similar limitations.
-- **Arithmetic speed** — 32-bit `unsigned long` operations on a 1 MHz 8-bit CPU take hundreds of cycles per addition. Processing archive headers would be painfully slow.
-- **No realistic file I/O** — most 8-bit systems lack a hierarchical filesystem. Disk I/O is often sector-level.
-
-The `creator_cpu` table includes `6502/65C816` and `Z80` for identification purposes only (the `65C816` is a 16-bit extension used in the Apple IIgs and SNES, not in scope either). These values exist so that if someone puts a `.bolt` file on a disk alongside 8-bit software, the creator field doesn't misidentify the origin.
+Apple II ProDOS supports folders with blocks up to 4 KiB. The C64, CP/M-80
+and Atari DOS builds use flat filenames and blocks up to 8 KiB. To prepare
+archives on a host, use the [8-bit Micro profiles](target-compatibility-profiles.md#8-bit-micro-profiles).
+See the [build guide](BUILD.md#boltpack-micro-for-8-bit-systems) for
+toolchain requirements and test targets.
 
 ## Testing Portability
 

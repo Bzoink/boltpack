@@ -59,20 +59,7 @@ int bp_mini_path_buffers_alloc_sized(bp_mini_path_buffers_t *buffers,
                                      unsigned int child_arc_size);
 void bp_mini_path_buffers_free(bp_mini_path_buffers_t *buffers);
 
-/* Bounded projected-name preflight for case-insensitive mini filesystems.
- * Stores exact and folded component prefixes, so case aliases and
- * file/directory-prefix conflicts are refused before extraction starts. */
-#define BP_MINI_PROJECTED_INDEX_MAX   128U
-#define BP_MINI_PROJECTED_INDEX_BYTES 4096U
-typedef struct {
-    char *allocation;
-    char *storage;
-    unsigned count;
-    unsigned used;
-    unsigned short *exact_offset;
-    unsigned short *folded_offset;
-    unsigned char *is_directory;
-} bp_mini_projected_index_t;
+#include "../common/projected_index.h"
 
 int bp_mini_projected_index_init(bp_mini_projected_index_t *index);
 void bp_mini_projected_index_free(bp_mini_projected_index_t *index);

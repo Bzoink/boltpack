@@ -302,7 +302,7 @@ static const char *bp_strerror(int code)
     }
 }
 
-/* Encrypted archives (format 8, experimental, key file only: no password, no terminal prompt).  The clock is the DateStamp:
+/* Encrypted archives (format 8, key file only: no password, no terminal prompt).  The clock is the DateStamp:
  * libnix's time() stops a program on AmigaOS 2.x.  (The AmigaOS 4, AROS and MorphOS builds include this file; they have no
  * encryption build.) */
 #ifdef BOLTPACK_ENCRYPTION

@@ -80,6 +80,8 @@ static const char bp_help_text[] =
     "add BPNAMES.TXT with the original-to-target mapping.\n"
     "The profile is not stored in the archive; select it\n"
     "again when adding files.\n"
+    "In the FLTK apps, Archive > Check Destination checks\n"
+    "an existing archive against a vintage-system profile.\n"
     "\n"
     "Keyboard Shortcuts\n"
     "-------------------\n"

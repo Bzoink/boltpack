@@ -39,7 +39,7 @@
 #include "../amiga/amiga_source_stat.h"
 #include "../amiga/amiga_meta.h"
 
-/* Encrypted archives (format 8, experimental; make ENABLE_ENCRYPTION=1 amiga-gui): key files only, suite S2.  The calls below
+/* Encrypted archives (format 8; make ENABLE_ENCRYPTION=1 amiga-gui): key files only, suite S2.  The calls below
  * that read or finish an archive go through src/frontend/common/gui_enc_retro.h, which hands a plain archive to the old code. */
 #ifdef BOLTPACK_ENCRYPTION
 #include "../common/gui_enc_retro.h"
@@ -1526,7 +1526,7 @@ static struct NewMenu new_menus[] = {
     { NM_ITEM,  USTR("Light (faster boltlz)"), NULL, CHECKIT, 0, (APTR)MN_LIGHT },
 #ifdef BOLTPACK_ENCRYPTION
     { NM_ITEM,  NM_BARLABEL,      NULL, 0, 0, NULL },
-    { NM_ITEM,  USTR("Encrypt (key file, experimental)"), USTR("K"), CHECKIT, 0, (APTR)MN_ENCRYPT },
+    { NM_ITEM,  USTR("Encrypt (key file)"), USTR("K"), CHECKIT, 0, (APTR)MN_ENCRYPT },
 #endif
 
     { NM_TITLE, USTR("Disks"),          NULL, 0, 0, NULL },
@@ -3265,6 +3265,7 @@ static void event_loop(void)
                                             "boltlz or Fluff for new archives, or select\n"
                                             "Interchange Profile 1 for mini-reader limits.\n"
                                             "Light makes boltlz compress faster, a bit larger.\n"
+                                            "Encryption security review is pending.\n"
                                             "Disks splits new archives over several disks;\n"
                                             "open the last disk's archive to read a set.\n"
                                             "Drop .bolt/.blt files to open them.\n"

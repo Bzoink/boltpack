@@ -107,18 +107,22 @@ static unsigned int bp_posix_preflight_lower_bound(
     return low;
 }
 
-static int bp_posix_preflight_finish(bp_posix_preflight_t *preflight)
+static int bp_posix_preflight_finish_ex(bp_posix_preflight_t *preflight,
+                                      const char **conflict)
 {
     unsigned int i;
     int rc = BP_OK;
+    if (conflict != NULL) *conflict = NULL;
     if (preflight->count > 1U)
         qsort(preflight->names, preflight->count, sizeof(*preflight->names),
               bp_posix_projected_name_compare);
     for (i = 0; i < preflight->count; i++) {
         bp_posix_projected_name_t *current = &preflight->names[i];
         if (i > 0 &&
-            strcmp(preflight->names[i - 1].name, current->name) == 0)
+            strcmp(preflight->names[i - 1].name, current->name) == 0) {
+            if (conflict != NULL) *conflict = current->name;
             return BP_ERR_PARTIAL;
+        }
         if (!current->is_directory) {
             size_t length = strlen(current->name);
             char *prefix = (char *)malloc(length + 2U);
@@ -130,13 +134,20 @@ static int bp_posix_preflight_finish(bp_posix_preflight_t *preflight)
             child = bp_posix_preflight_lower_bound(preflight, prefix);
             if (child < preflight->count &&
                 strncmp(preflight->names[child].name, prefix,
-                        length + 1U) == 0)
+                        length + 1U) == 0) {
+                if (conflict != NULL) *conflict = current->name;
                 rc = BP_ERR_PARTIAL;
+            }
             free(prefix);
             if (rc != BP_OK) return rc;
         }
     }
     return rc;
+}
+
+static int bp_posix_preflight_finish(bp_posix_preflight_t *preflight)
+{
+    return bp_posix_preflight_finish_ex(preflight, NULL);
 }
 
 static void bp_posix_preflight_free(bp_posix_preflight_t *preflight)

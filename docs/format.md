@@ -1,71 +1,50 @@
-# BoltPack archive format
+# BoltPack archive formats
 
-**Archive format 7** ([specification 2.0](specification-2.0.md)) is written
-and read by every CLI: the full CLIs (`src/core/archiver.c`) and the mini
-frontends (16-bit DOS, Win16, OS/2 16-bit, CP/M-86 and Linux mini,
-`src/core/mini/archiver.c`, Stored and BoltLite writing, BoltLZ reading,
-blocks up to 32 KiB, volumes up to 2 GiB). The GUIs (Linux and Windows FLTK, Win32 and .NET, Haiku, Amiga, Atari, macOS,
-Classic Mac) read and write single-volume format 7 archives.
-Every archive is a set of one or more volume files:
+All BoltPack archives start with `BOLT` and a 16-bit little-endian version.
+The version in the header selects the reader. Filename extensions are a
+convention and help desktop apps select a format when creating a new archive.
 
-- Each volume starts with a 32-byte volume header (magic `BOLT`, version 7,
-  64-bit set ID, volume number, creator) and ends with a 32-byte trailer (set
-  ID, number, last-volume flag, its own size).
-- Entries are an entry header (with its own CRC-32), blocks, and a 16-byte
-  entry trailer holding the compressed size and payload checksum, so the
-  writer never revisits what it has written.
-- The file table and a 48-byte end record are in the last volume. Table
-  records locate entries by volume number and offset.
-- No structure is split between volumes; a block at the end of a volume may be
-  shortened to fill it.
-- Volume names: `backup.000`, `backup.001`, ..., last `backup.bolt`. A
-  single-volume archive is just `backup.bolt`.
+| Version | Usual extension | Specification |
+| --- | --- | --- |
+| `0x0007` | `.bolt` or `.blt` | [Standard archives and volume sets](specification-2.0.md) |
+| `0x0008` | `.bolt` or `.blt` | [Opt-in encrypted archives](encryption.md) |
+| `0x0102`, `0x0101` | `.blm` | [Micro 1.2 and 1.1](micro-format-1.2.md) |
 
-**Archive format 8** is the optional *encrypted* variant of format 7, written and read only by the Linux CLI (and the POSIX command lines that wrap it, the macOS CLI and the Windows CLI) built
-with `make ENABLE_ENCRYPTION=1`, and **experimental**: its volumes carry a key header and sealed frames instead of
-plain entry headers, blocks and table, and the end record carries an authentication tag and a revision. Programs that
-do not implement it reject it with an unsupported-version error. It is defined in [encryption.md](encryption.md),
-which also says what it protects and what it does not.
+## Standard archives
 
-Releases before the volume-set format wrote **archive format 6**, summarised
-below and defined by [specification 1.0](specification-1.0.md). No current
-program writes or reads it; extract such archives with an older release. The
-two formats share the codecs (methods 0-3) and block layout but are not
-interchangeable.
+Full BoltPack and [BoltPack Mini](mini.md) use format 7 for standard archives.
+Full builds support Stored, BoltLite, BoltLZ and Fluff. Mini uses smaller
+blocks and fewer codecs. See the [frontend guide](frontends.md) for volume
+set support and other limits by platform.
 
-## Format 6 (retired)
+- Each volume starts with a 32-byte volume header and ends with a 32-byte
+  trailer. Both identify the volume set and volume number.
+- An entry has a header, payload blocks and a trailer. The entry and block
+  checksums validate framing and payloads.
+- The file table and end record are in the last volume. They locate entries
+  by volume number and offset. A structure never crosses a volume boundary.
+- A single-volume archive can be named `backup.bolt`. A volume set uses
+  `backup.000`, `backup.001`, and so on, with `backup.bolt` last.
 
-**Archive format:** 6, little-endian. Writers emit version 6 and readers
-reject every other version. The [normative specification](specification-1.0.md)
-defines every field and codec representation.
+## Encrypted archives
 
-An archive contains a 32-byte header, entry headers and payloads, a file
-table, and a 20-byte footer locating that table. The header carries CRC-32
-values for itself and the file table. Each table record carries its method,
-entry-header size, payload checksum, sizes and metadata; listing does not
-need to seek through file data to recover these values.
+Format 8 is available in selected opt-in builds. Its wire layout is frozen
+for both suites. Independent security review is pending. Format 8 adds a
+key header and replaces plain entry records with authenticated frames. See the
+[encryption guide](encryption.md#a2-building) for build coverage and limits.
 
-| Method | Codec                              |
-| ------ | ---------------------------------- |
-| 0      | Stored                             |
-| 1      | BoltLite                               |
-| 2      | BoltLZ format 2; default Balanced  |
-| 3      | Fluff                              |
-| 4      | Retired (was Zstandard)             |
+## Micro archives
 
-Data files are divided into independent blocks for BoltLZ, Stored and BoltLite.
-A block has a 12-byte header: encoded size, original size and CRC-32 of the
-encoded bytes. Equal encoded/original sizes mean verbatim data. Compressed
-blocks saving less than 1% are stored. File checksums verify reconstructed
-bytes across all blocks. Fluff can retain history between blocks as specified
-in its codec section.
+Micro uses a single sequential file, Stored or BoltLite blocks of 512 bytes
+through 8 KiB, and a CRC-16 per file. Micro 1.2 supports relative paths and
+explicit directories. Micro 1.1 supports flat file names. See the
+[Micro frontend guide](frontends.md#micro-archives) for creation and reading
+on each class of frontend.
 
-BoltLZ accepts blocks up to 256 KiB. Both encoder modes use the same decoder;
-levels are not recorded in the archive. Block format byte `0x02` identifies
-the BoltLZ representation inside method-2 compressed blocks. Empty files and
-directories are Stored with no data blocks. Symlink payloads are stored raw.
+## Retired formats
 
-The table header is 16 bytes and each record has a 43-byte fixed tail after
-the name. All names use the platform-independent archive path conventions
-in the specification. The archive layer validates safe extraction names,
-checksums, declared lengths, and exact decompression sizes.
+To extract a format 6 archive, use a release that supports it, such as
+[BoltPack 1.11](https://github.com/Bzoink/boltpack/releases/tag/v1.11).
+Then create a new archive with the current writer. The
+[format 6 specification](https://github.com/Bzoink/boltpack/blob/v1.11/docs/specification-1.0.md)
+is available with that release's source.

@@ -72,7 +72,7 @@ NET_OBJS     = $(BUILDDIR)/frontend/bp_net.o
 endif
 endif
 
-# ---- encrypted archives (format 8; Linux, POSIX wrappers and DOS, experimental) ---
+# ---- encrypted archives (format 8; Linux, POSIX wrappers and DOS) ---
 # ENABLE_ENCRYPTION=1 links the crypto layer, the format 8 reader and writer and the format 7/8 dispatcher into the
 # supported CLI builds (-DBOLTPACK_ENCRYPTION). See docs/encryption.md for coverage.
 ENABLE_ENCRYPTION ?= 0
@@ -218,6 +218,10 @@ $(MICRO_BIN_TARGETS):
 micro-linux-test: all
 	python3 test/check_micro_linux.py $(TARGET)
 
+.PHONY: check-target-test
+check-target-test: all
+	python3 test/check_target_archive.py $(TARGET)
+
 # BoltPack Micro reference code (experimental, src/core/micro): host tests under AddressSanitizer and UBSan,
 # with the production BoltLite codec as the independent reference. Also compiles the three Micro sources as strict C89.
 .PHONY: micro-test
@@ -276,7 +280,7 @@ micro-c64-test:
 micro-cpm-test:
 	python3 test/check_micro_cpm.py
 
-# The Linux CLI with encryption (opt-in build, experimental): reading encrypted archives through every secret
+# The Linux CLI with encryption (opt-in build): reading encrypted archives through every secret
 # route (key file, descriptor, password file, environment, terminal prompt), exit statuses, keygen, and that a default
 # build is unchanged.  Also run under AddressSanitizer and UBSan.
 .PHONY: enc-cli-test
@@ -456,6 +460,9 @@ $(BUILDDIR)/frontend/%.o: $(FRONTDIR)/%.c $(BUILDDIR)/.version $(BUILDDIR)/.conf
 $(BUILDDIR)/frontend/main.o: src/frontend/common/enc_cli.h src/frontend/common/micro_create.h src/frontend/posix/extract_paths.h \
                           src/frontend/common/micro_target.h src/frontend/common/micro_target_cli.h \
                           src/frontend/common/micro_target_jobs.h \
+                          src/frontend/common/target_check.h src/frontend/common/target_check_path.h \
+                          src/frontend/common/target_check_cli.h src/frontend/common/projected_index.h \
+                          src/frontend/dos16/path83.h src/frontend/cpm86/cpm86_path.h \
 	                          src/frontend/posix/archive_preflight.h \
 	                          src/frontend/posix/linux_xattr.h \
 	                          src/frontend/posix/linux_native_create.h \
@@ -587,7 +594,7 @@ WIN_RC     = $(WIN_SRCDIR)/boltpack.rc
 # so it is a near-empty translation unit when the flag is absent.
 WIN_NET_CPPFLAGS = -DBOLTPACK_NET
 WIN_NET_LIBS     = -lws2_32 -liphlpapi
-# Encrypted archives (ENABLE_ENCRYPTION=1, experimental): the crypto layer, the format 8 code and the CNG random source.
+# Encrypted archives (ENABLE_ENCRYPTION=1): the crypto layer, the format 8 code and the CNG random source.
 # Suite S1 (Monocypher) is C99 and these files are compiled with the compiler's default C dialect.
 WIN_ENC_CPPFLAGS =
 WIN_ENC_SRCS     =
@@ -890,7 +897,7 @@ win64-exe:
 	    -o $(WIN64_BUILDDIR)/boltpack.exe
 	@echo "  OK    $(WIN64_BUILDDIR)/boltpack.exe"
 
-# The encrypting Windows CLI under Wine (experimental; never run on real Windows): the CLI checks run through a wrapper script.
+# The encrypting Windows CLI under Wine (never run on real Windows): the CLI checks run through a wrapper script.
 .PHONY: win64-enc-test win32-enc-test
 win64-enc-test: enc-cli-test
 	$(MAKE) ENABLE_ENCRYPTION=1 win64-exe
@@ -1031,7 +1038,7 @@ amiga: amiga-cli amiga-gui
 
 amiga-cli: amiga68k
 
-# ENABLE_ENCRYPTION=1: key-file-only encrypted archives (format 8, experimental), built into build/amiga-enc
+# ENABLE_ENCRYPTION=1: key-file-only encrypted archives (format 8), built into build/amiga-enc
 AMIGA_CLI_BUILDDIR = $(AMIGA68K_BUILDDIR)$(if $(filter 1,$(ENABLE_ENCRYPTION)),-enc,)
 
 amiga68k:
@@ -1090,7 +1097,7 @@ target-profile-host-test: modern linuxmini cpm86-host-test riscos-profile-host-t
 	python3 test/check_target_linux_profiles.py --boltpack $(TARGET) --mini-cli $(LINUXMINI_EXE)
 	python3 test/check_target_cpm86_profile.py --boltpack $(TARGET) --cpm86-cli $(CPM86_HOST_BIN)
 
-# ENABLE_ENCRYPTION=1: key-file-only encrypted archives (format 8, experimental), built into build/atari-enc
+# ENABLE_ENCRYPTION=1: key-file-only encrypted archives (format 8), built into build/atari-enc
 ATARI_CLI_BUILDDIR = $(ATARI_BUILDDIR)$(if $(filter 1,$(ENABLE_ENCRYPTION)),-enc,)
 
 atari-cli:
@@ -1295,7 +1302,7 @@ MACOSX_CC      = arm64-apple-macosx11-clang
 MACOSX_CFLAGS  = -ansi -pedantic -Wall -Wextra -Wno-unused-function -O2
 MACOSX_BUILDDIR = build/macosx
 
-# Encrypted archives in the macOS CLI (ENABLE_ENCRYPTION=1, experimental).  Not built here by anyone yet: the cross compiler is
+# Encrypted archives in the macOS CLI (ENABLE_ENCRYPTION=1).  Not built here by anyone yet: the cross compiler is
 # OSXCross, which this repository's tests do not have; the host run of test/run_macosx_enc_test.sh checks the hooks.
 MACOSX_ENC_CPPFLAGS =
 MACOSX_ENC_OBJS     =
@@ -1356,7 +1363,7 @@ macosx-host-test: modern
 
 # Native attribute container (BPNA): codec unit test, then the macOS CLI run
 # against a Linux-backed extended-attribute shim.  Neither needs a Mac; see
-# docs/specification-1.0.md section 2.3.1.2 for what they do and do not prove.
+# docs/specification-2.0.md section 2.3.1.2 for what they do and do not prove.
 # Linux extended attributes, POSIX ACLs, hard links and the warnings for items
 # that cannot be archived; and the Windows CLI not following links (under Wine).
 .PHONY: linux-native-attrs-test win-links-test win-volume-test
@@ -3451,7 +3458,7 @@ LINUX_GUI_CORE_OBJS = \
     $(LINUX_GUI_BUILDDIR)/bp_codepage.o \
     $(LINUX_GUI_BUILDDIR)/boltlz.o
 
-# Encrypted archives (ENABLE_ENCRYPTION=1, experimental): the crypto layer, the format 8 code and the dispatcher, built into
+# Encrypted archives (ENABLE_ENCRYPTION=1): the crypto layer, the format 8 code and the dispatcher, built into
 # build/linux-gui-enc.  The plain GUI is unchanged.
 LINUX_GUI_ENC_CPPFLAGS =
 LINUX_GUI_ENC_OBJS     =
@@ -3702,7 +3709,7 @@ $(FLTK_WIN64_LIB): $(MINGW64_TOOLCHAIN)
 	cmake --install "$(FLTK_SRC_DIR)/build-win64"
 	@echo "  OK    FLTK $(FLTK_VERSION) → $(FLTK_WIN64_DIR)/"
 
-# ---- Encrypted archives in the Windows FLTK GUIs (ENABLE_ENCRYPTION=1, experimental) ----
+# ---- Encrypted archives in the Windows FLTK GUIs (ENABLE_ENCRYPTION=1) ----
 # The crypto layer, the format 8 code and the dispatcher, built into build/win{64,32}-fltk-gui-enc, and the CNG random source.
 GUI_WIN_ENC_CPPFLAGS =
 GUI_WIN_ENC_LIBS     =
@@ -3783,7 +3790,7 @@ win64-fltk-gui:
 	@echo "  OK    $(WIN64_FLTK_GUI_BUILDDIR)/boltpack-gui.exe"
 
 # The encrypting Windows GUI's worker code in a console program, run under Wine (windows cannot be shown there): the same checks as
-# the Linux GUI's headless part.  Experimental; never run on real Windows.
+# the Linux GUI's headless part. Never run on real Windows.
 .PHONY: win64-fltk-gui-enc-fixture win64-fltk-gui-enc-test
 win64-fltk-gui-enc-fixture:
 	x86_64-w64-mingw32-g++ $(GUI_CORE_FLAGS) $(GUI_FAST_FLUFF_CPPFLAGS) -DBOLTPACK_NET $(GUI_WIN_ENC_CPPFLAGS) \
@@ -4042,7 +4049,7 @@ macosx-gui-enc-core-test: enc-cli-test
 	(cd build/macosx-gui-enc-core && printf 'a password\n' > pw_a_nl.txt && ../linux-enc/boltpack create --encrypt --kdf-profile fast --password-file pw_a_nl.txt a.bolt f.txt >/dev/null)
 	build/macosx-gui-enc-core/tool secrets build/macosx-gui-enc-core/a.bolt build/macosx-gui-enc-core/pw_a.txt build/macosx-gui-enc-core/pw_b.txt
 
-# Encrypted archives in the Amiga and Atari GUIs (ENABLE_ENCRYPTION=1, experimental): the key-file suite only (S2, strict C89), no OS
+# Encrypted archives in the Amiga and Atari GUIs (ENABLE_ENCRYPTION=1): the key-file suite only (S2, strict C89), no OS
 # random source (the GUIs ask for a file of random bytes).  Results go to the -enc build directories.
 RETRO_ENC_FLAGS =
 RETRO_ENC_SRCS  =
@@ -4052,7 +4059,7 @@ RETRO_ENC_SRCS  = $(COREDIR)/archive_any.c $(COREDIR)/archiver_enc.c $(CRYPTODIR
                   $(CRYPTODIR)/bp_entropy.c $(CRYPTODIR)/bp_entropy_os_none.c $(CRYPTODIR)/bp_ascon_c89.c $(CRYPTODIR)/bp_password.c
 endif
 
-# Tests of the encrypting Amiga and Atari GUIs (experimental).  The plain-C half (src/frontend/common/gui_enc_retro.h) on this host,
+# Tests of the encrypting Amiga and Atari GUIs.  The plain-C half (src/frontend/common/gui_enc_retro.h) on this host,
 # without S1 and without an OS random source, as on those machines; then the same code on emulated 68000 hardware (Hatari for the
 # Atari, FS-UAE for the Amiga: set HATARI_TOS, AMIGA_ROM, AMIGA_WORKBENCH); then the GUIs themselves, driven in the emulators.
 .PHONY: retro-gui-enc-core-test atari-gui-enc-core-test amiga-gui-enc-core-test atari-gui-enc-test amiga-gui-enc-test
@@ -4563,10 +4570,12 @@ MINI7_TEST_SRCS = $(UNIT_TEST_DIR)/test_mini7.c $(COREDIR)/archiver.c \
     $(COREDIR)/mini/boltlz_decomp.c src/frontend/mini_shared/mini_common.c
 
 $(UNIT_BUILD_DIR)/test_mini7: $(MINI7_TEST_SRCS) $(ARCHIVE_TEST_HEADERS) \
+    src/frontend/common/projected_index.h \
     $(UNIT_TEST_DIR)/test_runner.h | $(UNIT_BUILD_DIR)
 	$(CC) $(UNIT_CFLAGS) -DBP_MINI -O2 -o $@ $(MINI7_TEST_SRCS)
 
 $(UNIT_BUILD_DIR)/test_mini7_asan: $(MINI7_TEST_SRCS) $(ARCHIVE_TEST_HEADERS) \
+    src/frontend/common/projected_index.h \
     $(UNIT_TEST_DIR)/test_runner.h | $(UNIT_BUILD_DIR)
 	$(CC) $(UNIT_ASAN_FLAGS) -DBP_MINI $(DEBUG_LDFLAGS) -o $@ $(MINI7_TEST_SRCS)
 

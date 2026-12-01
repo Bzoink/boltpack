@@ -40,7 +40,35 @@ fit within the 8.3 filename limit.
 For format 7, the `l` and `i` commands enumerate and display entries and sizes
 even when the archive exceeds the extraction limits.
 
-## Experimental encrypted archives
+## Micro archives
+
+On Linux, Mini can list, test, inspect and extract Micro archives. To create
+one, pass individual regular files with relative paths. Select Stored with
+`-m0` or BoltLite with `-m1`. The block size option uses the joined spelling
+shown below.
+
+```sh
+bpmini c --micro -m1 -b2k transfer.blm FILE.TXT
+bpmini x transfer.blm received
+```
+
+DOS16, Win16, OS/2 1.x and CP/M-86 build a companion program for Micro
+alongside `BPMINI`. The programs detect the archive format and direct the
+user to the companion when needed.
+
+```text
+BPMICRO C -m1 TRANSFER.BLM FILE.TXT
+BPMICRO X TRANSFER.BLM
+```
+
+On these systems, Stored (`-m0`) is the default for `C`. Use `L` to list,
+`T` to test and `I` to inspect. Extraction uses the leaf name of each file,
+reports and skips directory records, and refuses duplicate output names or
+existing files. DOS16, Win16 and OS/2 can take an existing destination
+directory as the last argument to `X`. CP/M-86 extracts to the current
+directory.
+
+## Encrypted archives
 
 Use `ENABLE_ENCRYPTION=1` with `linuxmini`, `dos16`, `win16`, `os2-16` or
 `cpm86` to build a Mini executable with format 8 support in a separate

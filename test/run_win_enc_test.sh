@@ -1,6 +1,6 @@
 #!/bin/sh
 # The encrypting Windows CLI (make win64-exe ENABLE_ENCRYPTION=1) under Wine: the checks of check_enc_cli.py run through a
-# wrapper script.  Experimental; never run on real Windows.  --windows skips what is Unix only (the pseudo-terminal prompt,
+# wrapper script. This runs under Wine. --windows skips what is Unix only (the pseudo-terminal prompt,
 # descriptors, file modes) and says so.
 #
 # usage: sh test/run_win_enc_test.sh BITS WINE_COMMAND      (BITS is 32 or 64)
