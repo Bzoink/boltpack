@@ -37,6 +37,8 @@
 #define FAST_BOLTLZ_MAX_BATCH 64
 #endif
 
+#include "archive_micro_read.h"
+
 /* ---- format 7 layout constants ----------------------------------------- */
 
 #define V7_VOL_HDR        32U   /* volume header */
@@ -443,6 +445,7 @@ typedef struct {
     fluff_ctx_t     *split_fctx;
     void            *split_lz_work;
     bp_uint8        *split_bl_work;
+    bp_uint32        split_bl_work_size;
     bp_uint8        *split_out;
     bp_uint32        split_out_size;
 } v7w_t;
@@ -857,9 +860,15 @@ static int split_ensure(bp_archive_t *ar, bp_uint8 method, bp_uint32 len)
         w->split_lz_work = malloc((size_t)bp_compress_work_size());
         if (w->split_lz_work == NULL) return BP_ERR_NOMEM;
     }
-    if (method == BP_METHOD_BOLTLITE && w->split_bl_work == NULL) {
-        w->split_bl_work = (bp_uint8 *)malloc((size_t)BOLTLITE_WORK_SIZE);
-        if (w->split_bl_work == NULL) return BP_ERR_NOMEM;
+    if (method == BP_METHOD_BOLTLITE) {
+        bp_uint32 bl_need = boltlite_level_work_size(ar->method_level);
+
+        if (w->split_bl_work == NULL || w->split_bl_work_size < bl_need) {
+            free(w->split_bl_work);
+            w->split_bl_work = (bp_uint8 *)malloc((size_t)bl_need);
+            w->split_bl_work_size = w->split_bl_work ? bl_need : 0;
+            if (w->split_bl_work == NULL) return BP_ERR_NOMEM;
+        }
     }
     return BP_OK;
 }
@@ -877,7 +886,7 @@ static int compress_piece(bp_archive_t *ar, bp_uint8 method,
     int rc = BP_OK;
 
     if (method == BP_METHOD_BOLTLITE) {
-        dl = boltlite_compress(src, len, w->split_out, w->split_bl_work);
+        dl = boltlite_compress_level(src, len, w->split_out, w->split_bl_work, ar->method_level);
         if (dl == 0) dl = len;
     } else if (method == BP_METHOD_BOLTLZ) {
         dl = w->split_out_size;
@@ -1166,7 +1175,7 @@ static int seq_setup(bp_archive_t *ar, bp_uint8 method,
         if (ar->seq_out_buf == NULL) return BP_ERR_NOMEM;
     }
     if (method == BP_METHOD_BOLTLITE) {
-        *boltlite_work = (bp_uint8 *)malloc((size_t)BOLTLITE_WORK_SIZE);
+        *boltlite_work = (bp_uint8 *)malloc((size_t)boltlite_level_work_size(ar->method_level));
         if (*boltlite_work == NULL) return BP_ERR_NOMEM;
     }
     if (method == BP_METHOD_BOLTLZ && ar->seq_boltlz_work == NULL) {
@@ -1207,7 +1216,7 @@ static int seq_compress(bp_archive_t *ar, bp_uint8 method, bp_uint32 chunk,
     int rc;
 
     if (method == BP_METHOD_BOLTLITE) {
-        comp_len = boltlite_compress(in_buf, chunk, out_buf, boltlite_work);
+        comp_len = boltlite_compress_level(in_buf, chunk, out_buf, boltlite_work, ar->method_level);
         if (comp_len == 0) comp_len = chunk;
     } else if (method == BP_METHOD_BOLTLZ) {
         comp_len = bp_method_compress_bound(BP_METHOD_BOLTLZ, ar->block_size);
@@ -2461,16 +2470,26 @@ int bp_archive_list_volumes(const bp_volume_source_t *src, bp_list_fn fn,
                             void *user_data)
 {
     vreader_t vr;
+    peek_t peek;
+    bp_volume_source_t wrapped;
     bp_uint32 i;
-    int rc;
+    int version, rc;
 
     if (src == NULL || src->open == NULL || fn == NULL) return BP_ERR_INVALID_ARG;
-    vr_init(&vr, src);
+    version = peek_source(src, &peek, &wrapped);
+    if (version < 0) return BP_ERR_VOLUME;
+    if (version == BP_FORMAT_MICRO_VERSION) {
+        rc = micro_list_volumes(&wrapped, fn, user_data);
+        peek_release(&peek);
+        return rc;
+    }
+    vr_init(&vr, &wrapped);
     rc = vr_open_table(&vr);
     vr_close_io(&vr);
     for (i = 0; rc == BP_OK && i < vr.entry_count; i++)
         if (fn(&vr.entries[i], user_data) != 0) rc = BP_ERR_ABORTED;
     vr_free(&vr);
+    peek_release(&peek);
     return rc;
 }
 
@@ -2489,14 +2508,23 @@ int bp_archive_info_volumes(const bp_volume_source_t *src,
                             bp_uint32 *sidecar_count)
 {
     vreader_t vr;
+    peek_t peek;
+    bp_volume_source_t wrapped;
     bp_uint32 i, sidecars = 0;
-    int rc;
+    int version, rc;
 
     if (sidecar_count != NULL) *sidecar_count = 0;
     if (src == NULL || src->open == NULL || info == NULL)
         return BP_ERR_INVALID_ARG;
     memset(info, 0, sizeof(*info));
-    vr_init(&vr, src);
+    version = peek_source(src, &peek, &wrapped);
+    if (version < 0) return BP_ERR_VOLUME;
+    if (version == BP_FORMAT_MICRO_VERSION) {
+        rc = micro_info_volumes(&wrapped, info);
+        peek_release(&peek);
+        return rc;
+    }
+    vr_init(&vr, &wrapped);
     rc = vr_open_table(&vr);
     vr_close_io(&vr);
     if (rc == BP_OK) {
@@ -2524,6 +2552,7 @@ int bp_archive_info_volumes(const bp_volume_source_t *src,
         if (sidecar_count != NULL) *sidecar_count = sidecars;
     }
     vr_free(&vr);
+    peek_release(&peek);
     return rc;
 }
 
@@ -2550,22 +2579,31 @@ static int extract_impl(const bp_volume_source_t *src, bp_extract_fn open_fn,
 {
     vreader_t vr;
     walk_progress_t wp;
+    peek_t peek;
+    bp_volume_source_t wrapped;
     bp_uint32 i;
-    int rc;
+    int version, rc;
     int partial = 0;
     int subject_extracted = 0;
     bp_uint8 subject_type = 0xFF;
 
     if (src == NULL || src->open == NULL || open_fn == NULL)
         return BP_ERR_INVALID_ARG;
-    vr_init(&vr, src);
+    version = peek_source(src, &peek, &wrapped);
+    if (version < 0) return BP_ERR_VOLUME;
+    if (version == BP_FORMAT_MICRO_VERSION) {
+        rc = micro_extract_volumes(&wrapped, open_fn, done_fn, status_fn, progress_fn, user_data);
+        peek_release(&peek);
+        return rc;
+    }
+    vr_init(&vr, &wrapped);
     rc = vr_open_table(&vr);
     /* A single volume is checked in full before anything is written; a
      * multi-volume set is read once, volume by volume (spec 2.0 §5.4). */
     if (rc == BP_OK && vr.count == 1) rc = vr_verify_framing(&vr, NULL);
     if (rc == BP_OK && vr.entry_count != 0)
         rc = vr_seek(&vr, 0, bp_u64_from_u32(V7_VOL_HDR));
-    if (rc != BP_OK) { vr_free(&vr); return rc; }
+    if (rc != BP_OK) { vr_free(&vr); peek_release(&peek); return rc; }
 
     memset(&wp, 0, sizeof(wp));
     wp.fn = progress_fn;
@@ -2653,6 +2691,7 @@ static int extract_impl(const bp_volume_source_t *src, bp_extract_fn open_fn,
     }
     if (rc == BP_OK && vr.entry_count != 0) rc = vr_check_table_follows(&vr);
     vr_free(&vr);
+    peek_release(&peek);
     if (rc != BP_OK) return rc;
     return partial ? BP_ERR_PARTIAL : BP_OK;
 }
@@ -2694,16 +2733,25 @@ int bp_archive_test_volumes(const bp_volume_source_t *src, bp_test_fn fn,
 {
     vreader_t vr;
     walk_progress_t wp;
+    peek_t peek;
+    bp_volume_source_t wrapped;
     bp_uint32 i;
     bp_uint8 subject_type = 0xFF;
-    int rc;
+    int version, rc;
 
     if (src == NULL || src->open == NULL) return BP_ERR_INVALID_ARG;
-    vr_init(&vr, src);
+    version = peek_source(src, &peek, &wrapped);
+    if (version < 0) return BP_ERR_VOLUME;
+    if (version == BP_FORMAT_MICRO_VERSION) {
+        rc = micro_test_volumes(&wrapped, fn, user_data, progress_fn, progress_data);
+        peek_release(&peek);
+        return rc;
+    }
+    vr_init(&vr, &wrapped);
     rc = vr_open_table(&vr);
     if (rc == BP_OK && vr.entry_count != 0)
         rc = vr_seek(&vr, 0, bp_u64_from_u32(V7_VOL_HDR));
-    if (rc != BP_OK) { vr_free(&vr); return rc; }
+    if (rc != BP_OK) { vr_free(&vr); peek_release(&peek); return rc; }
 
     memset(&wp, 0, sizeof(wp));
     wp.fn = progress_fn;
@@ -2763,6 +2811,7 @@ int bp_archive_test_volumes(const bp_volume_source_t *src, bp_test_fn fn,
     }
     if (rc == BP_OK && vr.entry_count != 0) rc = vr_check_table_follows(&vr);
     vr_free(&vr);
+    peek_release(&peek);
     return rc;
 }
 

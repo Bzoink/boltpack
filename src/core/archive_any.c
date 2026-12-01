@@ -1,5 +1,5 @@
 /*
- * archive_any.c -- one set of entry points for format 7 and format 8 archives, see archive_any.h
+ * archive_any.c -- shared dispatch for plain and encrypted archives, see archive_any.h
  *
  * ANSI C (C89/C90) only.
  *
@@ -29,11 +29,12 @@ static int route(const bp_volume_source_t *src, const bp_any_params_t *par, peek
         *enc = 1;
         return BP_OK;
     }
-    if (ver == BP_FORMAT7_VERSION && par != NULL && par->secret != NULL && !par->allow_plaintext) {
+    if ((ver == BP_FORMAT7_VERSION || ver == BP_FORMAT_MICRO_VERSION) &&
+        par != NULL && par->secret != NULL && !par->allow_plaintext) {
         peek_release(pk);
         return BP_ERR_NOT_ENCRYPTED;
     }
-    return BP_OK;     /* format 7, or something the format 7 reader will name */
+    return BP_OK;     /* the shared plain reader dispatches Micro and format 7 */
 }
 
 static void to_enc_params(const bp_any_params_t *par, bp_enc_params_t *ep)

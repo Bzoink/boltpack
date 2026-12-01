@@ -294,14 +294,14 @@ static const char *bp_strerror(int code)
     case BP_ERR_NOMEM:             return "out of memory";
     case BP_ERR_MAGIC:             return "not a BoltPack archive (bad magic)";
 #ifdef BOLTPACK_ENCRYPTION
-    case BP_ERR_VERSION:           return "unsupported archive version (this build reads formats 7 and 8)";
+    case BP_ERR_VERSION:           return "unsupported archive version (this build reads formats 7, 8 and Micro 1)";
     case BP_ERR_PASSWORD:          return "the archive needs a key, or that key does not open it";
     case BP_ERR_UNSUPPORTED_CIPHER:return "unsupported cipher suite (this build supports Ascon-AEAD128)";
     case BP_ERR_NOT_ENCRYPTED:     return "the archive is not encrypted";
     case BP_ERR_ENTROPY:           return "no usable random source (give --entropy-file FILE)";
     case BP_ERR_KEY_BUDGET:        return "encrypted archive key budget exhausted";
 #else
-    case BP_ERR_VERSION:           return "unsupported archive version (this build reads archive format 7)";
+    case BP_ERR_VERSION:           return "unsupported archive version (this build reads archive format 7 and Micro 1)";
 #endif
     case BP_ERR_CHECKSUM:          return "checksum mismatch";
     case BP_ERR_CORRUPT:           return "archive is corrupt";
@@ -1615,11 +1615,15 @@ static int cmd_info(const char *archive_name)
         format_size64(info.total_compressed, cb, sizeof(cb));
         format_size64(info.archive_size,     ab, sizeof(ab));
         printf("Archive:        %s\n",  archive_name);
-        printf("Format version: %u\n",  (unsigned)info.version);
-        printf("Created by:     BoltPack %u.%u\n",
-               (unsigned)info.creator_ver_major, (unsigned)info.creator_ver_minor);
-        printf("Creator OS:     %s\n",  os_name(info.creator_os));
-        printf("Creator CPU:    %s\n",  cpu_name(info.creator_cpu));
+        if (info.version == BP_FORMAT_MICRO_VERSION) {
+            printf("Format version: Micro 1 (0x0101)\n");
+        } else {
+            printf("Format version: %u\n",  (unsigned)info.version);
+            printf("Created by:     BoltPack %u.%u\n",
+                   (unsigned)info.creator_ver_major, (unsigned)info.creator_ver_minor);
+            printf("Creator OS:     %s\n",  os_name(info.creator_os));
+            printf("Creator CPU:    %s\n",  cpu_name(info.creator_cpu));
+        }
         printf("Method:         %s\n", format_methods(info.method_counts));
         if (info.volume_count > 1) {
             /* add up the volumes that are at hand */

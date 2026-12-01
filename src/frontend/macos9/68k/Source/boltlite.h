@@ -29,6 +29,24 @@
 bp_uint32 boltlite_compress(const bp_uint8 *src, bp_uint32 src_len,
                         bp_uint8 *dst, bp_uint8 *work);
 
+#if !defined(BP_MINI)
+/* Optimal-parse encoder (level 2): the same bitstream, smaller output, much
+ * slower. work must hold boltlite_opt_work_size() bytes, aligned for
+ * bp_uint32; dst needs BOLTLITE_COMPRESS_BOUND(src_len) bytes. Not in the
+ * mini builds. */
+#define BOLTLITE_OPT_SEGMENT 8192U
+bp_uint32 boltlite_opt_work_size(void);
+bp_uint32 boltlite_compress_opt(const bp_uint8 *src, bp_uint32 src_len,
+                                bp_uint8 *dst, void *work);
+#endif
+
+/* Pick the encoder by level: 1 = the fast encoder above, 2 = optimal parse
+ * (where built; elsewhere it falls back to level 1). boltlite_level_work_size
+ * gives the work size to allocate for that level. */
+bp_uint32 boltlite_level_work_size(unsigned int level);
+bp_uint32 boltlite_compress_level(const bp_uint8 *src, bp_uint32 src_len,
+                                  bp_uint8 *dst, void *work, unsigned int level);
+
 /* Decode exactly dst_len bytes. The work argument is ignored and may be NULL.
  * Returns BP_OK on success or BP_ERR_CORRUPT for malformed input. */
 int boltlite_decompress(const bp_uint8 *src, bp_uint32 src_len,

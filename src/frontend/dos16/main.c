@@ -1635,7 +1635,8 @@ static int cmd_info(const char *arc_path)
     }
 
     printf("Archive:     %s\n", arc_path);
-    printf("Version:     %u\n", (unsigned)info.version);
+    if (info.version == BP_FORMAT_MICRO_VERSION) printf("Version:     Micro 1 (0x0101)\n");
+    else printf("Version:     %u\n", (unsigned)info.version);
     printf("Creator OS:  %s\n", os_name(info.creator_os));
     {
         static const char * const mn[4] = {"stored","BoltLite","boltlz","fluff"};

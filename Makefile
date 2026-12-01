@@ -101,6 +101,16 @@ ENC_OBJS     = $(BUILDDIR)/core/archive_any.o $(BUILDDIR)/core/archiver_enc.o \
 endif
 endif
 
+MICRO_READ_HEADERS = $(COREDIR)/archive_micro_read.h $(COREDIR)/archive_peek.h \
+                     $(COREDIR)/micro/micro.h $(COREDIR)/micro/micro_crc.c $(COREDIR)/micro/micro_dec.c
+MICRO_CPPFLAGS =
+MICRO_OBJS =
+ifeq ($(FRONTEND),linux)
+MICRO_CPPFLAGS = -DBOLTPACK_MICRO
+MICRO_OBJS = $(BUILDDIR)/core/archiver_micro.o $(BUILDDIR)/core/micro_crc.o \
+             $(BUILDDIR)/core/micro_enc.o
+endif
+
 WIN32_BUILDDIR = build/win32
 WIN64_BUILDDIR = build/win64
 TOTALCMD_PLUGIN_README = packaging/totalcmd-plugin/README.txt
@@ -114,7 +124,7 @@ CORE_OBJS  = $(BUILDDIR)/core/archiver.o \
 
 FRONT_OBJS = $(BUILDDIR)/frontend/main.o $(NET_OBJS)
 
-OBJS       = $(CORE_OBJS) $(FRONT_OBJS) $(BOLTLZ_OBJS) $(ENC_OBJS)
+OBJS       = $(CORE_OBJS) $(FRONT_OBJS) $(BOLTLZ_OBJS) $(MICRO_OBJS) $(ENC_OBJS)
 TARGET     = $(BUILDDIR)/boltpack
 
 # Run all recipe lines for a target in a single shell invocation.
@@ -139,7 +149,7 @@ $(BUILDDIR)/.config: FORCE_CONFIG | $(BUILDDIR)
 	    'FLUFF_NATIVE_FLAGS=$(FLUFF_NATIVE_FLAGS)' \
 	    'FLUFF_FAST_FLAGS=$(FLUFF_FAST_FLAGS)' \
 	    'BOLTLZ_CORE_CFLAGS=$(BOLTLZ_CORE_CFLAGS)' \
-	    'NET_CPPFLAGS=$(NET_CPPFLAGS)' \
+	    'NET_CPPFLAGS=$(NET_CPPFLAGS)' 'MICRO_CPPFLAGS=$(MICRO_CPPFLAGS)' \
 	    | cmp -s - $@ || printf '%s\n' \
 	    'CC=$(CC)' 'CFLAGS=$(CFLAGS)' 'LDFLAGS=$(LDFLAGS)' \
 	    'ENABLE_FAST_FLUFF=$(ENABLE_FAST_FLUFF)' \
@@ -149,7 +159,7 @@ $(BUILDDIR)/.config: FORCE_CONFIG | $(BUILDDIR)
 	    'FLUFF_NATIVE_FLAGS=$(FLUFF_NATIVE_FLAGS)' \
 	    'FLUFF_FAST_FLAGS=$(FLUFF_FAST_FLAGS)' \
 	    'BOLTLZ_CORE_CFLAGS=$(BOLTLZ_CORE_CFLAGS)' \
-	    'NET_CPPFLAGS=$(NET_CPPFLAGS)' > $@
+	    'NET_CPPFLAGS=$(NET_CPPFLAGS)' 'MICRO_CPPFLAGS=$(MICRO_CPPFLAGS)' > $@
 
 # Guard macro: skip a cross target gracefully if the toolchain cannot compile
 # and link a trivial C program.  Catches both "compiler not installed" and
@@ -200,6 +210,19 @@ boltlite-opt-test:
 	$(CC) -std=gnu99 -O1 -g -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=undefined \
 	    -I$(COREDIR) test/test_boltlite_opt.c $(COREDIR)/boltlite.c -o build/boltlite-opt/test_boltlite_opt
 	build/boltlite-opt/test_boltlite_opt $(FILES)
+
+# BoltPack Micro binaries (experimental). These targets use cc65 for the 6502
+# platforms and SDCC for CP/M-80 on Z80.
+MICRO_BIN_TARGETS = micro-c64 micro-cpm80 micro-apple2 micro-atari800
+.PHONY: micro-binaries $(MICRO_BIN_TARGETS)
+micro-binaries: $(MICRO_BIN_TARGETS)
+
+$(MICRO_BIN_TARGETS):
+	python3 scripts/build_micro.py $(patsubst micro-%,%,$@)
+
+.PHONY: micro-linux-test
+micro-linux-test: all
+	python3 test/check_micro_linux.py $(TARGET)
 
 # BoltPack Micro reference code (experimental, src/core/micro): host tests under AddressSanitizer and UBSan,
 # with the production BoltLite codec as the independent reference. Also compiles the three Micro sources as strict C89.
@@ -391,7 +414,14 @@ $(BUILDDIR)/core/bp_codepage.o: $(COREDIR)/bp_sjis_table.h
 $(BUILDDIR)/core/archive_any.o $(BUILDDIR)/core/archiver_enc.o: $(BUILDDIR)/core/%.o: $(COREDIR)/%.c $(BUILDDIR)/.config | $(BUILDDIR)/core
 	$(CC) $(CFLAGS) $(ENC_CPPFLAGS) -I$(COREDIR) -c -o $@ $<
 
-$(BUILDDIR)/core/archive_any.o: $(COREDIR)/archive_peek.h
+$(BUILDDIR)/core/archive_any.o: $(COREDIR)/archive_peek.h $(COREDIR)/archive_any.h $(COREDIR)/bp_types.h
+
+$(BUILDDIR)/core/archiver_micro.o: $(COREDIR)/archiver_micro.c $(COREDIR)/archiver_micro.h \
+                                $(COREDIR)/micro/micro.h $(COREDIR)/boltlite.h $(BUILDDIR)/.config | $(BUILDDIR)/core
+	$(CC) $(CFLAGS) -DMU_HOST_IO -I$(COREDIR) -c -o $@ $<
+
+$(BUILDDIR)/core/micro_crc.o $(BUILDDIR)/core/micro_enc.o: $(BUILDDIR)/core/%.o: $(COREDIR)/micro/%.c $(COREDIR)/micro/micro.h $(BUILDDIR)/.config | $(BUILDDIR)/core
+	$(CC) $(CFLAGS) -DMU_HOST_IO -I$(COREDIR) -c -o $@ $<
 
 $(BUILDDIR)/crypto/bp_s1.o: $(CRYPTODIR)/bp_s1.c $(BUILDDIR)/.config | $(BUILDDIR)/crypto
 	$(CC) -std=c99 -O2 -ffunction-sections -fdata-sections -DBP_CRYPTO_S1 -I$(CRYPTODIR) -c -o $@ $<
@@ -412,7 +442,7 @@ $(BUILDDIR)/crypto:
 	mkdir -p $@
 
 # archiver.c uses OpenMP for both parallel Fluff and BoltLZ batch paths.
-$(BUILDDIR)/core/archiver.o: $(COREDIR)/archiver.c $(COREDIR)/archiver.h $(COREDIR)/bp_types.h $(BUILDDIR)/.version $(BUILDDIR)/.config | $(BUILDDIR)/core
+$(BUILDDIR)/core/archiver.o: $(COREDIR)/archiver.c $(COREDIR)/archiver.h $(COREDIR)/bp_types.h $(MICRO_READ_HEADERS) $(BUILDDIR)/.version $(BUILDDIR)/.config | $(BUILDDIR)/core
 	$(CC) $(CFLAGS) $(FAST_FLUFF_CPPFLAGS) $(FAST_FLUFF_LDFLAGS) -I$(COREDIR) -c -o $@ $<
 
 # fluff.c is the hot decompression path: compile with -O3 and (on native
@@ -434,7 +464,9 @@ $(BUILDDIR)/core/fluff_fast.o: $(COREDIR)/fluff_fast.c $(BUILDDIR)/.config | $(B
 	    -I$(COREDIR) -c -o $@ $<
 
 $(BUILDDIR)/frontend/%.o: $(FRONTDIR)/%.c $(BUILDDIR)/.version $(BUILDDIR)/.config | $(BUILDDIR)/frontend
-	$(CC) $(CFLAGS) $(FAST_FLUFF_CPPFLAGS) $(FAST_FLUFF_LDFLAGS) $(NET_CPPFLAGS) $(ENC_CPPFLAGS) -I$(COREDIR) -c -o $@ $<
+	$(CC) $(CFLAGS) $(FAST_FLUFF_CPPFLAGS) $(FAST_FLUFF_LDFLAGS) $(NET_CPPFLAGS) $(ENC_CPPFLAGS) $(MICRO_CPPFLAGS) -I$(COREDIR) -c -o $@ $<
+
+$(BUILDDIR)/frontend/main.o: $(COREDIR)/archiver_micro.h $(COREDIR)/micro/micro.h
 
 $(BUILDDIR)/frontend/main.o: src/frontend/common/enc_cli.h src/frontend/posix/extract_paths.h \
 	                          src/frontend/posix/archive_preflight.h \
@@ -2908,8 +2940,6 @@ MINI_SHARED   = src/frontend/mini_shared
 ifeq ($(ENABLE_ENCRYPTION),1)
 MINI_ENC_SUFFIX = -enc
 MINI_ENC_FLAGS = -DBP_MINI_ENCRYPTION -DBP_ASCON_WORD16 -DBP_ASCON_LIMB_SHORT
-MINI_ENC_WATCOM_MODEL = -ml
-MINI_ENC_ASM_FLAGS = -dBOLTLITE_FAR_CODE
 MINI_ENC_SRCS = $(COREDIR)/archiver_enc.c $(CRYPTODIR)/bp_ascon_c89.c $(CRYPTODIR)/bp_cutil.c \
                 $(CRYPTODIR)/bp_crypto.c $(CRYPTODIR)/bp_entropy.c $(CRYPTODIR)/bp_entropy_os_none.c
 endif
@@ -2924,7 +2954,9 @@ done)
 endef
 mini_enc_watcom_files = $(foreach name,$(notdir $(MINI_ENC_SRCS:.c=.obj)),file {$(1)/$(name)})
 
-MINI_WATCOM_MODEL = $(or $(MINI_ENC_WATCOM_MODEL),-mc)
+# The two readers together exceed one 64 KiB code segment on 16-bit Mini.
+MINI_WATCOM_MODEL ?= -ml
+MINI_ASM_CODE_FLAGS = $(if $(filter -ml -mm -mh,$(MINI_WATCOM_MODEL)),-dBOLTLITE_FAR_CODE)
 
 # ---- mini-test: Linux build to verify C89 syntax (no 16-bit flags) ------
 # Core sources are compiled with strict -ansi -pedantic to confirm C89 compliance.
@@ -3047,8 +3079,8 @@ dos16: $(DOS16_BOLTLITE_OBJ)
 
 DOS16_BOLTLITE_CHECK_DIR = build/$@
 DOS16_BOLTLITE_CHECK_MODEL = -mc
-DOS16_BOLTLITE_CHECK_CORE = $(filter-out -mc,$(DOS16_CORE)) $(DOS16_BOLTLITE_CHECK_MODEL)
-DOS16_BOLTLITE_CHECK_FRONT = $(filter-out -mc,$(DOS16_FRONT)) $(DOS16_BOLTLITE_CHECK_MODEL)
+DOS16_BOLTLITE_CHECK_CORE = $(filter-out $(MINI_WATCOM_MODEL),$(DOS16_CORE)) $(DOS16_BOLTLITE_CHECK_MODEL)
+DOS16_BOLTLITE_CHECK_FRONT = $(filter-out $(MINI_WATCOM_MODEL),$(DOS16_FRONT)) $(DOS16_BOLTLITE_CHECK_MODEL)
 
 .PHONY: dos16-boltlite-asm-test dos16-boltlite-far-test
 dos16-boltlite-far-test: DOS16_BOLTLITE_CHECK_MODEL = -ml
@@ -3221,21 +3253,21 @@ os2-16: $(OS2_16_BOLTLITE_OBJ)
 	    name $(OS2_16_EXE)
 	@echo "  OK    $(OS2_16_EXE)"
 
-$(DOS16_BDIR)/bl8086.obj $(OS2_16_BDIR)/bl8086.obj: $(COREDIR)/boltlite_8086.asm
+$(DOS16_BDIR)/bl8086.obj $(OS2_16_BDIR)/bl8086.obj: $(COREDIR)/boltlite_8086.asm Makefile
 	mkdir -p $(@D)
-	$(MINI_ENV) $(WASM16) -0 -we $(MINI_ENC_ASM_FLAGS) -fo=$@ $<
+	$(MINI_ENV) $(WASM16) -0 -we $(MINI_ASM_CODE_FLAGS) -fo=$@ $<
 
 $(WIN16_BDIR)/bl8086.obj: $(COREDIR)/boltlite_8086.asm
 	mkdir -p $(@D)
 	$(MINI_ENV) $(WASM16) -0 -we -dBOLTLITE_FAR_CODE -fo=$@ $<
 
-# ---- cpm86: Open Watcom CP/M-86 fork, compact model --------------------
+# ---- cpm86: Open Watcom CP/M-86 fork ----------------------------------
 CPM86_WATCOM_ROOT ?= /opt/watcom-cpm86
 CPM86_WATCOM_BIN = $(CPM86_WATCOM_ROOT)/binl64
 CPM86_ENV = WATCOM=$(CPM86_WATCOM_ROOT) INCLUDE=$(CPM86_WATCOM_ROOT)/h
 CPM86_LIB = $(CPM86_WATCOM_ROOT)/lib286/cpm86
 CPM86_FLAGS = -bt=cpm86 $(MINI_WATCOM_MODEL) -0 -DBP_CREATOR_OS=BP_OS_CPM86
-CPM86_MODEL = $(if $(MINI_ENC_SUFFIX),l,c)
+CPM86_MODEL = $(patsubst -m%,%,$(MINI_WATCOM_MODEL))
 CPM86_INCS = -i=$(CPM86_WATCOM_ROOT)/h -i=$(COREDIR) -i=$(MINI_COREDIR) -i=$(MINI_SHARED)
 CPM86_BDIR = build/cpm86$(MINI_ENC_SUFFIX)
 # A 64 KiB reserve gives the CP/M runtime one far-heap segment on loaders
@@ -3270,9 +3302,9 @@ cpm86: $(CPM86_BOLTLITE_OBJ)
 	    library $(CPM86_LIB)/clib$(CPM86_MODEL).lib name $(CPM86_BDIR)/BPMINI.CMD
 	@echo "  OK    $(CPM86_BDIR)/BPMINI.CMD"
 
-$(CPM86_BDIR)/bl8086.obj: $(COREDIR)/boltlite_8086.asm
+$(CPM86_BDIR)/bl8086.obj: $(COREDIR)/boltlite_8086.asm Makefile
 	mkdir -p $(@D)
-	$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wasm -0 -we $(MINI_ENC_ASM_FLAGS) -fo=$@ $<
+	$(CPM86_ENV) $(CPM86_WATCOM_BIN)/wasm -0 -we $(MINI_ASM_CODE_FLAGS) -fo=$@ $<
 
 cpm86-boltlite-asm-test: modern cpm86 cpm86-optimized
 	python3 test/check_cpm86_boltlite.py --emu2 "$(CPM86_EMULATOR)" \
@@ -4489,6 +4521,7 @@ $(UNIT_BUILD_DIR)/test_mini7_asan: $(MINI7_TEST_SRCS) $(ARCHIVE_TEST_HEADERS) \
 
 # --- shared headers of the archive unit tests ---
 ARCHIVE_TEST_HEADERS = $(COREDIR)/archiver.h $(COREDIR)/bp_types.h \
+    $(MICRO_READ_HEADERS) \
     $(COREDIR)/bp_metadata.h $(COREDIR)/archive_name.h \
     $(COREDIR)/compress.h $(COREDIR)/boltlite.h $(COREDIR)/fluff.h \
     $(COREDIR)/bp_codepage.h $(COREDIR)/mini/archiver.h $(COREDIR)/mini/compress.h \

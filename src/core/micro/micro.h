@@ -39,6 +39,10 @@ typedef unsigned long  mu_u32;   /* 32 bits or more; values are masked */
 #define MU_METHOD_STORED  0
 #define MU_METHOD_LITE    1
 
+#ifndef MU_READER_API
+#define MU_READER_API
+#endif
+
 /* Status codes (0 is success). */
 #define MU_OK              0
 #define MU_ERR_NOT_ARCHIVE (-1)   /* magic is not BOLT */
@@ -56,6 +60,35 @@ typedef unsigned long  mu_u32;   /* 32 bits or more; values are masked */
 #define MU_OUT_EXTRACT     0
 #define MU_OUT_SKIP        1      /* walk the blocks without decoding (listing) */
 #define MU_OUT_ABORT       (-1)
+
+#ifdef MU_HOST_IO
+#define MU_ERR_METHOD      (-11)  /* distinguish an unknown method from reserved flags */
+
+/* Host builds keep the stream and codec state with each operation. The end
+ * callback is also made for entries walked without decoding, after their
+ * block lengths are known. */
+typedef struct {
+    void *user;
+    unsigned (*read)(void *user, mu_u8 *buf, unsigned n);
+    int (*begin)(void *user, const mu_u8 *name, unsigned len, mu_u32 size, int method);
+    int (*write)(void *user, const mu_u8 *buf, unsigned n);
+    void (*end)(void *user, int status, mu_u32 compressed);
+    unsigned code;
+} mu_reader_t;
+
+typedef struct {
+    void *user;
+    int (*write)(void *user, const mu_u8 *buf, unsigned n);
+    unsigned (*read)(void *user, mu_u8 *buf, unsigned n);
+    unsigned (*compress)(void *user, const mu_u8 *buf, unsigned n, mu_u8 *out);
+    unsigned code;
+} mu_writer_t;
+
+#define MU_READER_PARAM mu_reader_t *port,
+#define MU_WRITER_PARAM mu_writer_t *port,
+#else
+#define MU_READER_PARAM
+#define MU_WRITER_PARAM
 
 /* ---- port supplied by the program: reading an archive ---- */
 
@@ -82,23 +115,24 @@ extern int mu_dst_write(const mu_u8 *buf, unsigned n);
 
 /* Read up to n bytes of the current source file; return the number read. */
 extern unsigned mu_src_read(mu_u8 *buf, unsigned n);
+#endif
 
 /* ---- CRC-16/XMODEM ---- */
 
 /* Continue a CRC over n bytes; start with 0. */
-mu_u16 mu_crc16(mu_u16 crc, const mu_u8 *buf, unsigned n);
+MU_READER_API mu_u16 mu_crc16(mu_u16 crc, const mu_u8 *buf, unsigned n);
 
 /* ---- names ---- */
 
 /* 1 if name is valid under section 5.2 (UTF-8, no control characters, no / or
  * backslash, not "." or ".."), else 0. */
-int mu_name_ok(const mu_u8 *name, unsigned len);
+MU_READER_API int mu_name_ok(const mu_u8 *name, unsigned len);
 
 /* ---- BoltLite codec (method 1), standalone ---- */
 
 /* Decode exactly dst_len bytes from exactly src_len bytes; 0 on success,
  * MU_ERR_CORRUPT on malformed input. n <= 8192. */
-int mu_lite_decode(const mu_u8 *src, unsigned src_len, mu_u8 *dst, unsigned dst_len);
+MU_READER_API int mu_lite_decode(const mu_u8 *src, unsigned src_len, mu_u8 *dst, unsigned dst_len);
 
 /* Compress n bytes (n <= 8192) into dst, which holds at least n bytes. Returns
  * the compressed length, or 0 when the result would not be smaller than n. */
@@ -109,20 +143,24 @@ unsigned mu_lite_encode(const mu_u8 *src, unsigned n, mu_u8 *dst);
 /* Read a whole archive through the port. inbuf and outbuf each hold
  * MU_BUF_SIZE bytes. Returns MU_OK; or the first per-entry error (checksum,
  * unsupported method) after continuing past it; or a framing error at once. */
-int mu_extract(mu_u8 *inbuf, mu_u8 *outbuf);
+MU_READER_API int mu_extract(MU_READER_PARAM mu_u8 *inbuf, mu_u8 *outbuf);
 
 /* ---- writing ---- */
 
 /* Write the header for blocks of 1 << code bytes (code 9..13). */
-int mu_write_begin(unsigned code);
+int mu_write_begin(MU_WRITER_PARAM unsigned code);
 
 /* Write one file of exactly size bytes, read through mu_src_read. method 1
  * compresses; blocks that do not shrink are stored. inbuf and outbuf each hold
  * 1 << code bytes. */
-int mu_write_entry(const mu_u8 *name, unsigned name_len, mu_u32 size, int method,
+int mu_write_entry(MU_WRITER_PARAM const mu_u8 *name, unsigned name_len, mu_u32 size, int method,
                    mu_u8 *inbuf, mu_u8 *outbuf);
 
 /* Write the end marker. */
+#ifdef MU_HOST_IO
+int mu_write_end(mu_writer_t *port);
+#else
 int mu_write_end(void);
+#endif
 
 #endif /* MICRO_H */

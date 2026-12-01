@@ -105,15 +105,14 @@ typedef struct {
 
 /* --- Format constants --------------------------------------------------- */
 
-/* Archives are written and read as format 7 (BP_FORMAT7_VERSION below);
- * any other version is rejected before table or block data is interpreted.
- * BP_FORMAT_VERSION is the number of the retired format 6, which a few unit
- * tests still use as a "wrong version" value. */
+/* BP_FORMAT_VERSION names the retired format 6. The readers dispatch on
+ * the whole version before interpreting any table or block data. */
 #define BP_FORMAT_VERSION      6
 
 /* Archive format 7 (specification 2.0): volume sets, implemented by
  * archiver.c and mini/archiver.c. */
 #define BP_FORMAT7_VERSION     7
+#define BP_FORMAT_MICRO_VERSION 0x0101U
 #define BP_VOLUME_MAX_COUNT    1000U  /* volumes 0..999 */
 #define BP_VOLUME_LAST_REQUEST 0xFFFFU /* source request: "the last volume" */
 
@@ -299,6 +298,8 @@ typedef struct {
 #define BP_ERR_NOT_ENCRYPTED      -20 /* a secret was given but the archive is format 7 */
 #define BP_ERR_ENTROPY            -21 /* a writer needs randomness and the entropy pool is not seeded */
 #define BP_ERR_KEY_BUDGET         -22 /* the key-use budget of the set is used up: rewrite it under a new salt */
+
+#define BP_ERR_UNSUPPORTED_FEATURE -23 /* reserved format feature */
 
 /* --- I/O callback interface --------------------------------------------- */
 

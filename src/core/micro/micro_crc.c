@@ -20,7 +20,7 @@ static const mu_u16 mu_crc_tab[16] = {
     0x8108U, 0x9129U, 0xA14AU, 0xB16BU, 0xC18CU, 0xD1ADU, 0xE1CEU, 0xF1EFU
 };
 
-mu_u16 mu_crc16(mu_u16 crc, const mu_u8 *buf, unsigned n)
+MU_READER_API mu_u16 mu_crc16(mu_u16 crc, const mu_u8 *buf, unsigned n)
 {
     unsigned c = (unsigned)crc;
     unsigned v;
@@ -38,7 +38,7 @@ mu_u16 mu_crc16(mu_u16 crc, const mu_u8 *buf, unsigned n)
 /* ------------------------------------------------------------------- names */
 
 #ifndef MU_ASM_NAME
-int mu_name_ok(const mu_u8 *p, unsigned len)
+MU_READER_API int mu_name_ok(const mu_u8 *p, unsigned len)
 {
     unsigned i = 0U, c, n, k;
     mu_u32 cp;

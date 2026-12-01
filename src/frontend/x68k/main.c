@@ -123,7 +123,7 @@ static const char *bp_strerror(int code)
     case BP_ERR_IO:                return "I/O error";
     case BP_ERR_NOMEM:             return "out of memory";
     case BP_ERR_MAGIC:             return "not a BoltPack archive";
-    case BP_ERR_VERSION:           return "unsupported version (this build reads archive format 7)";
+    case BP_ERR_VERSION:           return "unsupported version (this build reads archive format 7 and Micro 1)";
     case BP_ERR_CHECKSUM:          return "checksum mismatch";
     case BP_ERR_CORRUPT:           return "archive is corrupt";
     case BP_ERR_TRUNCATED:         return "unexpected end of file";

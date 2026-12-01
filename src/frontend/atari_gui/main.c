@@ -1770,7 +1770,7 @@ static void do_open_dialog(void)
     char path[BP_MAX_PATH];
     char fname[128];
 
-    selector_set_default_pattern(path, "*.BLT");
+    selector_set_default_pattern(path, "*.*");
     fname[0] = '\0';
 
     {

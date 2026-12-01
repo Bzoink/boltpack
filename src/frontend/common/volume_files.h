@@ -277,7 +277,11 @@ static const char *vol_reason_text(int reason)
     switch (reason) {
     case BP_ERR_VOLUME:    return "belongs to another archive or is the wrong volume";
     case BP_ERR_MAGIC:     return "is not a BoltPack volume";
-    case BP_ERR_VERSION:   return "is not archive format 7 (this build reads format 7 only)";
+#ifdef BOLTPACK_ENCRYPTION
+    case BP_ERR_VERSION:   return "uses an unsupported version (this build reads formats 7, 8 and Micro 1)";
+#else
+    case BP_ERR_VERSION:   return "is not archive format 7 or Micro 1";
+#endif
     case BP_ERR_TRUNCATED: return "is truncated or damaged";
     case BP_ERR_CORRUPT:   return "is damaged";
     default:               return "cannot be used";

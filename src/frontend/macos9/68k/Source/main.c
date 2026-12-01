@@ -1243,6 +1243,11 @@ static int ProgressCallback(const bp_progress_t *p, void *user_data)
 static int IsBoltArchive(const FSSpec *spec)
 {
     FInfo finfo;
+    unsigned len = spec->name[0];
+    if (len >= 4 && spec->name[len - 3] == '.' &&
+        (spec->name[len - 2] | 0x20) == 'b' &&
+        (spec->name[len - 1] | 0x20) == 'l' &&
+        (spec->name[len] | 0x20) == 'm') return 1;
     if (FSpGetFInfo(spec, &finfo) != noErr) return 0;
     return (finfo.fdType == kBoltFileType);
 }
@@ -3343,10 +3348,8 @@ static void HandleMenuChoice(long menuChoice)
         case iFileOpen:
             /* Open archive via standard file dialog */
             {
-                SFTypeList types;
                 StandardFileReply reply;
-                types[0] = kBoltFileType;
-                StandardGetFile(nil, 1, types, &reply);
+                StandardGetFile(nil, -1, nil, &reply);
                 if (reply.sfGood) {
                     FSSpec spec = reply.sfFile;
                     DoUnpack(&spec, 1);

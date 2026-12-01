@@ -25,37 +25,6 @@ def sh(cmd, cwd=None):
         raise SystemExit(2)
     return r
 
-def ihx2com(path, out, base=0x100):
-    mem = {}
-    for line in open(path):
-        line = line.strip()
-        if line.startswith(":") and int(line[7:9], 16) == 0:
-            n = int(line[1:3], 16); a = int(line[3:7], 16)
-            for i in range(n): mem[a + i] = int(line[9 + 2 * i:11 + 2 * i], 16)
-    open(out, "wb").write(bytes(mem.get(a, 0) for a in range(base, max(mem) + 1)))
-
-def build_prog(src, ihx, files, defs, asm):
-    for f in files:
-        sh(["sdcc", "-mz80", "--opt-code-size", "-c"] + defs + ["-I.", f + ".c"], src)
-    for f in asm:
-        sh(["sdasz80", "-plosgff", f + ".s"], src)
-    rels = ["micro_cpm_asm.rel"] + [f + ".rel" for f in files] + [f + ".rel" for f in asm if f != "micro_cpm_asm"]
-    sh(["sdcc", "-mz80", "--no-std-crt0", "--code-loc", "0x0110", "--data-loc", "0x4000"] + rels + ["-o", ihx], src)
-
-def build(work):
-    src = os.path.join(work, "src")
-    os.makedirs(src)
-    for d in ("src/core/micro", "src/frontend/micro"):
-        for f in os.listdir(os.path.join(ROOT, d)):
-            shutil.copy(os.path.join(ROOT, d, f), src)
-    build_prog(src, "bpmk.ihx", ["bpmk", "bpmk_cpm", "micro_cpm", "micro_crc", "micro_enc", "micro_asm_z80_crc_glue", "micro_asm_z80_name_glue"],
-               ["-DMU_NO_LITE_ENCODE", "-DMU_ASM_CRC16", "-DMU_ASM_NAME"], ["micro_asm_z80_crc", "micro_asm_z80_name", "micro_cpm_asm"])
-    build_prog(src, "bpmx.ihx", ["bpmx", "bpmx_cpm", "micro_cpm", "micro_crc", "micro_dec", "micro_asm_z80_crc_glue", "micro_asm_z80_dec_glue", "micro_asm_z80_name_glue"],
-               ["-DMU_ASM_CRC16", "-DMU_ASM_LITE_DECODE", "-DMU_ASM_NAME"], ["micro_asm_z80_crc", "micro_asm_z80_dec", "micro_asm_z80_name", "micro_cpm_asm"])
-    ihx2com(os.path.join(src, "bpmk.ihx"), os.path.join(work, "BPMK.COM"))
-    ihx2com(os.path.join(src, "bpmx.ihx"), os.path.join(work, "BPMX.COM"))
-    return os.path.getsize(os.path.join(work, "BPMK.COM")), os.path.getsize(os.path.join(work, "BPMX.COM"))
-
 def padded(b):
     return b + b"\x1a" * ((-len(b)) % 128)
 
@@ -84,9 +53,7 @@ def main():
         return 0
     work = os.path.join(ROOT, "build", "micro-cpm")
     shutil.rmtree(work, ignore_errors=True)
-    os.makedirs(work)
-    size_k, size_x = build(work)
-    print("     BPMK.COM: %d bytes, BPMX.COM: %d bytes" % (size_k, size_x))
+    print(sh([sys.executable, "scripts/build_micro.py", "cpm80", "--output", work], ROOT).stdout, end="")
     rc = os.path.join(work, "rc")
     os.makedirs(rc)
     shutil.copy(os.path.join(runcpm_run, "RunCPM"), rc)
@@ -149,7 +116,9 @@ def main():
     # ---- the extractor, BPMX.COM
     cc = os.environ.get("CC", "cc")
     hostmk = os.path.join(work, "bpmk_host")
-    sh([cc, "-std=gnu99", "-O1", "-DMU_ENABLE_COMPRESS", "-I.", "-o", hostmk, "bpmk.c", "bpmk_stdio.c", "micro_crc.c", "micro_enc.c"], os.path.join(work, "src"))
+    sh([cc, "-std=gnu99", "-O1", "-DMU_ENABLE_COMPRESS", "-Isrc/core/micro", "-o", hostmk,
+        "src/frontend/micro/bpmk.c", "src/frontend/micro/bpmk_stdio.c",
+        "src/core/micro/micro_crc.c", "src/core/micro/micro_enc.c"], ROOT)
     ex = os.path.join(work, "ex"); os.makedirs(ex)
     texts = {}
     rr = random.Random(9)

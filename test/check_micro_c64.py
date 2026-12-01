@@ -7,7 +7,7 @@ BoltLite archive made by the host creator and the files must be identical. Run b
 Needs cc65, c1541, x64sc and xvfb-run, and the C64 and 1541 ROMs (BOLTPACK_VICE_ROMS, default /home/tony/rom/vice-roms:
 a directory with C64/ and DRIVES/). Skipped when something is missing. Takes a few minutes.
 """
-import os, random, shutil, subprocess, sys, tempfile
+import os, random, shutil, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import micro_ref
 
@@ -19,7 +19,8 @@ def check(cond, what):
     if not cond: fails += 1
 
 def sh(cmd, cwd=None):
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    # c1541 can include PETSCII names in its diagnostics.
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace")
     if r.returncode != 0:
         sys.stderr.write(" ".join(cmd) + "\n" + r.stdout + r.stderr)
         raise SystemExit(2)
@@ -50,19 +51,12 @@ def main():
         return 0
     work = os.path.join(ROOT, "build", "micro-c64")
     shutil.rmtree(work, ignore_errors=True)
-    src = os.path.join(work, "src"); os.makedirs(src)
-    for d in ("src/core/micro", "src/frontend/micro"):
-        for f in os.listdir(os.path.join(ROOT, d)): shutil.copy(os.path.join(ROOT, d, f), src)
-    cs = ["-t", "c64", "-Osir", "-I.", "-DMU_ASM_CRC16", "-DMU_ASM_NAME"]
-    sh(["cl65"] + cs + ["-DMU_NO_LITE_ENCODE", "-o", "bpmk", "bpmk.c", "bpmk_stdio.c", "micro_crc.c", "micro_enc.c",
-        "micro_asm_6502_crc_glue.c", "micro_asm_6502_name_glue.c", "micro_asm_6502_crc.s", "micro_asm_6502_name.s"], src)
-    sh(["cl65"] + cs + ["-DMU_ASM_LITE_DECODE", "-o", "bpmx", "bpmx.c", "bpmx_stdio.c", "micro_crc.c", "micro_dec.c",
-        "micro_asm_6502_crc_glue.c", "micro_asm_6502_name_glue.c", "micro_asm_6502_dec_glue.c", "micro_asm_6502_crc.s",
-        "micro_asm_6502_name.s", "micro_asm_6502_dec.s"], src)
-    print("     C64 programs: bpmk %d bytes, bpmx %d bytes" % (os.path.getsize(os.path.join(src, "bpmk")), os.path.getsize(os.path.join(src, "bpmx"))))
+    print(sh([sys.executable, "scripts/build_micro.py", "c64", "--output", work], ROOT).stdout, end="")
     cc = os.environ.get("CC", "cc")
     host = os.path.join(work, "bpmk_host")
-    sh([cc, "-std=gnu99", "-O1", "-DMU_ENABLE_COMPRESS", "-I.", "-o", host, "bpmk.c", "bpmk_stdio.c", "micro_crc.c", "micro_enc.c"], src)
+    sh([cc, "-std=gnu99", "-O1", "-DMU_ENABLE_COMPRESS", "-Isrc/core/micro", "-o", host,
+        "src/frontend/micro/bpmk.c", "src/frontend/micro/bpmk_stdio.c",
+        "src/core/micro/micro_crc.c", "src/core/micro/micro_enc.c"], ROOT)
 
     files = os.path.join(work, "files"); os.makedirs(files)
     rr = random.Random(4)
@@ -79,7 +73,8 @@ def main():
 
     def disk(name, prg, seqs):
         p = os.path.join(work, name + ".d64")
-        cmd = ["c1541", "-format", "micro,01", "d64", p, "-write", os.path.join(src, prg), prg]
+        binary = os.path.join(work, prg.upper() + ".prg")
+        cmd = ["c1541", "-format", "micro,01", "d64", p, "-write", binary, prg]
         for host_file, cbm_name in seqs: cmd += ["-write", host_file, cbm_name + ",s"]
         sh(cmd)
         return p

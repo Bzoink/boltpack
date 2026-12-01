@@ -80,7 +80,7 @@ static const char *bp_strerror(int code)
     case BP_ERR_IO:                 return "I/O error";
     case BP_ERR_NOMEM:              return "out of memory";
     case BP_ERR_MAGIC:              return "not a BoltPack archive";
-    case BP_ERR_VERSION:            return "unsupported archive version (this build reads archive format 7)";
+    case BP_ERR_VERSION:            return "unsupported archive version (this build reads archive format 7 and Micro 1)";
     case BP_ERR_CHECKSUM:           return "checksum mismatch";
     case BP_ERR_CORRUPT:            return "archive is corrupt";
     case BP_ERR_TRUNCATED:          return "unexpected end of file";
@@ -2746,6 +2746,7 @@ static int HasBoltExtension(const char *path)
     size_t len = strlen(path);
     if (len >= 5 && _stricmp(path + len - 5, ".bolt") == 0) return 1;
     if (len >= 4 && _stricmp(path + len - 4, ".blt") == 0) return 1;
+    if (len >= 4 && _stricmp(path + len - 4, ".blm") == 0) return 1;
     return 0;
 }
 
@@ -3070,7 +3071,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
                 memset(&ofn, 0, sizeof(ofn));
                 ofn.lStructSize = sizeof(ofn);
                 ofn.hwndOwner   = hWnd;
-                ofn.lpstrFilter = L"BoltPack Archives (*.bolt;*.blt)\0*.bolt;*.blt\0All Files\0*.*\0";
+                ofn.lpstrFilter = L"BoltPack Archives (*.bolt;*.blt;*.blm)\0*.bolt;*.blt;*.blm\0All Files\0*.*\0";
                 ofn.lpstrFile   = wide_buf;
                 ofn.nMaxFile    = MAX_PATH;
                 ofn.Flags       = OFN_FILEMUSTEXIST;
@@ -3083,7 +3084,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
                 memset(&ofna, 0, sizeof(ofna));
                 ofna.lStructSize = sizeof(ofna);
                 ofna.hwndOwner   = hWnd;
-                ofna.lpstrFilter = "BoltPack Archives (*.bolt;*.blt)\0*.bolt;*.blt\0All Files\0*.*\0";
+                ofna.lpstrFilter = "BoltPack Archives (*.bolt;*.blt;*.blm)\0*.bolt;*.blt;*.blm\0All Files\0*.*\0";
                 ofna.lpstrFile   = acp_buf;
                 ofna.nMaxFile    = sizeof(acp_buf);
                 ofna.Flags       = OFN_FILEMUSTEXIST;

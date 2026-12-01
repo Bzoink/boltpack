@@ -142,7 +142,7 @@ static const char *bp_strerror_local(int code)
     case BP_ERR_IO:                 return "I/O error";
     case BP_ERR_NOMEM:              return "out of memory";
     case BP_ERR_MAGIC:              return "not a BoltPack archive";
-    case BP_ERR_VERSION:            return "unsupported archive version (this build reads archive format 7)";
+    case BP_ERR_VERSION:            return "unsupported archive version (this build reads archive format 7 and Micro 1)";
     case BP_ERR_CHECKSUM:           return "checksum mismatch";
     case BP_ERR_CORRUPT:            return "archive is corrupt";
     case BP_ERR_TRUNCATED:          return "unexpected end of file";
@@ -2294,7 +2294,8 @@ static int cocoa_validate_progress(const bp_progress_t *p, void *ud)
     if ([paths count] == 1) {
         NSString *firstPath = [paths objectAtIndex:0];
         NSString *ext = [[firstPath pathExtension] lowercaseString];
-        if ([ext isEqualToString:@"bolt"] || [ext isEqualToString:@"blt"]) {
+        if ([ext isEqualToString:@"bolt"] || [ext isEqualToString:@"blt"] ||
+            [ext isEqualToString:@"blm"]) {
             bp_gui_dev_log("classifyAndAct: opening archive %s",
                            bp_gui_dev_path(firstPath));
             [self doOpenPath:firstPath];
@@ -3652,7 +3653,7 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
     (void)sender;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
 #if !BP_LEGACY_COCOA
-    [panel setAllowedFileTypes:[NSArray arrayWithObjects:@"bolt", @"blt", nil]];
+    [panel setAllowedFileTypes:[NSArray arrayWithObjects:@"bolt", @"blt", @"blm", nil]];
 #endif
     if ([panel runModal] == BP_MODAL_RESPONSE_OK) {
         NSString *path = bp_open_panel_first_path(panel);

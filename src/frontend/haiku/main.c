@@ -1680,12 +1680,16 @@ static int cmd_info(const char *archive_name)
         format_size64(info.total_compressed, compbuf, sizeof(compbuf));
 
         printf("Archive:        %s\n", archive_name);
-        printf("Format version: %u\n", (unsigned)info.version);
-        printf("Created by:     BoltPack %u.%u\n",
-               (unsigned)info.creator_ver_major,
-               (unsigned)info.creator_ver_minor);
-        printf("Creator OS:     %s\n", os_name(info.creator_os));
-        printf("Creator CPU:    %s\n", cpu_name(info.creator_cpu));
+        if (info.version == BP_FORMAT_MICRO_VERSION) {
+            printf("Format version: Micro 1 (0x0101)\n");
+        } else {
+            printf("Format version: %u\n", (unsigned)info.version);
+            printf("Created by:     BoltPack %u.%u\n",
+                   (unsigned)info.creator_ver_major,
+                   (unsigned)info.creator_ver_minor);
+            printf("Creator OS:     %s\n", os_name(info.creator_os));
+            printf("Creator CPU:    %s\n", cpu_name(info.creator_cpu));
+        }
         printf("Method:         %s\n", format_methods(info.method_counts));
         if (info.volume_count > 1) {
             /* add up the volumes that are at hand */

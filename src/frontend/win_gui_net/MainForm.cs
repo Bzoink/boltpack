@@ -161,7 +161,7 @@ namespace BoltPack
         {
             using (var dlg = new OpenFileDialog())
             {
-                dlg.Filter = "BoltPack archives (*.bolt;*.blt)|*.bolt;*.blt|All files (*.*)|*.*";
+                dlg.Filter = "BoltPack archives (*.bolt;*.blt;*.blm)|*.bolt;*.blt;*.blm|All files (*.*)|*.*";
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                     DoOpen(dlg.FileName);
             }
@@ -252,7 +252,7 @@ namespace BoltPack
             if (paths.Length == 1)
             {
                 string ext = Path.GetExtension(paths[0]).ToLowerInvariant();
-                if (ext == ".bolt" || ext == ".blt")
+                if (ext == ".bolt" || ext == ".blt" || ext == ".blm")
                 {
                     DoOpen(paths[0]);
                     return;

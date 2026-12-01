@@ -331,7 +331,7 @@ static const char *bp_strerror(int code)
     case BP_ERR_IO:                 return "I/O error";
     case BP_ERR_NOMEM:              return "out of memory";
     case BP_ERR_MAGIC:              return "not a BoltPack archive";
-    case BP_ERR_VERSION:            return "unsupported archive version (this build reads archive format 7)";
+    case BP_ERR_VERSION:            return "unsupported archive version (this build reads archive format 7 and Micro 1)";
     case BP_ERR_CHECKSUM:           return "checksum mismatch";
     case BP_ERR_CORRUPT:            return "archive is corrupt";
     case BP_ERR_TRUNCATED:          return "unexpected end of file";
@@ -6060,6 +6060,7 @@ static bool has_bolt_extension(const char *path)
     size_t len = strlen(path);
     if (len >= 5 && strcasecmp(path + len - 5, ".bolt") == 0) return true;
     if (len >= 4 && strcasecmp(path + len - 4, ".blt") == 0) return true;
+    if (len >= 4 && strcasecmp(path + len - 4, ".blm") == 0) return true;
     return false;
 }
 
@@ -6243,7 +6244,7 @@ static void menu_open_cb(Fl_Widget *, void *)
     Fl_Native_File_Chooser chooser;
     chooser.title("Open BoltPack Archive");
     chooser.type(Fl_Native_File_Chooser::BROWSE_FILE);
-    chooser.filter("BoltPack Archives\t*.{bolt,blt}");
+    chooser.filter("BoltPack Archives\t*.{bolt,blt,blm,BOLT,BLT,BLM}");
     if (chooser.show() != 0) return;
     do_open_archive(chooser.filename());
 }

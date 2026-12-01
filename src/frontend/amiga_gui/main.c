@@ -339,7 +339,7 @@ static const char *bp_strerror(int code)
     case BP_ERR_IO:                return "I/O error";
     case BP_ERR_NOMEM:             return "out of memory";
     case BP_ERR_MAGIC:             return "not a BoltPack archive (bad magic)";
-    case BP_ERR_VERSION:           return "unsupported archive version (this build reads archive format 7)";
+    case BP_ERR_VERSION:           return "unsupported archive version (this build reads archive format 7 and Micro 1)";
     case BP_ERR_CHECKSUM:          return "checksum mismatch";
     case BP_ERR_CORRUPT:           return "archive is corrupt";
     case BP_ERR_TRUNCATED:         return "unexpected end of file";
@@ -3127,6 +3127,11 @@ static int is_bolt_file(const char *path)
     size_t len = strlen(path);
     if (len > 5 && strcmp(path + len - 5, ".bolt") == 0) return 1;
     if (len > 4 && strcmp(path + len - 4, ".blt") == 0) return 1;
+    if (len >= 4) {
+        const char *ext = path + len - 4;
+        if (ext[0] == '.' && (ext[1] | 0x20) == 'b' &&
+            (ext[2] | 0x20) == 'l' && (ext[3] | 0x20) == 'm') return 1;
+    }
     return 0;
 }
 

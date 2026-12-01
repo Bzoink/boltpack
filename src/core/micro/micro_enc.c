@@ -13,7 +13,7 @@
 #include "micro.h"
 
 /* Define MU_NO_LITE_ENCODE to leave the BoltLite encoder out: a stored-only writer. */
-#ifndef MU_NO_LITE_ENCODE
+#if !defined(MU_NO_LITE_ENCODE) && !defined(MU_HOST_IO)
 #ifndef MU_HASH
 #define MU_HASH 512U            /* entries of the encoder's hash table, power of 2 */
 #endif
@@ -86,18 +86,31 @@ unsigned mu_lite_encode(const mu_u8 *s, unsigned n, mu_u8 *d)
     return o < n ? o : 0U;
 }
 
-#endif /* MU_NO_LITE_ENCODE */
+#endif /* !MU_NO_LITE_ENCODE && !MU_HOST_IO */
 
 /* ------------------------------------------------------------------ writer */
 
+#ifdef MU_HOST_IO
+#define WRITE(buf, n) port->write(port->user, buf, n)
+#define READ(buf, n) port->read(port->user, buf, n)
+#define COMPRESS(buf, n, out) port->compress(port->user, buf, n, out)
+#define BLOCK_CODE port->code
+#define WR(buf, n) wr(port, buf, n)
+#else
 static unsigned mu_wcode;
+#define WRITE(buf, n) mu_dst_write(buf, n)
+#define READ(buf, n) mu_src_read(buf, n)
+#define COMPRESS(buf, n, out) mu_lite_encode(buf, n, out)
+#define BLOCK_CODE mu_wcode
+#define WR(buf, n) wr(buf, n)
+#endif
 
-static int wr(const mu_u8 *buf, unsigned n)
+static int wr(MU_WRITER_PARAM const mu_u8 *buf, unsigned n)
 {
-    return mu_dst_write(buf, n) == 0 ? 0 : 1;
+    return WRITE(buf, n) == 0 ? 0 : 1;
 }
 
-int mu_write_begin(unsigned code)
+int mu_write_begin(MU_WRITER_PARAM unsigned code)
 {
     mu_u8 h[10];
     mu_u16 crc;
@@ -108,11 +121,11 @@ int mu_write_begin(unsigned code)
     h[6] = (mu_u8)code; h[7] = 0;
     crc = mu_crc16(0U, h, 8U);
     h[8] = (mu_u8)(crc & 255U); h[9] = (mu_u8)(crc >> 8);
-    mu_wcode = code;
-    return wr(h, 10U) ? MU_ERR_IO : MU_OK;
+    BLOCK_CODE = code;
+    return WR(h, 10U) ? MU_ERR_IO : MU_OK;
 }
 
-int mu_write_entry(const mu_u8 *name, unsigned name_len, mu_u32 size, int method,
+int mu_write_entry(MU_WRITER_PARAM const mu_u8 *name, unsigned name_len, mu_u32 size, int method,
                    mu_u8 *inbuf, mu_u8 *outbuf)
 {
     mu_u8 f[6], t[2];
@@ -121,45 +134,49 @@ int mu_write_entry(const mu_u8 *name, unsigned name_len, mu_u32 size, int method
     mu_u16 crc;
     const mu_u8 *data;
 
-    if (mu_wcode < MU_MIN_CODE || inbuf == 0 || outbuf == 0 || !mu_name_ok(name, name_len) ||
+    if (BLOCK_CODE < MU_MIN_CODE || inbuf == 0 || outbuf == 0 || !mu_name_ok(name, name_len) ||
 #ifdef MU_NO_LITE_ENCODE
         method != MU_METHOD_STORED
 #else
         (method != MU_METHOD_STORED && method != MU_METHOD_LITE)
 #endif
         ) return MU_ERR_ARG;
-    bs = 1U << mu_wcode;
+    bs = 1U << BLOCK_CODE;
     t[0] = (mu_u8)name_len;
-    if (wr(t, 1U) || wr(name, name_len)) return MU_ERR_IO;
+    if (WR(t, 1U) || WR(name, name_len)) return MU_ERR_IO;
     f[0] = (mu_u8)(size & 255UL); f[1] = (mu_u8)((size >> 8) & 255UL);
     f[2] = (mu_u8)((size >> 16) & 255UL); f[3] = (mu_u8)((size >> 24) & 255UL);
     f[4] = (mu_u8)method; f[5] = 0;
-    if (wr(f, 6U)) return MU_ERR_IO;
+    if (WR(f, 6U)) return MU_ERR_IO;
     crc = 0U;
     remaining = size;
     while (remaining != 0UL) {
         want = (remaining < (mu_u32)bs) ? (unsigned)remaining : bs;
-        if (mu_src_read(inbuf, want) != want) return MU_ERR_IO;
+        if (READ(inbuf, want) != want) return MU_ERR_IO;
         crc = mu_crc16(crc, inbuf, want);
         data = inbuf;
         cl = want;
 #ifndef MU_NO_LITE_ENCODE
         if (method == MU_METHOD_LITE) {
-            unsigned c = mu_lite_encode(inbuf, want, outbuf);
+            unsigned c = COMPRESS(inbuf, want, outbuf);
             if (c != 0U && c < want) { data = outbuf; cl = c; }
         }
 #endif
         t[0] = (mu_u8)(cl & 255U); t[1] = (mu_u8)(cl >> 8);
-        if (wr(t, 2U) || wr(data, cl)) return MU_ERR_IO;
+        if (WR(t, 2U) || WR(data, cl)) return MU_ERR_IO;
         remaining -= (mu_u32)want;
     }
-    if (mu_src_read(f, 1U) != 0U) return MU_ERR_IO;     /* source longer than size */
+    if (READ(f, 1U) != 0U) return MU_ERR_IO;     /* source longer than size */
     t[0] = (mu_u8)(crc & 255U); t[1] = (mu_u8)(crc >> 8);
-    return wr(t, 2U) ? MU_ERR_IO : MU_OK;
+    return WR(t, 2U) ? MU_ERR_IO : MU_OK;
 }
 
+#ifdef MU_HOST_IO
+int mu_write_end(mu_writer_t *port)
+#else
 int mu_write_end(void)
+#endif
 {
     mu_u8 z = 0;
-    return wr(&z, 1U) ? MU_ERR_IO : MU_OK;
+    return WR(&z, 1U) ? MU_ERR_IO : MU_OK;
 }

@@ -2867,6 +2867,126 @@ static void test_mini7_volumes(void)
     mv_free(&v);
 }
 
+typedef struct {
+    MemIO output;
+    bp_io_t io;
+    int files;
+    int done_status;
+} MicroOutput;
+
+static bp_io_t *micro_test_output(MicroOutput *x)
+{
+    x->files++;
+    x->output.pos = 0;
+    x->output.size = 0;
+    return &x->io;
+}
+
+static bp_io_t *micro_full_open(const bp_entry_t *entry, void *user)
+{
+    (void)entry;
+    return micro_test_output((MicroOutput *)user);
+}
+
+static bp_io_t *micro_mini_open(const bp_mini_entry_t *entry, void *user)
+{
+    (void)entry;
+    return micro_test_output((MicroOutput *)user);
+}
+
+static int micro_full_done(const bp_entry_t *entry, bp_io_t *io, int status, void *user)
+{
+    MicroOutput *x = (MicroOutput *)user;
+    (void)entry; (void)io;
+    x->done_status = status;
+    return BP_OK;
+}
+
+static int micro_mini_done(const bp_mini_entry_t *entry, bp_io_t *io, int status, void *user)
+{
+    (void)entry;
+    return micro_full_done(NULL, io, status, user);
+}
+
+static int micro_full_progress(const bp_progress_t *progress, void *user)
+{
+    (void)user;
+    return progress->file_index != 0 || progress->file_count != 1 ||
+           progress->archive_orig_total.lo != 100;
+}
+
+static int micro_mini_list(const bp_mini_entry_t *entry, void *user)
+{
+    int *matched = (int *)user;
+    *matched += strcmp(entry->name, "A100") == 0 &&
+                entry->method == BP_METHOD_BOLTLITE && entry->compressed_size.lo == 5;
+    return 0;
+}
+
+static void test_micro_shared_readers(void)
+{
+    /* Micro draft example B: compressed ASCII A x 100, followed by padding. */
+    static const unsigned char golden[] = {
+        0x42, 0x4f, 0x4c, 0x54, 1, 1, 13, 0, 0x6c, 0xe4,
+        4, 'A', '1', '0', '0', 100, 0, 0, 0, 1, 0,
+        5, 0, 1, 'A', 7, 0x7f, 0x54, 0x6c, 0x77, 0, 0x1a, 0x1a
+    };
+    unsigned char archive[64], bytes[100], expected[100];
+    MemIO source;
+    MicroOutput x;
+    bp_io_t io;
+    bp_archive_info_t full_info;
+    bp_mini_archive_info_t mini_info;
+    int matched = 0;
+    int rc;
+
+    printf("\n--- Shared readers: Micro format dispatch ---\n");
+    memcpy(archive, golden, sizeof golden);
+    memset(expected, 'A', sizeof expected);
+    memset(&source, 0, sizeof source);
+    source.buf = archive;
+    source.size = (long)sizeof golden;
+    source.cap = (long)sizeof archive;
+    io = make_mem_io(&source);
+    memset(&x, 0, sizeof x);
+    x.output.buf = bytes;
+    x.output.cap = (long)sizeof bytes;
+    x.io = make_mem_io(&x.output);
+
+    UNIT_CHECK(bp_archive_info(&io, &full_info) == BP_OK && full_info.version == BP_FORMAT_MICRO_VERSION &&
+               full_info.archive_size.lo == 31 && full_info.total_compressed.lo == 5,
+               "full info detects Micro and excludes CP/M padding");
+    UNIT_CHECK(bp_mini_archive_info(&io, &mini_info) == BP_OK && mini_info.version == BP_FORMAT_MICRO_VERSION &&
+               mini_info.volume_count == 1 && mini_info.total_original.lo == 100,
+               "Mini info detects Micro as a single archive");
+    UNIT_CHECK(bp_mini_archive_list(&io, micro_mini_list, &matched) == BP_OK && matched == 1,
+               "Mini lists the Micro file with its BoltLite payload size");
+    UNIT_CHECK(bp_archive_test(&io, NULL, NULL) == BP_OK && bp_mini_archive_test(&io, NULL, NULL) == BP_OK,
+               "both readers verify Micro without a test callback");
+    rc = bp_archive_extract_all_ex(&io, micro_full_open, micro_full_done, micro_full_progress, &x);
+    UNIT_CHECK(rc == BP_OK && x.files == 1 && x.output.size == 100 && memcmp(bytes, expected, 100) == 0,
+               "full reader extracts the Micro BoltLite bytes");
+    rc = bp_mini_archive_extract_all_ex(&io, micro_mini_open, micro_mini_done, &x);
+    UNIT_CHECK(rc == BP_OK && x.files == 2 && x.output.size == 100 && memcmp(bytes, expected, 100) == 0,
+               "Mini reader extracts the same Micro BoltLite bytes");
+
+    archive[29] ^= 1U;
+    rc = bp_mini_archive_extract_all_ex(&io, micro_mini_open, micro_mini_done, &x);
+    UNIT_CHECK(rc == BP_ERR_CHECKSUM && x.files == 3 && x.done_status == BP_ERR_CHECKSUM,
+               "Mini gives open output a failing status on a Micro CRC mismatch");
+
+    /* Two ASCII-case aliases with valid entry framing. */
+    memcpy(archive, golden, 30U);
+    memcpy(archive + 30U, golden + 10U, 20U);
+    archive[31] = 'a';
+    archive[50] = 0;
+    source.size = 51;
+    rc = bp_archive_extract_all_ex(&io, micro_full_open, micro_full_done, NULL, &x);
+    UNIT_CHECK(rc == BP_ERR_PARTIAL && x.files == 3, "full reader rejects Micro aliases before opening output");
+    rc = bp_mini_archive_extract_all_ex(&io, micro_mini_open, micro_mini_done, &x);
+    UNIT_CHECK(rc == BP_ERR_PARTIAL && x.files == 3, "Mini reader rejects Micro aliases before opening output");
+}
+
 int main(void)
 {
     int rc;
@@ -2892,6 +3012,7 @@ int main(void)
     test_duplicate_writer_names();
     test_mini_reads_full_profile();
     test_mini7_volumes();
+    test_micro_shared_readers();
 
     return UNIT_REPORT();
 }

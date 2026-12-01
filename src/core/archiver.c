@@ -37,6 +37,8 @@
 #define FAST_BOLTLZ_MAX_BATCH 64
 #endif
 
+#include "archive_micro_read.h"
+
 /* ---- format 7 layout constants ----------------------------------------- */
 
 #define V7_VOL_HDR        32U   /* volume header */
@@ -2468,16 +2470,26 @@ int bp_archive_list_volumes(const bp_volume_source_t *src, bp_list_fn fn,
                             void *user_data)
 {
     vreader_t vr;
+    peek_t peek;
+    bp_volume_source_t wrapped;
     bp_uint32 i;
-    int rc;
+    int version, rc;
 
     if (src == NULL || src->open == NULL || fn == NULL) return BP_ERR_INVALID_ARG;
-    vr_init(&vr, src);
+    version = peek_source(src, &peek, &wrapped);
+    if (version < 0) return BP_ERR_VOLUME;
+    if (version == BP_FORMAT_MICRO_VERSION) {
+        rc = micro_list_volumes(&wrapped, fn, user_data);
+        peek_release(&peek);
+        return rc;
+    }
+    vr_init(&vr, &wrapped);
     rc = vr_open_table(&vr);
     vr_close_io(&vr);
     for (i = 0; rc == BP_OK && i < vr.entry_count; i++)
         if (fn(&vr.entries[i], user_data) != 0) rc = BP_ERR_ABORTED;
     vr_free(&vr);
+    peek_release(&peek);
     return rc;
 }
 
@@ -2496,14 +2508,23 @@ int bp_archive_info_volumes(const bp_volume_source_t *src,
                             bp_uint32 *sidecar_count)
 {
     vreader_t vr;
+    peek_t peek;
+    bp_volume_source_t wrapped;
     bp_uint32 i, sidecars = 0;
-    int rc;
+    int version, rc;
 
     if (sidecar_count != NULL) *sidecar_count = 0;
     if (src == NULL || src->open == NULL || info == NULL)
         return BP_ERR_INVALID_ARG;
     memset(info, 0, sizeof(*info));
-    vr_init(&vr, src);
+    version = peek_source(src, &peek, &wrapped);
+    if (version < 0) return BP_ERR_VOLUME;
+    if (version == BP_FORMAT_MICRO_VERSION) {
+        rc = micro_info_volumes(&wrapped, info);
+        peek_release(&peek);
+        return rc;
+    }
+    vr_init(&vr, &wrapped);
     rc = vr_open_table(&vr);
     vr_close_io(&vr);
     if (rc == BP_OK) {
@@ -2531,6 +2552,7 @@ int bp_archive_info_volumes(const bp_volume_source_t *src,
         if (sidecar_count != NULL) *sidecar_count = sidecars;
     }
     vr_free(&vr);
+    peek_release(&peek);
     return rc;
 }
 
@@ -2557,22 +2579,31 @@ static int extract_impl(const bp_volume_source_t *src, bp_extract_fn open_fn,
 {
     vreader_t vr;
     walk_progress_t wp;
+    peek_t peek;
+    bp_volume_source_t wrapped;
     bp_uint32 i;
-    int rc;
+    int version, rc;
     int partial = 0;
     int subject_extracted = 0;
     bp_uint8 subject_type = 0xFF;
 
     if (src == NULL || src->open == NULL || open_fn == NULL)
         return BP_ERR_INVALID_ARG;
-    vr_init(&vr, src);
+    version = peek_source(src, &peek, &wrapped);
+    if (version < 0) return BP_ERR_VOLUME;
+    if (version == BP_FORMAT_MICRO_VERSION) {
+        rc = micro_extract_volumes(&wrapped, open_fn, done_fn, status_fn, progress_fn, user_data);
+        peek_release(&peek);
+        return rc;
+    }
+    vr_init(&vr, &wrapped);
     rc = vr_open_table(&vr);
     /* A single volume is checked in full before anything is written; a
      * multi-volume set is read once, volume by volume (spec 2.0 §5.4). */
     if (rc == BP_OK && vr.count == 1) rc = vr_verify_framing(&vr, NULL);
     if (rc == BP_OK && vr.entry_count != 0)
         rc = vr_seek(&vr, 0, bp_u64_from_u32(V7_VOL_HDR));
-    if (rc != BP_OK) { vr_free(&vr); return rc; }
+    if (rc != BP_OK) { vr_free(&vr); peek_release(&peek); return rc; }
 
     memset(&wp, 0, sizeof(wp));
     wp.fn = progress_fn;
@@ -2660,6 +2691,7 @@ static int extract_impl(const bp_volume_source_t *src, bp_extract_fn open_fn,
     }
     if (rc == BP_OK && vr.entry_count != 0) rc = vr_check_table_follows(&vr);
     vr_free(&vr);
+    peek_release(&peek);
     if (rc != BP_OK) return rc;
     return partial ? BP_ERR_PARTIAL : BP_OK;
 }
@@ -2701,16 +2733,25 @@ int bp_archive_test_volumes(const bp_volume_source_t *src, bp_test_fn fn,
 {
     vreader_t vr;
     walk_progress_t wp;
+    peek_t peek;
+    bp_volume_source_t wrapped;
     bp_uint32 i;
     bp_uint8 subject_type = 0xFF;
-    int rc;
+    int version, rc;
 
     if (src == NULL || src->open == NULL) return BP_ERR_INVALID_ARG;
-    vr_init(&vr, src);
+    version = peek_source(src, &peek, &wrapped);
+    if (version < 0) return BP_ERR_VOLUME;
+    if (version == BP_FORMAT_MICRO_VERSION) {
+        rc = micro_test_volumes(&wrapped, fn, user_data, progress_fn, progress_data);
+        peek_release(&peek);
+        return rc;
+    }
+    vr_init(&vr, &wrapped);
     rc = vr_open_table(&vr);
     if (rc == BP_OK && vr.entry_count != 0)
         rc = vr_seek(&vr, 0, bp_u64_from_u32(V7_VOL_HDR));
-    if (rc != BP_OK) { vr_free(&vr); return rc; }
+    if (rc != BP_OK) { vr_free(&vr); peek_release(&peek); return rc; }
 
     memset(&wp, 0, sizeof(wp));
     wp.fn = progress_fn;
@@ -2770,6 +2811,7 @@ int bp_archive_test_volumes(const bp_volume_source_t *src, bp_test_fn fn,
     }
     if (rc == BP_OK && vr.entry_count != 0) rc = vr_check_table_follows(&vr);
     vr_free(&vr);
+    peek_release(&peek);
     return rc;
 }
 

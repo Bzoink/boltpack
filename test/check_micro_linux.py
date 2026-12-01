@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Exercise Micro I/O through the Linux boltpack CLI and an independent reader."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+import micro_ref
+
+
+def check_cli(boltpack, work):
+    def run(*args, fail=False):
+        result = subprocess.run([boltpack, *args], cwd=work, capture_output=True, text=True)
+        if (result.returncode < 0 or (result.returncode != 0) != fail
+                or "Sanitizer" in result.stderr or "runtime error:" in result.stderr):
+            raise AssertionError(f"{args} returned {result.returncode}\n{result.stdout}{result.stderr}")
+        return result
+
+    files = {"NOTES.TXT": b"hello from BoltPack Micro\n" * 400,
+             "BINARY.BIN": bytes(range(256)) + b"\0\xff",
+             "caf\u00e9.txt": b"a UTF-8 name\n", "EMPTY": b""}
+    (work / "input").mkdir()
+    for name, data in files.items():
+        (work / "input" / name).write_bytes(data)
+    paths = [f"input/{name}" for name in files]
+    archive = work / "written.blm"
+    run("create", "--micro", archive.name, *paths)
+    entries = micro_ref.parse(archive.read_bytes())
+    assert {e["name"]: e["data"] for e in entries} == files
+    assert all(e["method"] == 1 and e["block_code"] == 13 for e in entries)
+    assert len(entries[0]["blocks"]) == 2 and all(c < n for c, n in entries[0]["blocks"])
+    listing = run("list", archive.name).stdout
+    assert all(name in listing for name in files)
+    assert "Micro 1 (0x0101)" in run("info", archive.name).stdout
+    assert "4 files OK" in run("test", archive.name).stdout
+    run("extract", "-o", "written-out", archive.name)
+    assert {p.name: p.read_bytes() for p in (work / "written-out").iterdir()} == files
+    print("ok   Linux creates, lists, tests, and extracts BoltLite Micro")
+
+    for code, size in enumerate(("512", "1k", "2k", "4k", "8k"), start=9):
+        run("create", "-0", "-b", size, "--micro", "stored.blm", *paths)
+        expected = micro_ref.build_archive([(name.encode(), data, 0) for name, data in files.items()], code=code)
+        assert (work / "stored.blm").read_bytes() == expected
+    run("create", "--micro", "--best", "best.blm", paths[0])
+    assert micro_ref.parse((work / "best.blm").read_bytes())[0]["data"] == files["NOTES.TXT"]
+    print("ok   Stored output matches the reference at every Micro block size")
+
+    stored = micro_ref.build_archive([(b"HELLO.TXT", b"from a retro computer", 0), (b"EMPTY", b"", 0)])
+    foreign = work / "retro.dat"
+    foreign.write_bytes(stored + b"\x1a" * 80)
+    assert "2 files OK" in run("test", foreign.name).stdout
+    (work / "retro.001").write_bytes(stored)
+    assert "HELLO.TXT" in run("list", "retro.001").stdout
+    run("extract", "-n", "-o", "dry-run", foreign.name)
+    assert not (work / "dry-run").exists()
+    run("extract", "-o", "retro-out", foreign.name)
+    assert (work / "retro-out/HELLO.TXT").read_bytes() == b"from a retro computer"
+    assert (work / "retro-out/EMPTY").read_bytes() == b""
+    target = work / "retro-out/HELLO.TXT"
+    target.write_bytes(b"keep me")
+    run("extract", "-o", "retro-out", foreign.name, fail=True)
+    assert target.read_bytes() == b"keep me"
+    run("extract", "-f", "-o", "retro-out", foreign.name)
+    assert target.read_bytes() == b"from a retro computer"
+    print("ok   Independent input, CP/M padding, dry-run, and force work")
+
+    damaged = bytearray(stored)
+    damaged[10 + 1 + len(b"HELLO.TXT") + 6 + 2] ^= 1
+    damaged_path = work / "damaged.blm"
+    damaged_path.write_bytes(damaged)
+    assert "checksum mismatch" in run("test", damaged_path.name, fail=True).stdout
+    target.write_bytes(b"keep me")
+    run("extract", "-f", "-o", "retro-out", damaged_path.name, fail=True)
+    assert target.read_bytes() == b"keep me"
+    assert sorted(p.name for p in target.parent.iterdir()) == ["EMPTY", "HELLO.TXT"]
+    (work / "truncated.blm").write_bytes(stored[:-1])
+    run("extract", "-o", "truncated", "truncated.blm", fail=True)
+    assert not (work / "truncated").exists()
+    for bad_name in (b"../outside", b"back\\slash", b"\xff", b"./"):
+        (work / "unsafe.blm").write_bytes(micro_ref.build_archive([(bad_name, b"x", 0)]))
+        run("extract", "-o", "unsafe", "unsafe.blm", fail=True)
+        assert not (work / "unsafe").exists()
+    (work / "duplicate.blm").write_bytes(micro_ref.build_archive([(b"same", b"x", 0), (b"same", b"y", 0)]))
+    run("extract", "-o", "duplicate", "duplicate.blm", fail=True)
+    assert not (work / "duplicate").exists()
+    (work / "flags.blm").write_bytes(micro_ref.build_archive([], header_flags=1))
+    assert "unsupported archive feature" in run("info", "flags.blm", fail=True).stderr
+    print("ok   Invalid framing, unsafe names, and bad checksums are rejected")
+
+    (work / "future.blm").write_bytes(micro_ref.build_archive([(b"UNKNOWN", b"data", 99),
+                                                               (b"GOOD", b"still readable", 0)]))
+    assert "UNKNOWN" in run("list", "future.blm").stdout
+    assert "unsupported compression method" in run("test", "future.blm", fail=True).stdout
+    run("extract", "-o", "future", "future.blm", fail=True)
+    assert not (work / "future/UNKNOWN").exists()
+    assert (work / "future/GOOD").read_bytes() == b"still readable"
+
+    original = archive.read_bytes()
+    (work / "notes.txt").write_bytes(b"an ASCII-case collision")
+    (work / "link").symlink_to(paths[0])
+    for bad_args in (
+        ("-b", "16k", archive.name, paths[0]),
+        ("-F", archive.name, paths[0]),
+        (archive.name, paths[0], "notes.txt"),
+        (archive.name, "input"),
+        (archive.name, "link"),
+        (archive.name, "missing"),
+    ):
+        run("create", "--micro", *bad_args, fail=True)
+        assert archive.read_bytes() == original
+    with (work / "oversize").open("wb") as sparse:
+        sparse.truncate(1 << 32)
+    run("create", "--micro", archive.name, "oversize", fail=True)
+    for edit in ("add", "delete"):
+        assert "unavailable for Micro" in run(edit, archive.name, paths[0], fail=True).stderr
+    assert archive.read_bytes() == original and not list(work.glob("bpvol_*"))
+    print("ok   Unknown methods are skipped and failed writes preserve the archive")
+
+    run("create", "-0", "standard.blm", paths[0])
+    assert "Format version: 7" in run("info", "standard.blm").stdout
+    assert "1 file OK" in run("test", "standard.blm").stdout
+    print("ok   Standard archives still use format 7 regardless of the extension")
+
+    if "--encrypt" in run("help", "advanced").stderr:
+        run("create", "--micro", "--encrypt", "protected.blm", paths[0], fail=True)
+        assert not (work / "protected.blm").exists()
+        (work / "key").write_bytes(b"42" * 32 + b"\n")
+        denied = run("list", "--key-file", "key", foreign.name, fail=True)
+        assert denied.returncode == 4 and "--allow-plaintext" in denied.stderr
+        assert "HELLO.TXT" in run("list", "--key-file", "key", "--allow-plaintext", foreign.name).stdout
+        print("ok   Micro respects the encrypted build's plaintext policy")
+
+
+if __name__ == "__main__":
+    build = Path(__file__).resolve().parents[1] / "build"
+    with tempfile.TemporaryDirectory(prefix="micro-linux-test-", dir=build) as temp:
+        check_cli(os.path.abspath(sys.argv[1]), Path(temp))

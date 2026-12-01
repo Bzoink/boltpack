@@ -40,6 +40,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <dirent.h>
 #include <time.h>
@@ -440,6 +441,8 @@ static int has_archive_extension(const std::string &path)
     if (len >= 5 && path.compare(len - 5, 5, ".bolt") == 0)
         return 1;
     if (len >= 4 && path.compare(len - 4, 4, ".blt") == 0)
+        return 1;
+    if (len >= 4 && strcasecmp(path.c_str() + len - 4, ".blm") == 0)
         return 1;
     return 0;
 }
@@ -1020,9 +1023,7 @@ void BPWindow::ClassifyAndAct(BMessage *msg)
         msg->FindRef("refs", 0, &ref);
         BPath path(&ref);
         const char *p = path.Path();
-        size_t len = strlen(p);
-        if ((len > 5 && strcmp(p + len - 5, ".bolt") == 0) ||
-            (len > 4 && strcmp(p + len - 4, ".blt") == 0)) {
+        if (p != NULL && has_archive_extension(p)) {
             OpenArchive(p);
             return;
         }

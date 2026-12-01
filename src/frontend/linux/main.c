@@ -43,6 +43,10 @@
 #include "../../core/bp_codepage.h"
 #include "../../core/archive_name.h"
 #include "../../core/fluff.h"
+#ifdef BOLTPACK_MICRO
+#include "../../core/archiver_micro.h"
+#include "../../core/micro/micro.h"
+#endif
 #include "../posix/archive_preflight.h"
 #if !defined(__MVS__)
 #define BP_CLI_TARGET_PROFILES 1
@@ -425,14 +429,14 @@ static const char *bp_strerror(int code)
     case BP_ERR_NOMEM:             return "out of memory";
     case BP_ERR_MAGIC:             return "not a BoltPack archive (bad magic)";
 #ifdef BOLTPACK_ENCRYPTION
-    case BP_ERR_VERSION:           return "unsupported archive version (this build reads archive formats 7 and 8)";
+    case BP_ERR_VERSION:           return "unsupported archive version (this build reads formats 7, 8 and Micro 1)";
     case BP_ERR_PASSWORD:          return "wrong or missing password or key";
     case BP_ERR_UNSUPPORTED_CIPHER:return "unsupported encryption settings (or a cost above this reader's limits)";
     case BP_ERR_NOT_ENCRYPTED:     return "the archive is not encrypted";
     case BP_ERR_ENTROPY:           return "no random source is available for encryption";
     case BP_ERR_KEY_BUDGET:        return "this archive has used up its key budget: extract it and create it again";
 #else
-    case BP_ERR_VERSION:           return "unsupported archive version (this build reads archive format 7)";
+    case BP_ERR_VERSION:           return "unsupported archive version (this build reads format 7 and Micro 1)";
 #endif
     case BP_ERR_CHECKSUM:          return "checksum mismatch";
     case BP_ERR_CORRUPT:           return "archive is corrupt";
@@ -440,6 +444,7 @@ static const char *bp_strerror(int code)
     case BP_ERR_OVERFLOW:          return "size exceeds platform limits";
     case BP_ERR_NAME_TOO_LONG:     return "file name too long";
     case BP_ERR_UNSUPPORTED_METHOD:return "unsupported compression method";
+    case BP_ERR_UNSUPPORTED_FEATURE:return "unsupported archive feature";
     case BP_ERR_COMPRESS:          return "compression failed";
     case BP_ERR_DECOMPRESS:        return "decompression failed";
     case BP_ERR_ABORTED:           return "operation aborted";
@@ -683,6 +688,12 @@ static int mkdirs_for_file(const char *path)
 
 static bp_uint32 parse_block_size(const char *s)
 {
+#ifdef BOLTPACK_MICRO
+    if (strcmp(s, "512") == 0) return 512;
+    if (strcmp(s, "1k") == 0 || strcmp(s, "1K") == 0) return 1024;
+    if (strcmp(s, "2k") == 0 || strcmp(s, "2K") == 0) return 2048;
+    if (strcmp(s, "4k") == 0 || strcmp(s, "4K") == 0) return 4096;
+#endif
     if (strcmp(s, "8k") == 0 || strcmp(s, "8K") == 0)
         return BP_BLOCK_8K;
     if (strcmp(s, "16k") == 0 || strcmp(s, "16K") == 0)
@@ -2973,6 +2984,9 @@ static void usage_basic(void)
         "  --help-targets  List target profiles and their restrictions\n"
         "  --target-auto-rename  Generate target-safe aliases and name report (create)\n"
         "  --target-name-report  Add a target name mapping report (create)\n");
+#ifdef BOLTPACK_MICRO
+    fprintf(stderr, "  --micro          Create a Micro archive from regular files (512, 1k, 2k, 4k or 8k blocks)\n");
+#endif
     fprintf(stderr,
         "  -l N, --level N  Exact codec level (BoltLite: 1-2; BoltLZ: 1-2; Fluff: 1-9)\n"
         "  --light          Fast preset (BoltLite 1; BoltLZ 1; Fluff 1)\n"
@@ -3151,6 +3165,191 @@ static void usage(void)
 }
 
 /* ---- commands ---------------------------------------------------------- */
+
+static int micro_stream(FILE *fp)
+{
+    unsigned char header[6];
+    size_t n;
+    if (fseeko(fp, 0, SEEK_SET) != 0) return 0;
+    n = fread(header, 1, sizeof header, fp);
+    if (fseeko(fp, 0, SEEK_SET) != 0) return 0;
+    return n == sizeof header &&
+           header[0] == BP_MAGIC_0 && header[1] == BP_MAGIC_1 &&
+           header[2] == BP_MAGIC_2 && header[3] == BP_MAGIC_3 &&
+           bp_read_le16(header + 4) == BP_FORMAT_MICRO_VERSION;
+}
+
+static int cli_open_archive(bp_vol_files_t *vf, bp_volume_source_t *src, const char *name)
+{
+    int rc = vol_source_open(vf, src, name, g_pause);
+    /* A numbered name usually points at a volume set. A Micro header in
+     * the named file identifies a complete standalone archive. */
+    if (rc == 0 && !vf->last_given) {
+        int fd = open(name, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) {
+            struct stat st;
+            FILE *fp = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? fdopen(fd, "rb") : NULL;
+            if (fp != NULL) {
+                if (micro_stream(fp)) {
+                    strcpy(vf->last_name, name);
+                    vf->last_given = 1;
+                }
+                fclose(fp);
+            } else close(fd);
+        }
+    }
+    return rc;
+}
+
+#ifdef BOLTPACK_MICRO
+static int micro_input_jobs(add_job_list_t *list, int argc, char **argv)
+{
+    bp_posix_preflight_t names;
+    int i, rc = BP_OK;
+    memset(&names, 0, sizeof names);
+    for (i = 0; i < argc; i++) {
+        const char *path = argv[i];
+        const char *leaf = strrchr(path, '/');
+        char folded[MU_NAME_MAX + 1U];
+        size_t len, j;
+        struct stat st;
+        bp_uint64 size;
+
+        leaf = leaf == NULL ? path : leaf + 1;
+        len = strlen(leaf);
+        if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+            fprintf(stderr, "boltpack: Micro requires a regular input file: %s\n", path);
+            rc = BP_ERR_INVALID_ARG;
+            break;
+        }
+        size = bp_off_to_u64((bp_off_t)st.st_size);
+        if (st.st_size < 0 || size.hi != 0) {
+            fprintf(stderr, "boltpack: Micro file size exceeds 4 GiB minus one byte: %s\n", path);
+            rc = BP_ERR_OVERFLOW;
+            break;
+        }
+        if (len > MU_NAME_MAX || !mu_name_ok((const mu_u8 *)leaf, (unsigned)len) ||
+            !bp_name_is_safe(leaf)) {
+            fprintf(stderr, "boltpack: file name cannot be stored in Micro: %s\n", path);
+            rc = BP_ERR_INVALID_ARG;
+            break;
+        }
+        for (j = 0; j < len; j++)
+            folded[j] = leaf[j] >= 'A' && leaf[j] <= 'Z' ? (char)(leaf[j] + ('a' - 'A')) : leaf[j];
+        folded[len] = '\0';
+        rc = bp_posix_preflight_add(&names, folded, len, 0);
+        if (rc != BP_OK) break;
+        rc = append_job(list, path, leaf, BP_TYPE_DATA, size, bp_u64_from_u32(0), 0, &st, NULL);
+        if (rc != BP_OK) break;
+    }
+    if (rc == BP_OK && (rc = bp_posix_preflight_finish(&names)) != BP_OK)
+        fprintf(stderr, "boltpack: Micro file names must be distinct ignoring ASCII case\n");
+    bp_posix_preflight_free(&names);
+    return rc;
+}
+
+static int micro_add_job(bp_micro_writer_t *writer, add_job_t *job)
+{
+    int fd, rc;
+    FILE *source;
+    struct stat st;
+    source_checksum_reader_t reader;
+    bp_io_t io;
+
+    fd = open(job->path, O_RDONLY | O_NONBLOCK | O_CLOEXEC
+#ifdef O_NOFOLLOW
+              | O_NOFOLLOW
+#endif
+    );
+    if (fd < 0) return BP_ERR_IO;
+    source = fdopen(fd, "rb");
+    if (source == NULL) { close(fd); return BP_ERR_IO; }
+    rc = BP_ERR_IO;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && source_stat_matches(job, &st)) {
+        reader.fp = source;
+        reader.checksum = 0;
+        memset(&io, 0, sizeof io);
+        io.handle = &reader;
+        io.read = source_checksum_read;
+        rc = bp_micro_add(writer, job->arcname, job->file_size.lo, &io);
+        if (rc == BP_OK && (ferror(source) || fstat(fd, &st) != 0 || !source_stat_matches(job, &st)))
+            rc = BP_ERR_IO;
+        if (rc == BP_OK) {
+            job->packed_checksum = reader.checksum;
+            job->packed_checksum_valid = 1;
+        }
+    }
+    if (fclose(source) != 0) rc = BP_ERR_IO;
+    return rc;
+}
+
+static int cmd_micro_create(int argc, char **argv, bp_uint32 block_size, bp_uint8 method, int level)
+{
+    add_job_list_t list;
+    FILE *fp;
+    bp_io_t io;
+    bp_micro_writer_t *writer = NULL;
+    char tmp_path[sizeof g_tmp_archive];
+    void (*old_sigint)(int), (*old_sigterm)(int);
+    unsigned code = MU_MIN_CODE;
+    int i, rc;
+
+#ifdef BOLTPACK_NET
+    bp_net_cli_strip_create_args(&argc, argv);
+    if (g_send_target != NULL) {
+        fprintf(stderr, "boltpack: --send is unavailable with --micro\n");
+        return 1;
+    }
+#endif
+    if (argc < 2) {
+        fprintf(stderr, "boltpack: create --micro requires an archive name and files\n");
+        return 1;
+    }
+    if (block_size == 0) block_size = MU_BUF_SIZE;
+    while (code < MU_MAX_CODE && (1U << code) < block_size) code++;
+    if ((1U << code) != block_size) {
+        fprintf(stderr, "boltpack: Micro block size must be 512, 1k, 2k, 4k or 8k\n");
+        return 1;
+    }
+
+    memset(&list, 0, sizeof list);
+    rc = micro_input_jobs(&list, argc - 1, argv + 1);
+    fp = rc == BP_OK ? vol_hook_create(argv[0], tmp_path, sizeof tmp_path) : NULL;
+    if (fp == NULL) {
+        if (rc == BP_OK) fprintf(stderr, "boltpack: cannot create temporary archive: %s\n", strerror(errno));
+        else fprintf(stderr, "boltpack: cannot prepare Micro inputs: %s\n", bp_strerror(rc));
+        free_job_list(&list);
+        return 1;
+    }
+
+    memcpy(g_tmp_archive, tmp_path, strlen(tmp_path) + 1);
+    old_sigint = signal(SIGINT, sig_cleanup_handler);
+    old_sigterm = signal(SIGTERM, sig_cleanup_handler);
+    bp_io_from_file(&io, fp);
+    rc = bp_micro_create(&writer, &io, code, method, (unsigned)level);
+    for (i = 0; rc == BP_OK && i < list.count; i++) {
+        rc = micro_add_job(writer, &list.items[i]);
+        if (rc != BP_OK)
+            fprintf(stderr, "boltpack: error adding %s: %s\n", list.items[i].path, bp_strerror(rc));
+    }
+    if (rc == BP_OK) rc = bp_micro_finish(writer);
+    bp_micro_close(writer);
+    if (rc == BP_OK && (fflush(fp) != 0 || vol_hook_sync(fp) != 0)) rc = BP_ERR_IO;
+    if (fclose(fp) != 0 && rc == BP_OK) rc = BP_ERR_IO;
+    if (rc == BP_OK) rc = validate_source_jobs(&list);
+    if (rc == BP_OK && vol_hook_publish(tmp_path, argv[0]) != 0) rc = BP_ERR_IO;
+    if (rc == BP_OK) g_tmp_archive[0] = '\0';
+    else cleanup_tmp_archive();
+    signal(SIGINT, old_sigint);
+    signal(SIGTERM, old_sigterm);
+    if (rc == BP_OK && g_verbosity < VERB_SILENT)
+        printf("%d file%s written to %s (Micro)\n", list.count, list.count == 1 ? "" : "s", argv[0]);
+    free_job_list(&list);
+    if (rc == BP_OK) return 0;
+    fprintf(stderr, "boltpack: cannot create Micro archive: %s\n", bp_strerror(rc));
+    return 1;
+}
+#endif
 
 static int cmd_create(int argc, char **argv, bp_uint32 block_size,
                       bp_uint8 method, int level, int interchange_profile,
@@ -3543,7 +3742,7 @@ static int cmd_list(const char *archive_name)
     bp_volume_source_t src;
     int rc;
 
-    if (vol_source_open(&vf, &src, archive_name, g_pause) != 0) return 1;
+    if (cli_open_archive(&vf, &src, archive_name) != 0) return 1;
 
     printf("%10s %10s  %s  %s\n", "Size", "Compressed", "Type", "Name");
 
@@ -3689,7 +3888,7 @@ static int cmd_extract(const char *archive_name, const char *out_dir,
                 bp_strerror(rc));
         return 1;
     }
-    if (vol_source_open(&vf, &src, archive_name, g_pause) != 0) return 1;
+    if (cli_open_archive(&vf, &src, archive_name) != 0) return 1;
 
     rc = extract_preflight_archive(&src);
     if (rc != BP_OK) {
@@ -3820,7 +4019,7 @@ static int cmd_test(const char *archive_name)
                 bp_strerror(rc));
         return 1;
     }
-    if (vol_source_open(&vf, &src, archive_name, g_pause) != 0) return 1;
+    if (cli_open_archive(&vf, &src, archive_name) != 0) return 1;
     memset(&ctx, 0, sizeof(ctx));
 
     rc = cli_test_volumes(&src, test_cb, &ctx, NULL, NULL);
@@ -3946,7 +4145,7 @@ static int cmd_info(const char *archive_name)
     bp_uint32 sidecars;
     int rc;
 
-    if (vol_source_open(&vf, &src, archive_name, g_pause) != 0) return 1;
+    if (cli_open_archive(&vf, &src, archive_name) != 0) return 1;
     rc = cli_info_volumes(&src, &info, &sidecars);
     vol_source_done(&vf);
 
@@ -3963,13 +4162,19 @@ static int cmd_info(const char *archive_name)
         char origbuf[32], compbuf[32], arcbuf[32];
 
         printf("Archive:        %s\n", archive_name);
-        printf("Format version: %u\n", (unsigned)info.version);
-        printf("Created by:     BoltPack %u.%u\n",
-               (unsigned)info.creator_ver_major,
-               (unsigned)info.creator_ver_minor);
-        printf("Creator OS:     %s\n", os_name(info.creator_os));
-        printf("Creator CPU:    %s\n", cpu_name(info.creator_cpu));
+        if (info.version == BP_FORMAT_MICRO_VERSION) {
+            printf("Format version: Micro 1 (0x0101)\n");
+        } else {
+            printf("Format version: %u\n", (unsigned)info.version);
+            printf("Created by:     BoltPack %u.%u\n",
+                   (unsigned)info.creator_ver_major,
+                   (unsigned)info.creator_ver_minor);
+            printf("Creator OS:     %s\n", os_name(info.creator_os));
+            printf("Creator CPU:    %s\n", cpu_name(info.creator_cpu));
+        }
         printf("Method:         %s\n", format_methods(info.method_counts));
+        if (info.version == BP_FORMAT_MICRO_VERSION && info.method_counts[7] != 0)
+            printf("Unknown method: %lu file(s)\n", (unsigned long)info.method_counts[7]);
 
         if (info.volume_count > 1) {
             /* add up the volumes that are at hand */
@@ -4129,6 +4334,12 @@ static int cmd_delete(int argc, char **argv)
     bp_io_from_file(&dst_io, dst_fp);
 #ifdef BOLTPACK_ENCRYPTION
     if (enc_delete_policy(&src_io)) goto delete_cleanup;
+#endif
+#ifdef BOLTPACK_MICRO
+    if (micro_stream(src_fp)) {
+        fprintf(stderr, "boltpack: delete is unavailable for Micro archives\n");
+        goto delete_cleanup;
+    }
 #endif
 
     rc = bp_archive_delete(&src_io, &dst_io, del_names, (bp_uint32)del_count,
@@ -4347,6 +4558,12 @@ static int cmd_add(int argc, char **argv, bp_uint32 block_size,
                 archive_name);
         goto add_cleanup;
     }
+#ifdef BOLTPACK_MICRO
+    if (micro_stream(source_fp)) {
+        fprintf(stderr, "boltpack: add is unavailable for Micro archives\n");
+        goto add_cleanup;
+    }
+#endif
 
     n = snprintf(tmp_name, sizeof(tmp_name), "%s/bpadd_XXXXXX",
                  g_tmp_dir[0] ? g_tmp_dir : ".");
@@ -4994,6 +5211,9 @@ int main(int argc, char **argv)
     int target_report = 0;
     int target_auto_rename = 0;
     int codec_given = 0;
+#ifdef BOLTPACK_MICRO
+    int create_micro = 0;
+#endif
     int i;
 #ifdef BOLTPACK_ENCRYPTION
     int enc_opt;
@@ -5074,6 +5294,11 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--interchange-profile-1") == 0) {
             interchange_profile = 1;
             i++;
+#ifdef BOLTPACK_MICRO
+        } else if (strcmp(argv[i], "--micro") == 0) {
+            create_micro = 1;
+            i++;
+#endif
         } else if (strncmp(argv[i], "--target-profile=", 17) == 0) {
             const char *profile_name = argv[i] + 17;
 #if defined(BP_CLI_TARGET_PROFILES)
@@ -5278,6 +5503,27 @@ int main(int argc, char **argv)
         }
     }
 
+#ifdef BOLTPACK_MICRO
+    if (create_micro) {
+        if (command != 'c' || interchange_profile || target_profile != TARGET_PROFILE_NONE ||
+            target_report || target_auto_rename || g_volume_mode || g_pause || g_security_attrs
+#ifdef BOLTPACK_ENCRYPTION
+            || g_enc_encrypt
+#endif
+            ) {
+            fprintf(stderr, "boltpack: --micro applies to create with one plain archive and no target or metadata options\n");
+            return 1;
+        }
+        if (!codec_given) method = BP_METHOD_BOLTLITE;
+        if (method != BP_METHOD_STORED && method != BP_METHOD_BOLTLITE) {
+            fprintf(stderr, "boltpack: Micro supports only Stored (-0) and BoltLite (-1)\n");
+            return 1;
+        }
+    } else if (block_size != 0 && block_size < BP_BLOCK_8K) {
+        fprintf(stderr, "boltpack: block sizes below 8 KiB are available with create --micro\n");
+        return 1;
+    }
+#endif
     if (opt_level < 0) {
         if (method == BP_METHOD_BOLTLZ)
             opt_level = (opt_level == -1) ? 1 : 2;
@@ -5457,6 +5703,10 @@ int main(int argc, char **argv)
 
     switch (command) {
     case 'c':
+#ifdef BOLTPACK_MICRO
+        if (create_micro)
+            return cmd_micro_create(argc - i, argv + i, block_size, method, opt_level);
+#endif
         /* fluff works best with blocks matching the codec window size */
         if (method == BP_METHOD_FLUFF && block_size == 0) {
             block_size = BP_BLOCK_256K;
