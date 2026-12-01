@@ -146,7 +146,7 @@ def main():
                  "micro_asm_6502_name_glue.c", "micro_asm_6502_crc.s", "micro_asm_6502_name.s"]
         sh(["cl65", "-t", "sim6502", "-Osir", "-I.", "-DMU_NO_LITE_ENCODE"] + defs + ["-o", "bpmk_6502", "-m", "stored.map"] + files, cwd=src)
         sh(["cl65", "-t", "sim6502", "-Osir", "-I.", "-DMU_ENABLE_COMPRESS"] + defs + ["-o", "bpmk_6502z_c"] + files, cwd=src)
-        asm_files = files + ["micro_asm_6502_match_glue.c", "micro_asm_6502_match.s"]
+        asm_files = files + ["micro_asm_6502_match.s", "micro_asm_6502_hash.s"]
         sh(["cl65", "-t", "sim6502", "-Osir", "-I.", "-DMU_ENABLE_COMPRESS", "-DMU_ASM_LITE_MATCH"] + defs +
            ["-o", "bpmk_6502z"] + asm_files, cwd=src)
         m = open(os.path.join(src, "stored.map")).read()
@@ -157,21 +157,28 @@ def main():
                 if p[0] in ("CODE", "RODATA"): code += sz
                 if p[0] in ("BSS", "DATA"): ram += sz
         print("     the stored-only 6502 creator: about %d bytes of code and constants, %d bytes of RAM (8 KB buffer included)" % (code, ram))
-        # the stored build in sim65; the small compressing build for one file
+        # Compare the compressing builds across block boundaries and on data
+        # that falls back to stored blocks.
         b = Build("6502", ["sim65", os.path.join(src, "bpmk_6502")], True)
         s6 = test_build(b, work, sizes, False)
         d6 = os.path.join(work, "files_6502")
-        input_name = "T511.TXT"
-        r_c = sh(["sim65", os.path.join(src, "bpmk_6502z_c"), "-z", "zc.blm", input_name], cwd=d6, check_rc=False)
-        r = sh(["sim65", os.path.join(src, "bpmk_6502z"), "-z", "z6.blm", input_name], cwd=d6, check_rc=False)
+        names = ["T511.TXT", "T8193.TXT", "R8193.BIN"]
+        r_c = sh(["sim65", "-c", os.path.join(src, "bpmk_6502z_c"), "-z", "-b", "13", "zc.blm"] + names, cwd=d6, check_rc=False)
+        r = sh(["sim65", "-c", os.path.join(src, "bpmk_6502z"), "-z", "-b", "13", "z6.blm"] + names, cwd=d6, check_rc=False)
         try:
             ents = micro_ref.parse(open(os.path.join(d6, "z6.blm"), "rb").read())
-            check(r.returncode == 0 and ents[0]["data"] == open(os.path.join(d6, ents[0]["name"]), "rb").read() and ents[0]["method"] == 1,
+            check(r.returncode == 0 and [e["name"] for e in ents] == names and
+                  all(e["method"] == 1 and e["data"] == open(os.path.join(d6, e["name"]), "rb").read() for e in ents),
                   "6502: the compressing build writes a BoltLite archive the reference reader decodes")
             check(r_c.returncode == 0 and open(os.path.join(d6, "zc.blm"), "rb").read() == open(os.path.join(d6, "z6.blm"), "rb").read(),
-                  "6502: assembly match loop emits the same compressed archive as the C encoder")
+                  "6502: assembly assisted encoder emits the same compressed archive as the C encoder")
         except (micro_ref.MicroError, OSError, IndexError) as ex:
             check(False, "6502: compressing build: %s" % ex)
+        cycles = [re.search(r"(\d+) cycles", p.stdout) for p in (r_c, r)]
+        if all(cycles):
+            c, asm = (int(m[1]) for m in cycles)
+            print("     creator comparison: C %d cycles; 6502 assembly %d cycles; %+.1f%% fewer cycles" %
+                  (c, asm, 100.0 * (c - asm) / c))
         check(all(s6[c] == hs[c] for c in hs), "6502 and host stored archives are identical byte for byte")
     else:
         print("     (cc65 or sim65 not installed: the 6502 build was skipped)")

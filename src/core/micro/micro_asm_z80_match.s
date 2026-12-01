@@ -1,31 +1,24 @@
-; micro_asm_z80_match.s -- Z80 BoltLite byte-match loop for SDCC.
-; This replaces the inner C byte-comparison loops in micro_enc.c. Search setup,
-; hash handling and bitstream generation remain in C.
-;
-; Input pointers and limit are passed through globals by the C bridge. The
-; encoder only requests limits of 10 or 66 bytes. Returns the match length in
-; _mu_z_match_result. AF, BC, DE and HL are clobbered; IX and IY are preserved.
+; micro_asm_z80_match.s -- Z80 BoltLite byte comparison for SDCC.
 ;
 ; Copyright (C) 2026 Tony Mattsson
 ; Licensed under the BSD 2-Clause License
 
         .module micro_asm_z80_match
-        .globl  _mu_lite_match_z80_core
-        .globl  _mu_z_match_a
-        .globl  _mu_z_match_b
-        .globl  _mu_z_match_n
-        .globl  _mu_z_match_result
+        .globl  _mu_lite_match_z80
 
         .area   _CODE
 
-_mu_lite_match_z80_core:
-        ld      hl,(_mu_z_match_a)
-        ld      de,(_mu_z_match_b)
-        ld      bc,(_mu_z_match_n)
-        ld      a,c
-        ld      b,a                     ; limit (at most 66)
-        ld      c,#0                    ; bytes matched
-        ld      a,b
+; SDCC call(1): a in HL, b in DE, limit (0..66) on the stack.
+; Remove the stack argument and return the number of matching bytes in DE.
+_mu_lite_match_z80:
+        ex      (sp),hl
+        pop     bc                      ; a
+        ex      (sp),hl                 ; limit, return address back on the stack
+        ld      a,l
+        ld      h,b
+        ld      l,c
+        ld      b,a
+        ld      c,a
         or      a
         jr      z,done
 loop:   ld      a,(de)
@@ -33,9 +26,9 @@ loop:   ld      a,(de)
         jr      nz,done
         inc     de
         inc     hl
-        inc     c
         djnz    loop
-done:   ld      l,c
-        ld      h,#0
-        ld      (_mu_z_match_result),hl
+done:   ld      a,c
+        sub     b
+        ld      e,a
+        ld      d,#0
         ret

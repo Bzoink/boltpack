@@ -7,7 +7,7 @@ static mu_u8 input[8192], output[8192];
 
 mu_u16 mu_crc16(mu_u16 crc, const mu_u8 *buf, unsigned n)
 { (void)buf; (void)n; return crc; }
-int mu_name_ok(const mu_u8 *name, unsigned len)
+int mu_path_ok(const mu_u8 *name, unsigned len)
 { (void)name; (void)len; return 1; }
 int mu_dst_write(const mu_u8 *buf, unsigned n)
 { (void)buf; (void)n; return 0; }

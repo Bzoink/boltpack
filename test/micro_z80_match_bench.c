@@ -5,7 +5,7 @@
 #include "micro.h"
 
 #ifdef MATCH_ASM
-extern unsigned mu_lite_match_z80(const mu_u8 *a, const mu_u8 *b, unsigned limit);
+extern unsigned mu_lite_match_z80(const mu_u8 *a, const mu_u8 *b, unsigned limit) __sdcccall(1);
 #else
 static unsigned mu_lite_match_c(const mu_u8 *a, const mu_u8 *b, unsigned limit)
 {

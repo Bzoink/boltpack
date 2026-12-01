@@ -73,17 +73,54 @@ ifast:  .res 2                  ; ... and ip < ifast (ie - 16); 0 disables it
 s0:
         .endmacro
 
+        .macro copybyte source
+        lda (source),y
+        sta (op),y
+        iny
+        .endmacro
+
+        .macro matchsource
+        sec
+        lda op
+        sbc dist
+        sta cp
+        lda op+1
+        sbc dist+1
+        sta cp+1
+        .endmacro
+
         ; Decode one match token. fast = 1: no input or output room checks.
         ; The last instruction jumps to `next`.
         .macro token fast, next
-        .local short, rep, copy, cloop, cdone, tr, noroom
+        .local explicit, rep, checked, copy, copy4, copy3, copy2, copy1, tr, noroom
         lda (ip),y              ; token
         incptr ip
-        sta tok
-        and #$C0
-        beq short
-        cmp #$40
-        beq rep
+        tax
+        bmi explicit
+        and #$40
+        bne rep
+        txa                     ; short: distance (tok >> 3 & 7) + 1
+        lsr
+        lsr
+        lsr
+        clc
+        adc #1
+        sta dist
+        lda #0
+        sta dist+1
+        txa
+        and #7
+        sta mlen                ; length - 3
+        jmp checked
+rep:    lda dist
+        ora dist+1
+        beq tr                  ; repeat before any match
+        txa
+        and #$3F
+        sta mlen
+        matchsource             ; the previous distance was checked
+        jmp copy
+explicit:
         .if fast = 0            ; explicit: one more input byte
         lda ip
         cmp ie
@@ -96,53 +133,31 @@ s0:
         sta dist                ; low byte of the 15-bit payload
         and #7
         sta mlen                ; length - 3
-        lda tok
+        txa
         and #$7F
+        lsr                     ; payload >> 3
+        ror dist
+        lsr
+        ror dist
+        lsr
+        ror dist
         sta dist+1
-        lsr dist+1              ; payload >> 3
-        ror dist
-        lsr dist+1
-        ror dist
-        lsr dist+1
-        ror dist
         inc dist                ; distance = (payload >> 3) + 1
-        bne copy
+        bne checked
         inc dist+1
-        jmp copy
-tr:     jmp err
-short:  lda tok                 ; distance (tok >> 3 & 7) + 1, length (tok & 7) + 3
-        lsr
-        lsr
-        lsr
-        and #7
-        clc
-        adc #1
-        sta dist
-        lda #0
-        sta dist+1
-        lda tok
-        and #7
-        sta mlen                ; length - 3
-        jmp copy
-rep:    lda dist
-        ora dist+1
-        beq tr                  ; repeat before any match
-        lda tok
-        and #$3F
-        sta mlen                ; length - 3
-copy:   sec                     ; cp = op - dist, and it must lie inside the output
-        lda op
-        sbc dist
-        sta cp
-        lda op+1
-        sbc dist+1
-        sta cp+1
+checked:
+        matchsource             ; for a new distance, the source must be in the output
         bcc tr
         lda cp
         cmp dbase
         lda cp+1
         sbc dbase+1
-        bcc tr
+        bcs copy
+tr:     jmp err
+copy:   lda mlen
+        clc
+        adc #3                  ; full length (3..66)
+        sta mlen
         .if fast = 0            ; the match must fit: oe - op >= mlen
         sec
         lda oe
@@ -152,30 +167,23 @@ copy:   sec                     ; cp = op - dist, and it must lie inside the out
         sbc op+1
         bne noroom
         lda tok
-        sec
-        sbc #3
-        bcc tr
         cmp mlen
         bcc tr
-noroom:
+noroom: lda mlen
         .endif
-        lda (cp),y              ; the first three bytes (a match has at least 3)
-        sta (op),y
-        iny
-        lda (cp),y
-        sta (op),y
-        iny
-        lda (cp),y
-        sta (op),y
-        iny
-        ldx mlen                ; the rest of the match
-        beq cdone
-cloop:  lda (cp),y
-        sta (op),y
-        iny
-        dex
-        bne cloop
-cdone:  tya                     ; y = length
+        and #3                  ; copy the remainder first, then four per pass
+        beq copy4
+        cmp #2
+        bcc copy1
+        beq copy2
+        bcs copy3
+copy4:  copybyte cp
+copy3:  copybyte cp             ; always copy forward for overlapping matches
+copy2:  copybyte cp
+copy1:  copybyte cp
+        cpy mlen
+        bne copy4
+        tya                     ; y = length
         ldy #0
         clc
         adc op
@@ -268,19 +276,21 @@ group:  lda op                  ; room for 8 symbols: op < ofast and ip < ifast
         bcs toslow
 fgo:    lda (ip),y              ; the flag byte; the sentinel goes in at the top
         incptr ip
+        cmp #$FF
+        beq fall
         sec
         ror
         sta flags               ; carry = first flag bit
         bcc ftoken
         bcs flit                ; (always)
+fall:   .repeat 8               ; no flag shifts for a group of eight literals
+        copybyte ip
+        .endrepeat
 fend:   sync
         jmp group
 flit:   lda (ip),y              ; literal run: y indexes both pointers
         sta (op),y
-        iny
-        bne fnext
-        inc ip+1
-        inc op+1
+        iny                     ; at most eight literals per group
 fnext:  lsr flags
         beq fend                ; eight symbols done
         bcs flit

@@ -24,7 +24,7 @@ def build_6502(src, platform):
               "micro_asm_6502_crc.s", "micro_asm_6502_name.s"]
     subprocess.run(flags + [
         "-DMU_ENABLE_COMPRESS", "-DMU_ASM_LITE_MATCH", "-o", f"BPMK.{extension}", "bpmk.c", "bpmk_stdio.c",
-        *common, "micro_enc.c", "micro_asm_6502_match_glue.c", "micro_asm_6502_match.s",
+        *common, "micro_enc.c", "micro_asm_6502_match.s", "micro_asm_6502_hash.s",
     ], cwd=src, check=True)
     subprocess.run(flags + [
         "-DMU_ASM_LITE_DECODE", "-o", f"BPMX.{extension}", "bpmx.c", "bpmx_stdio.c",
@@ -60,17 +60,15 @@ def write_com(ihx, output):
 
 def build_cpm(src, asm_match=True):
     flags = ["sdcc", "-mz80", "--opt-code-size", "-c", "-DMU_ASM_CRC16", "-DMU_ASM_NAME"]
-    asm = ["micro_cpm_asm", "micro_asm_z80_crc", "micro_asm_z80_name", "micro_asm_z80_dec"]
-    if asm_match:
-        asm.append("micro_asm_z80_match")
+    encoder_asm = ["micro_asm_z80_match", "micro_asm_z80_hash"] if asm_match else []
+    asm = ["micro_cpm_asm", "micro_asm_z80_crc", "micro_asm_z80_name", "micro_asm_z80_dec", *encoder_asm]
     for module in asm:
         subprocess.run(["sdasz80", "-plosgff", module + ".s"], cwd=src, check=True)
 
     builds = (
         ("bpmk", "-DMU_ENABLE_COMPRESS" + (" -DMU_ASM_LITE_MATCH_Z80" if asm_match else ""),
-         ["micro_enc", "micro_asm_z80_crc_glue", "micro_asm_z80_name_glue"] +
-         (["micro_asm_z80_match_glue"] if asm_match else []),
-         ["micro_asm_z80_crc", "micro_asm_z80_name"] + (["micro_asm_z80_match"] if asm_match else [])),
+         ["micro_enc", "micro_asm_z80_crc_glue", "micro_asm_z80_name_glue"],
+         ["micro_asm_z80_crc", "micro_asm_z80_name", *encoder_asm]),
         ("bpmx", "-DMU_ASM_LITE_DECODE",
          ["micro_dec", "micro_asm_z80_crc_glue", "micro_asm_z80_dec_glue", "micro_asm_z80_name_glue"],
          ["micro_asm_z80_crc", "micro_asm_z80_dec", "micro_asm_z80_name"]),
@@ -91,7 +89,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", choices=[*CC65_TARGETS, "cpm80"])
     parser.add_argument("--output", type=Path, help="output directory (default: build/micro/PLATFORM)")
-    parser.add_argument("--c-encoder", action="store_true", help="use the C BoltLite match loop on CP/M-80")
+    parser.add_argument("--c-encoder", action="store_true", help="use the C BoltLite encoder on CP/M-80")
     args = parser.parse_args()
     output = args.output or ROOT / "build/micro" / args.platform
     try:

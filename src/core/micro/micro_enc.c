@@ -22,10 +22,10 @@
 #endif
 
 #ifdef MU_ASM_LITE_MATCH
-extern unsigned mu_lite_match_6502(const mu_u8 *a, const mu_u8 *b, unsigned limit);
+extern unsigned __fastcall__ mu_lite_match_6502(const mu_u8 *a, const mu_u8 *b, unsigned limit);
 #define MU_MATCH(a, b, n) mu_lite_match_6502((a), (b), (n))
 #elif defined(MU_ASM_LITE_MATCH_Z80)
-extern unsigned mu_lite_match_z80(const mu_u8 *a, const mu_u8 *b, unsigned limit);
+extern unsigned mu_lite_match_z80(const mu_u8 *a, const mu_u8 *b, unsigned limit) __sdcccall(1);
 #define MU_MATCH(a, b, n) mu_lite_match_z80((a), (b), (n))
 #else
 static unsigned mu_lite_match_c(const mu_u8 *a, const mu_u8 *b, unsigned limit)
@@ -37,9 +37,20 @@ static unsigned mu_lite_match_c(const mu_u8 *a, const mu_u8 *b, unsigned limit)
 #define MU_MATCH(a, b, n) mu_lite_match_c((a), (b), (n))
 #endif
 
-static unsigned mu_head[MU_HASH];
+#if MU_HASH == 512U && defined(MU_ASM_LITE_MATCH)
+extern unsigned __fastcall__ mu_lite_hash_6502(const mu_u8 *p, unsigned pos, unsigned count);
+#define MU_HASH_INSERT(p, pos, count) mu_lite_hash_6502((p), (pos), (count))
+#elif MU_HASH == 512U && defined(MU_ASM_LITE_MATCH_Z80)
+extern unsigned mu_lite_hash_z80(const mu_u8 *p, unsigned pos, unsigned count) __sdcccall(1);
+#define MU_HASH_INSERT(p, pos, count) mu_lite_hash_z80((p), (pos), (count))
+#endif
 
+#ifdef MU_HASH_INSERT
+unsigned mu_head[MU_HASH];       /* shared with the assembly hash routine */
+#else
+static unsigned mu_head[MU_HASH];
 #define MU_H(p) ((((unsigned)(p)[0]) ^ ((unsigned)(p)[1] << 2) ^ ((unsigned)(p)[2] << 4)) & (MU_HASH - 1U))
+#endif
 
 /* Greedy encoder: one candidate per 3-byte hash, plus the repeat distance. It
  * writes the unchanged BoltLite bitstream. Output never exceeds n bytes (it
@@ -47,7 +58,10 @@ static unsigned mu_head[MU_HASH];
 unsigned mu_lite_encode(const mu_u8 *s, unsigned n, mu_u8 *d)
 {
     unsigned i = 0U, o = 0U, fo = 0U, nsym = 0U, last = 0U;
-    unsigned h, cand, dd, dist, len, k, lim, cl;
+    unsigned cand, dd, dist, len, k, lim, cl;
+#ifndef MU_HASH_INSERT
+    unsigned h;
+#endif
 
     if (s == 0 || d == 0 || n < 8U || n > 8192U) return 0U;
     for (k = 0U; k < MU_HASH; k++) mu_head[k] = 0U;
@@ -62,9 +76,13 @@ unsigned mu_lite_encode(const mu_u8 *s, unsigned n, mu_u8 *d)
             if (k >= 3U) { len = k; dist = last; }
         }
         if (i + 2U < n) {
+#ifdef MU_HASH_INSERT
+            cand = MU_HASH_INSERT(s + i, i + 1U, 1U);
+#else
             h = MU_H(s + i);
             cand = mu_head[h];
             mu_head[h] = i + 1U;
+#endif
             if (cand != 0U && len < 10U) {
                 dd = i - (cand - 1U);
                 if (dd <= 4096U && dd != last) {
@@ -94,8 +112,14 @@ unsigned mu_lite_encode(const mu_u8 *s, unsigned n, mu_u8 *d)
             last = dist;
         }
 #if MU_INSERT_SKIPPED
+#ifdef MU_HASH_INSERT
+        /* A match implies lim >= 3. Stop before the last incomplete triple. */
+        k = len < lim - 2U ? len : lim - 2U;
+        if (k > 1U) MU_HASH_INSERT(s + i + 1U, i + 2U, k - 1U);
+#else
         for (k = 1U; k < len; k++)
             if (i + k + 2U < n) mu_head[MU_H(s + i + k)] = i + k + 1U;
+#endif
 #endif
         i += len; nsym++;
     }

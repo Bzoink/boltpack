@@ -43,9 +43,8 @@ def build_match(work, asm, out):
     flags = ["sdcc", "-mz80", "--opt-code-size", "-c", "-I."]
     if asm:
         sh(flags + ["-DMATCH_ASM", "micro_z80_match_bench.c"], work)
-        sh(flags + ["micro_asm_z80_match_glue.c"], work)
         sh(["sdasz80", "-plosgff", "micro_asm_z80_match.s"], work)
-        extra = ["micro_asm_z80_match_glue.rel", "micro_asm_z80_match.rel"]
+        extra = ["micro_asm_z80_match.rel"]
     else:
         sh(flags + ["micro_z80_match_bench.c"], work)
         extra = []
@@ -58,9 +57,9 @@ def build_encode(work, asm, out):
     if asm:
         sh(flags + ["-DMU_ASM_LITE_MATCH_Z80", "micro_z80_encode_bench.c"], work)
         sh(flags + ["-DMU_ASM_LITE_MATCH_Z80", "micro_enc.c"], work)
-        sh(flags + ["micro_asm_z80_match_glue.c"], work)
         sh(["sdasz80", "-plosgff", "micro_asm_z80_match.s"], work)
-        extra = ["micro_asm_z80_match_glue.rel", "micro_asm_z80_match.rel"]
+        sh(["sdasz80", "-plosgff", "micro_asm_z80_hash.s"], work)
+        extra = ["micro_asm_z80_match.rel", "micro_asm_z80_hash.rel"]
     else:
         sh(flags + ["micro_z80_encode_bench.c", "micro_enc.c"], work)
         extra = []

@@ -32,7 +32,7 @@
         .globl  _mu_a_rc
 
         .area   _DATA
-zdist:  .ds     2               ; previous match distance (0 = unset)
+zdist:  .ds     2               ; negative displacement of the last match (0 = unset)
 zdbase: .ds     2               ; start of the output
 zie:    .ds     2               ; end of the input
 zoe:    .ds     2               ; end of the output
@@ -41,8 +41,6 @@ zofast: .ds     2               ; ... and op < zofast (0 disables it)
 zifhi:  .ds     1               ; coarse test: ip high byte < this (0 disables it)
 zofhi:  .ds     1               ; coarse test: op high byte < this (0 disables it)
 zsp:    .ds     2
-zmlen:  .ds     1               ; match length - 3
-zslow:  .ds     1               ; 1 in the slow loop
 
 
         .area   _CODE
@@ -83,8 +81,6 @@ i2:     ld      (zofast),hl
         ld      (zifhi),a
         ld      hl,#0
         ld      (zdist),hl
-        xor     a
-        ld      (zslow),a
         ld      hl,(_mu_a_src)
         ld      de,(_mu_a_dst)
         ld      b,#0
@@ -107,11 +103,11 @@ fin:    ld      sp,(zsp)
 
 group:  ld      a,(zofhi)               ; coarse test: room for 8 symbols if the high bytes say so
         cp      d
-        jr      c,gexact
+        jp      c,slow
         jr      z,gexact
         ld      a,(zifhi)
         cp      h
-        jr      c,gexact
+        jp      c,slow
         jr      z,gexact
         jr      fgo
 gs1:    add     hl,bc                   ; not enough room: restore and go slow
@@ -161,31 +157,31 @@ ftoken: ld      c,(hl)                  ; token
         rrca
         rrca
         and     #7
-        inc     a
+        cpl                             ; -(distance) = ~(distance - 1)
         ld      l,a
-        ld      h,#0
-        ld      (zdist),hl
+        ld      h,#0xFF
         ld      a,c
         and     #7
         add     a,#3
-        ld      (zmlen),a
-        jr      fmcopy
+        ld      c,a
+        jr      fmnew
 fmrep:  ld      hl,(zdist)
         ld      a,h
-        or      l
+        or      a
         jp      z,err                   ; repeat before any match
         ld      a,c
         and     #0x3F
         add     a,#3
-        ld      (zmlen),a
-        jr      fmcopy
+        ld      c,a
+        add     hl,de                   ; the previous displacement was checked
+        jr      fmgo
 fmexp:  ld      a,(hl)                  ; explicit: second byte
         inc     hl
         push    hl                      ; ip
         ld      l,a
         and     #7
         add     a,#3
-        ld      (zmlen),a
+        ld      b,a
         ld      a,c
         and     #0x7F
         ld      h,a
@@ -195,15 +191,16 @@ fmexp:  ld      a,(hl)                  ; explicit: second byte
         rr      l
         srl     h
         rr      l
-        inc     hl
-        ld      (zdist),hl
-fmcopy: ld      b,h                     ; HL = distance
-        ld      c,l
-        ld      h,d
-        ld      l,e
-        or      a
-        sbc     hl,bc                   ; source = op - distance
-        jp      c,err
+        ld      a,l
+        cpl
+        ld      l,a
+        ld      a,h
+        cpl
+        ld      h,a
+        ld      c,b
+fmnew:  ld      (zdist),hl
+        add     hl,de                   ; source = op + negative displacement
+        jp      nc,err
         ld      a,(zdbase+1)            ; source >= start of the output
         cp      h
         jr      c,fmgo
@@ -212,41 +209,61 @@ fmcopy: ld      b,h                     ; HL = distance
         cp      l
         jr      c,fmgo
         jp      nz,err
-fmgo:   ld      a,(zmlen)
-        ld      c,a
+fmgo:   ld      a,c
         ld      b,#0
+        cp      #16
+        jr      nc,fmlong
         ldir
-        pop     hl                      ; ip
+fmend:  pop     hl                      ; ip
         pop     bc                      ; flag bits
         jp      fnext
-
-fall:   ld      bc,#8                   ; eight literals in a row
+fmlong: and     #0xF8                   ; count the bytes handled eight at a time
+fm8:    ldi                             ; forward copy also handles overlap
+        ldi
+        ldi
+        ldi
+        ldi
+        ldi
+        ldi
+        ldi
+        sub     #8
+        jr      nz,fm8
+        ld      a,c
+        or      a
+        jr      z,fmend
         ldir
+        jr      fmend
+
+fall:   ldi                             ; eight literals in a row; BC is dead here
+        ldi
+        ldi
+        ldi
+        ldi
+        ldi
+        ldi
+        ldi
         jp      group
 
 ; ---- slow loop: every symbol is checked, used at the end of the block
 
-slow:   ld      a,#1
-        ld      (zslow),a
-        ld      b,#0
-sloop:  call    opchk                   ; done when op >= oe
-        jp      c,done
+slow:   ld      b,#0
+sloop:  ld      a,(zoe+1)               ; writes and match checks keep DE <= end
+        cp      d
+        jr      nz,sroom
+        ld      a,(zoe)
+        cp      e
         jp      z,done
+sroom:  call    ipchk
+        jp      z,err
         srl     b
         jr      nz,shave
-        call    ipchk                   ; need a flag byte: ip < ie ?
-        jp      c,err
-        jp      z,err
         ld      b,(hl)
         inc     hl
+        call    ipchk                   ; need a symbol after the flag byte
+        jp      z,err
         scf
         rr      b
-shave:  push    af                      ; the flag bit is in carry
-        call    ipchk                   ; every symbol needs one more input byte
-        jp      c,err
-        jp      z,err
-        pop     af
-        jr      nc,stoken
+shave:  jr      nc,stoken
         ld      a,(hl)                  ; literal
         ld      (de),a
         inc     hl
@@ -255,24 +272,13 @@ shave:  push    af                      ; the flag bit is in carry
 stoken: call    match
         jr      sloop
 
-; ie - ip: carry if ie < ip, zero if equal. Keeps HL, DE and B.
-ipchk:  push    de
-        ld      d,h
-        ld      e,l
-        ld      hl,(zie)
-        or      a
-        sbc     hl,de
-        ld      h,d
-        ld      l,e
-        pop     de
-        ret
-
-; oe - op: carry if oe < op, zero if equal. Keeps HL, DE and B.
-opchk:  push    hl
-        ld      hl,(zoe)
-        or      a
-        sbc     hl,de
-        pop     hl
+; Zero when HL == end. The fast loop guarantees room and the slow loop
+; checks before each read, so HL cannot advance past the end.
+ipchk:  ld      a,(zie+1)
+        cp      h
+        ret     nz
+        ld      a,(zie)
+        cp      l
         ret
 
 ; Decode one match token at HL, copy it to DE; HL and DE move on, B is kept.
@@ -284,18 +290,15 @@ match:  ld      c,(hl)                  ; token
         jr      z,mshort
         cp      #0x40
         jr      z,mrep
-        ld      a,(zslow)               ; explicit: one more input byte
-        or      a
-        jr      z,me1
-        call    ipchk
-        jp      c,err
+        call    ipchk                   ; explicit: one more input byte
         jp      z,err
-me1:    ld      a,(hl)
+        ld      a,(hl)
         inc     hl
         push    hl                      ; ip
         ld      l,a                     ; L = low byte of the 15-bit payload
         and     #7
-        ld      (zmlen),a               ; length - 3
+        add     a,#3
+        ld      b,a
         ld      a,c
         and     #0x7F
         ld      h,a                     ; HL = payload
@@ -305,62 +308,60 @@ me1:    ld      a,(hl)
         rr      l
         srl     h
         rr      l
-        inc     hl                      ; distance
-        jr      mcopy
+        ld      a,l
+        cpl
+        ld      l,a
+        ld      a,h
+        cpl
+        ld      h,a
+        ld      c,b
+        jr      mnew
 mshort: push    hl                      ; ip. distance (tok >> 3 & 7) + 1, length (tok & 7) + 3
         ld      a,c
         rrca
         rrca
         rrca
         and     #7
-        inc     a
+        cpl
         ld      l,a
-        ld      h,#0
+        ld      h,#0xFF
         ld      a,c
         and     #7
-        ld      (zmlen),a
-        jr      mcopy
+        add     a,#3
+        ld      c,a
+        jr      mnew
 mrep:   push    hl                      ; ip
         ld      hl,(zdist)
         ld      a,h
-        or      l
+        or      a
         jp      z,err                   ; repeat before any match
         ld      a,c
         and     #0x3F
-        ld      (zmlen),a
-mcopy:  ld      (zdist),hl              ; HL = distance
-        ld      b,h
-        ld      c,l
-        ld      h,d
-        ld      l,e
-        or      a
-        sbc     hl,bc                   ; source = op - distance
-        jp      c,err
-        push    hl
-        ld      bc,(zdbase)             ; and it must lie inside the output
-        or      a
-        sbc     hl,bc
-        pop     hl
-        jp      c,err
-        ld      a,(zslow)
-        or      a
-        jr      z,mgo
+        add     a,#3
+        ld      c,a
+        add     hl,de
+        jr      mcheck
+mnew:   ld      (zdist),hl
+        add     hl,de                   ; source = op + negative displacement
+        jp      nc,err
+        ld      a,(zdbase+1)            ; source >= start of the output
+        cp      h
+        jr      c,mcheck
+        jp      nz,err
+        ld      a,(zdbase)
+        cp      l
+        jp      c,mcheck
+        jp      nz,err
+mcheck:
         push    hl                      ; the match must fit: oe - op >= length
         ld      hl,(zoe)
         or      a
         sbc     hl,de
-        ld      a,(zmlen)
-        add     a,#3
-        ld      c,a
         ld      b,#0
         or      a
         sbc     hl,bc
         pop     hl
         jp      c,err
-mgo:    ld      a,(zmlen)
-        add     a,#3
-        ld      c,a
-        ld      b,#0
         ldir
         pop     hl                      ; ip
         pop     bc                      ; flag bits
