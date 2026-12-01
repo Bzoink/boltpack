@@ -9,6 +9,7 @@
  */
 
 #include "../../core/archiver.h"
+#include "../common/micro_create.h"
 #include "../../core/compress.h"
 #include "../../core/fluff.h"
 
@@ -1876,6 +1877,8 @@ static int AddFileToArchive(bp_archive_t *ar, short vRefNum, long dirID,
         if (rc != BP_OK) return rc;
     }
 
+    if (ar->micro != NULL) return BP_OK;
+
     /* archive resource fork if non-empty */
     if (rsrcSize > 0) {
         char rsrcArcName[kMaxPath];
@@ -2109,7 +2112,7 @@ static int DoPack(FSSpec *items, long count)
     bp_archive_t ar;
     progress_ctx_t prog;
     bp_uint32 blockSize;
-    int rc, interchangeProfile;
+    int rc, interchangeProfile, micro;
     long i;
     OSErr err;
 
@@ -2129,18 +2132,31 @@ static int DoPack(FSSpec *items, long count)
         unsigned char nameBuf[256];
         PascalToBuf(items[0].name, nameBuf, sizeof(nameBuf));
         MacRomanToUTF8(nameBuf, utf8Name, sizeof(utf8Name));
-        sprintf(archiveName, "%s.bolt", utf8Name);
+        sprintf(archiveName, "%.245s.bolt", utf8Name);
     } else {
-        /* ask user for a name */
-        if (!AskArchiveName("Archive.bolt", archiveName, sizeof(archiveName))) {
-            return BP_ERR_ABORTED;
+        strcpy(archiveName, "Archive.bolt");
+    }
+    if (!AskArchiveName(archiveName, archiveName, sizeof(archiveName)))
+        return BP_ERR_ABORTED;
+
+    micro = bp_micro_output_path(archiveName);
+    if (micro && interchangeProfile) {
+        ShowErrorStr("Choose a standard compression method to create Micro.");
+        return BP_ERR_INVALID_ARG;
+    }
+    if (micro) {
+        for (i = 0; i < count; i++) {
+            if (IsDirectory(&items[i])) {
+                ShowErrorStr("Micro archives require regular files.");
+                return BP_ERR_UNSUPPORTED_FEATURE;
+            }
         }
     }
 
-    /* ensure .bolt extension */
+    /* ensure .bolt extension for a standard archive */
     {
         long len = (long)strlen(archiveName);
-        if (len < 5 || strcmp(archiveName + len - 5, ".bolt") != 0) {
+        if (!micro && (len < 5 || strcmp(archiveName + len - 5, ".bolt") != 0)) {
             if (len + 5 < (long)sizeof(archiveName)) {
                 strcat(archiveName, ".bolt");
             }
@@ -2153,6 +2169,10 @@ static int DoPack(FSSpec *items, long count)
         long nlen;
         UTF8ToMacRoman(archiveName, macBuf, 255);
         nlen = (long)strlen((char *)macBuf);
+        if (micro && nlen > 31) {
+            ShowErrorStr("The Micro archive name exceeds 31 characters.");
+            return BP_ERR_NAME_TOO_LONG;
+        }
         if (nlen > 31) nlen = 31; /* HFS name limit */
         macArchiveName[0] = (unsigned char)nlen;
         memcpy(macArchiveName + 1, macBuf, nlen);
@@ -2165,18 +2185,30 @@ static int DoPack(FSSpec *items, long count)
         return BP_ERR_IO;
     }
 
-    FSpDelete(&outSpec); /* remove if exists */
-    FSpCreate(&outSpec, kCreatorCode, kBoltFileType, 0);
+    if (micro && err != fnfErr) {
+        ShowErrorStr("Choose a new name for the Micro archive.");
+        return BP_ERR_IO;
+    }
+    if (!micro) FSpDelete(&outSpec);
+    err = FSpCreate(&outSpec, kCreatorCode, kBoltFileType, 0);
+
+    if (micro && err != noErr) {
+        ShowErrorStr("Cannot create the Micro archive.");
+        return BP_ERR_IO;
+    }
 
     err = FSpOpenDF(&outSpec, fsRdWrPerm, &refNum);
     if (err != noErr) {
+        if (micro) FSpDelete(&outSpec);
         ShowErrorStr("Cannot open archive for writing.");
         return BP_ERR_IO;
     }
 
     MacIOFromRefNum(&aio, &mf, refNum);
 
-    if (interchangeProfile) {
+    if (micro) {
+        rc = bp_archive_create_micro(&ar, &aio, 0, bp_micro_gui_method(ChooseCompressionMethod()));
+    } else if (interchangeProfile) {
         blockSize = BP_BLOCK_16K;
         rc = bp_archive_create_profile(&ar, &aio,
                                        BP_PROFILE_INTERCHANGE_1);
@@ -2187,6 +2219,7 @@ static int DoPack(FSSpec *items, long count)
     }
     if (rc != BP_OK) {
         FSClose(refNum);
+        if (micro) FSpDelete(&outSpec);
         ShowError(rc);
         return rc;
     }
@@ -2209,11 +2242,12 @@ static int DoPack(FSSpec *items, long count)
 
     HideProgressDialog(&prog);
     bp_archive_close(&ar);
-    FSClose(refNum);
+    err = FSClose(refNum);
+    if (micro && rc == BP_OK && err != noErr) rc = BP_ERR_IO;
 
-    if (rc != BP_OK && rc != BP_ERR_ABORTED) {
-        ShowError(rc);
-        FSpDelete(&outSpec);
+    if (rc != BP_OK) {
+        if (rc != BP_ERR_ABORTED) ShowError(rc);
+        if (micro || rc != BP_ERR_ABORTED) FSpDelete(&outSpec);
     }
 
     return rc;

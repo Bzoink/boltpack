@@ -170,15 +170,29 @@ _kernel_oserror *_kernel_swi(int swi, _kernel_swi_regs *in,
     }
     if (swi == OS_File && in->r[0] == OS_File_ReadCat)
         return host_file_info((const char *)in->r[1], in);
+    if (swi == OS_File && in->r[0] == OS_File_Delete) {
+        char path[2048];
+        if (host_path((const char *)in->r[1], path, sizeof path) != 0)
+            return &swi_error;
+        return remove(path) == 0 ? NULL : &swi_error;
+    }
+    if (swi == OS_FSControl && in->r[0] == 25) {
+        char from[2048], to[2048];
+        if (host_path((const char *)in->r[1], from, sizeof from) != 0 ||
+            host_path((const char *)in->r[2], to, sizeof to) != 0)
+            return &swi_error;
+        return rename(from, to) == 0 ? NULL : &swi_error;
+    }
     if (swi == OS_GBPB || swi == OS_Args) return &swi_error;
     return &swi_error;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     char *create_args[] = { "archive", "tree" };
     char *append_args[] = { "archive", "new" };
     int rc;
+    if (argc > 1) return riscos_frontend_main(argc, argv);
     rc = cmd_create(2, create_args, BP_BLOCK_16K, BP_METHOD_BOLTLITE, 1);
     if (rc != 0) return 1;
     rc = cmd_add(2, append_args, BP_BLOCK_16K, BP_METHOD_BOLTLITE, 1);

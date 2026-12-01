@@ -27,6 +27,7 @@
  */
 
 #include "../../core/archiver.h"
+#include "../common/micro_create.h"
 #include "../../core/bp_time.h"
 #include "../../core/compress.h"
 #include "../../core/fluff.h"
@@ -345,6 +346,7 @@ static const char *bp_strerror(int code)
     case BP_ERR_TRUNCATED:         return "unexpected end of file";
     case BP_ERR_OVERFLOW:          return "size exceeds platform limits";
     case BP_ERR_NAME_TOO_LONG:     return "file name too long";
+    case BP_ERR_UNSUPPORTED_FEATURE: return "unsupported archive feature";
     case BP_ERR_UNSUPPORTED_METHOD:return "unsupported compression method";
     case BP_ERR_COMPRESS:          return "compression failed";
     case BP_ERR_DECOMPRESS:        return "decompression failed";
@@ -2519,18 +2521,13 @@ static void do_create_from_paths(const char **paths, int path_count)
     int metadata_unread;
     int closed_current_archive;
     int have_base;
-    int volume_mode;
+    int volume_mode, micro;
     int rc, i;
     char previous_archive_path[BP_MAX_PATH];
 
     log_message("Create requested for %d selected path(s)", path_count);
     for (i = 0; i < path_count; i++)
         log_message("Create source %d: %s", i + 1, paths[i]);
-#ifdef BOLTPACK_ENCRYPTION
-    /* the key file and the random bytes are asked for first, before anything is gathered or staged */
-    if (current_encrypt && !prepare_encryption())
-        return;
-#endif
     log_memory_snapshot("before gather");
 
     /* Gather files */
@@ -2648,11 +2645,6 @@ static void do_create_from_paths(const char **paths, int path_count)
         }
     }
 
-    if (!ensure_selected_method_available()) {
-        free_gather_files();
-        return;
-    }
-
     total_bytes = gathered_total_bytes();
     log_message("Gather complete: files=%d base='%s' total-bytes=%.0f",
                 gather_count,
@@ -2662,7 +2654,7 @@ static void do_create_from_paths(const char **paths, int path_count)
 
     /* Save dialog */
     freq = (struct FileRequester *)AllocAslRequestTags(ASL_FileRequest,
-        ASLFR_TitleText, (ULONG)"Save Archive As",
+        ASLFR_TitleText, (ULONG)"Save archive as (.blm for Micro)",
         ASLFR_DoSaveMode, TRUE,
         ASLFR_InitialFile, (ULONG)"archive.bolt",
         TAG_DONE);
@@ -2696,6 +2688,28 @@ static void do_create_from_paths(const char **paths, int path_count)
     log_message("Create output path selected: %s", out_path);
 
     volume_mode = current_disk > 0;
+    micro = bp_micro_output_path(out_path);
+    if (micro && (volume_mode || current_interchange_profile
+#ifdef BOLTPACK_ENCRYPTION
+                  || current_encrypt
+#endif
+                  )) {
+        show_requester("Cannot create", "Micro needs one plain archive without Interchange Profile 1");
+        free_gather_files();
+        return;
+    }
+
+    if (!micro && !ensure_selected_method_available()) {
+        free_gather_files();
+        return;
+    }
+#ifdef BOLTPACK_ENCRYPTION
+    /* the key file and the random bytes are asked for first, before anything is gathered or staged */
+    if (current_encrypt && !prepare_encryption()) {
+        free_gather_files();
+        return;
+    }
+#endif
     memset(&archive_stage, 0, sizeof(archive_stage));
     archive_stage.fd = -1;
     closed_current_archive = 0;
@@ -2753,7 +2767,7 @@ static void do_create_from_paths(const char **paths, int path_count)
 
     show_create_queue(base_dir);
     start_progress_ui(&progress, "Creating archive",
-                      current_method_label(), total_bytes,
+                      micro ? "Micro" : current_method_label(), total_bytes,
                       (unsigned long)gather_count);
     log_memory_snapshot("before create");
     SetPointer(win, NULL, 0, 0, 0, 0);
@@ -2785,9 +2799,12 @@ static void do_create_from_paths(const char **paths, int path_count)
         }
     } else {
         outio = make_io(outfp);
-        rc = current_interchange_profile
-            ? bp_archive_create_profile(&ar, &outio, BP_PROFILE_INTERCHANGE_1)
-            : bp_archive_create(&ar, &outio, 0, current_method);
+        if (micro)
+            rc = bp_archive_create_micro(&ar, &outio, 0, bp_micro_gui_method(current_method));
+        else if (current_interchange_profile)
+            rc = bp_archive_create_profile(&ar, &outio, BP_PROFILE_INTERCHANGE_1);
+        else
+            rc = bp_archive_create(&ar, &outio, 0, current_method);
     }
     log_message("archive create('%s') rc=%d (%s) method=%s profile=%d",
                 out_path, rc, bp_strerror(rc), current_method_label(),
@@ -2848,7 +2865,7 @@ static void do_create_from_paths(const char **paths, int path_count)
         fsize = type == BP_TYPE_DIR ? bp_u64_from_u32(0) : bp_off_to_u64((bp_off_t)st.st_size);
         mtime_flags = gui_archive_mtime(st.st_mtime, &mtime)
                     ? BP_ENTRY_FLAG_MTIME_VALID : 0;
-        if (mtime_flags == 0) {
+        if (!micro && mtime_flags == 0) {
             log_message("Source time unavailable; set BP_TZ_OFFSET to minutes east of UTC or a Locale time zone, storing unknown: %s",
                         gather_files[i]);
             time_unknown = 1;
@@ -2899,7 +2916,7 @@ static void do_create_from_paths(const char **paths, int path_count)
             if (fclose(fp) != 0 && rc == BP_OK) rc = BP_ERR_IO;
         }
 
-        if (rc == BP_OK) {
+        if (rc == BP_OK && !micro) {
             rc = gui_add_native_metadata(&ar, name, gather_files[i],
                                          &metadata_captured);
             if (rc == BP_OK && !metadata_captured) {

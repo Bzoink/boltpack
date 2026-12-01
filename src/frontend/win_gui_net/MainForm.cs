@@ -1304,11 +1304,20 @@ namespace BoltPack
             string outPath;
             using (var dlg = new SaveFileDialog())
             {
-                dlg.Filter = "BoltPack archive (*.bolt)|*.bolt";
+                dlg.Filter = "BoltPack archive (*.bolt)|*.bolt|Micro archive (*.blm)|*.blm";
                 dlg.DefaultExt = "bolt";
                 dlg.FileName = "archive.bolt";
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
                 outPath = dlg.FileName;
+            }
+
+            bool micro = string.Equals(Path.GetExtension(outPath), ".blm",
+                StringComparison.OrdinalIgnoreCase);
+            if (micro && interchangeProfileItem.Checked)
+            {
+                MessageBox.Show(this, "Turn off Interchange Profile 1 to create a Micro archive.",
+                    "BoltPack", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
             }
 
             var items = new List<CreateItem>();
@@ -1320,6 +1329,7 @@ namespace BoltPack
                 {
                     if (Directory.Exists(p))
                     {
+                        if (micro) throw new IOException("Micro archives require regular files: " + p);
                         if (baseDir == null)
                             baseDir = ParentDirectory(Path.GetFullPath(p));
                         GatherEntries(Path.GetFullPath(p), items, seenSources);
@@ -1416,7 +1426,10 @@ namespace BoltPack
                         ioHandle = GCHandle.Alloc(outIo, GCHandleType.Pinned);
                         arPtr = NativeMethods.bp_dll_archive_alloc();
                         if (arPtr == IntPtr.Zero) rc = NativeMethods.BP_ERR_NOMEM;
-                        if (rc == NativeMethods.BP_OK)
+                        if (rc == NativeMethods.BP_OK && micro)
+                            rc = NativeMethods.bp_dll_archive_create_micro(arPtr,
+                                ioHandle.AddrOfPinnedObject(), 0, NativeMethods.BP_METHOD_BOLTLITE);
+                        else if (rc == NativeMethods.BP_OK)
                             rc = interchangeProfileItem.Checked
                                 ? NativeMethods.bp_dll_archive_create_profile(arPtr,
                                     ioHandle.AddrOfPinnedObject(),
@@ -1430,9 +1443,9 @@ namespace BoltPack
                             CreateItem item = items[i];
                             string relPath = MakeArchiveName(item.path, baseDir,
                                 item.directory);
-                            BpUint64 mtime;
-                            ushort entryFlags;
-                            if (!GetSourceMtime(item.path, out mtime, out entryFlags))
+                            BpUint64 mtime = BpUint64.FromUlong(0);
+                            ushort entryFlags = 0;
+                            if (!micro && !GetSourceMtime(item.path, out mtime, out entryFlags))
                                 partial = true;
                             BpUint64 fileSize = BpUint64.FromUlong(0);
                             IntPtr fileFp = IntPtr.Zero;
@@ -1473,7 +1486,7 @@ namespace BoltPack
                                     fileFp = IntPtr.Zero;
                                 }
 
-                                if (rc == NativeMethods.BP_OK)
+                                if (rc == NativeMethods.BP_OK && !micro)
                                 {
                                     FileAttributes attributes = File.GetAttributes(item.path);
                                     rc = NativeMethods.bp_dll_archive_add_fat_metadata(arPtr,

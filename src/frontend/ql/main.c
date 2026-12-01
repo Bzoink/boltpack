@@ -30,6 +30,7 @@
 #define BP_CREATOR_CPU BP_CPU_M68K
 
 #include "../../core/archiver.h"
+#include "../common/micro_create.h"
 #include "../../core/compress.h"
 #include "../../core/fluff.h"
 #include "../../core/bp_codepage.h"
@@ -218,6 +219,7 @@ static const char *bp_strerror(int code)
     case BP_ERR_TRUNCATED:         return "unexpected end of file";
     case BP_ERR_OVERFLOW:          return "size overflow";
     case BP_ERR_NAME_TOO_LONG:     return "name too long";
+    case BP_ERR_UNSUPPORTED_FEATURE:return "unsupported archive feature";
     case BP_ERR_UNSUPPORTED_METHOD:return "unsupported method";
     case BP_ERR_COMPRESS:          return "compression error";
     case BP_ERR_DECOMPRESS:        return "decompression error";
@@ -623,8 +625,12 @@ static int mkdirs_for_file(const char *target, const char *member_path)
 
 /* ---- block size parsing ----------------------------------------------- */
 
+static int g_create_micro;
+
 static bp_uint32 parse_block_size(const char *s)
 {
+    bp_uint32 micro_size = bp_micro_small_block_size(s);
+    if (micro_size != 0) return micro_size;
     if (!strcmp(s,"8k")   || !strcmp(s,"8K"))   return BP_BLOCK_8K;
     if (!strcmp(s,"16k")  || !strcmp(s,"16K"))  return BP_BLOCK_16K;
     if (!strcmp(s,"32k")  || !strcmp(s,"32K"))  return BP_BLOCK_32K;
@@ -1496,6 +1502,7 @@ static void usage(void)
         "  -b SIZE   block size: 8k 16k 32k 64k 256k\n"
         "  -0        store only    -F fluff   -q quiet   -qq silent\n"
         "  -l N, --level N  create/add: BoltLZ 1 (Fast), 2 (Balanced); Fluff 1-9\n"
+        "  --micro                  Create a Micro archive from regular files\n"
         "  --interchange-profile-1  create/add mini-compatible archive\n"
         "  -o PATH   output path for extraction\n"
         "  -f        force overwrite    -n dry run\n",
@@ -1575,7 +1582,10 @@ static int cmd_info(const char *archive_name)
         format_size64(info.total_compressed, cb, sizeof(cb));
         format_size64(info.archive_size,     ab, sizeof(ab));
         printf("Archive:       %s\n",  archive_name);
-        printf("Format:        v%u\n", (unsigned)info.version);
+        if (info.version == BP_FORMAT_MICRO_VERSION)
+            printf("Format:        Micro 1 (0x0101)\n");
+        else
+            printf("Format:        v%u\n", (unsigned)info.version);
         printf("Creator OS:    %s\n",  os_name(info.creator_os));
         printf("Creator CPU:   %s\n",  cpu_name(info.creator_cpu));
         if (info.volume_count > 1) {
@@ -1717,13 +1727,35 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
     rc = bp_compress_init();
     if (rc != BP_OK) { fprintf(stderr, "boltpack: %s\n", bp_strerror(rc)); return 1; }
     if (g_volume_mode) return cmd_create_volumes(argc, argv, block_size, method, level);
-    fp = fopen(argv[0], "w+b");
+    if (g_create_micro) {
+        int flags = O_WRONLY | O_CREAT | O_EXCL;
+        int fd;
+#ifdef O_BINARY
+        flags |= O_BINARY;
+#endif
+        fd = ql_sys_open(argv[0], flags, 0666);
+        fp = fd >= 0 ? fdopen(fd, "wb") : NULL;
+        if (fd >= 0 && fp == NULL) {
+            ql_sys_close(fd);
+            remove(argv[0]);
+        }
+    } else {
+        fp = fopen(argv[0], "w+b");
+    }
     if (!fp) { fprintf(stderr, "boltpack: cannot create: %s\n", argv[0]); return 1; }
     bp_io_from_file(&aio, fp);
-    rc = g_interchange_profile
-        ? bp_archive_create_profile(&ar, &aio, BP_PROFILE_INTERCHANGE_1)
-        : bp_archive_create(&ar, &aio, block_size, method);
-    if (rc != BP_OK) { fprintf(stderr, "boltpack: %s\n", bp_strerror(rc)); fclose(fp); return 1; }
+    if (g_create_micro)
+        rc = bp_archive_create_micro(&ar, &aio, block_size, method);
+    else
+        rc = g_interchange_profile
+            ? bp_archive_create_profile(&ar, &aio, BP_PROFILE_INTERCHANGE_1)
+            : bp_archive_create(&ar, &aio, block_size, method);
+    if (rc != BP_OK) {
+        fprintf(stderr, "boltpack: %s\n", bp_strerror(rc));
+        fclose(fp);
+        if (g_create_micro) remove(argv[0]);
+        return 1;
+    }
     if (g_interchange_profile && method == BP_METHOD_STORED)
         ar.method = BP_METHOD_STORED;
     ar.method_level = level;
@@ -1741,10 +1773,15 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
         rc = add_path(&ar, argv[i], arcbuf);
         if (rc != BP_OK) {
             fprintf(stderr, "boltpack: error adding: %s\n", argv[i]);
-            bp_archive_close(&ar); fclose(fp); return 1;
+            bp_archive_close(&ar); fclose(fp);
+            if (g_create_micro) remove(argv[0]);
+            return 1;
         }
     }
-    rc = bp_archive_finalize(&ar); bp_archive_close(&ar); fclose(fp);
+    rc = bp_archive_finalize(&ar);
+    bp_archive_close(&ar);
+    if (fclose(fp) != 0 && rc == BP_OK && g_create_micro) rc = BP_ERR_IO;
+    if (rc != BP_OK && g_create_micro) remove(argv[0]);
     if (rc != BP_OK) { fprintf(stderr, "boltpack: %s\n", bp_strerror(rc)); return 1; }
     if (g_verbosity < VERB_SILENT) printf("%d item%s archived\n", argc-1, argc-1==1?"":"s");
     return 0;
@@ -1945,6 +1982,8 @@ int main(int argc, char **argv)
             if (++i >= argc) { fprintf(stderr, "boltpack: -b needs arg\n"); return 1; }
             block_size = parse_block_size(argv[i++]);
             if (!block_size) { fprintf(stderr, "boltpack: invalid block size\n"); return 1; }
+        } else if (strcmp(argv[i], "--micro") == 0) {
+            g_create_micro = 1; i++;
         } else if (!strcmp(argv[i], "--interchange-profile-1")) {
             g_interchange_profile = 1; i++;
         } else if (!strcmp(argv[i], "-l") || !strcmp(argv[i], "--level")) {
@@ -1954,6 +1993,7 @@ int main(int argc, char **argv)
             }
             level = (bp_uint8)(argv[i++][0] - '0');
         } else if (!strcmp(argv[i], "-0"))  { method = BP_METHOD_STORED; codec_given = 1; i++; }
+        else if (!strcmp(argv[i], "-1"))  { method = BP_METHOD_BOLTLITE; codec_given = 1; i++; }
         else if (!strcmp(argv[i], "-F"))  { method = BP_METHOD_FLUFF; codec_given = 1; i++; }
         else if (!strcmp(argv[i], "-qq")) { g_verbosity = VERB_SILENT; i++; }
         else if (!strcmp(argv[i], "-q"))  { g_verbosity = VERB_QUIET;  i++; }
@@ -1983,6 +2023,16 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "--pause")) { g_pause = 1; i++; }
         else { fprintf(stderr, "boltpack: unknown option: %s\n", argv[i]); usage(); return 1; }
+    }
+
+    {
+        int incompatible = command != 'c' || g_interchange_profile || g_volume_mode || g_pause;
+        const char *error = bp_micro_create_options(g_create_micro, incompatible,
+                                                   block_size, codec_given, &method);
+        if (error != NULL) {
+            fprintf(stderr, "boltpack: %s\n", error);
+            return 1;
+        }
     }
 
     if (g_volume_mode && command != 'c') {

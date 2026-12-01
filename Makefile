@@ -103,13 +103,7 @@ endif
 
 MICRO_READ_HEADERS = $(COREDIR)/archive_micro_read.h $(COREDIR)/archive_peek.h \
                      $(COREDIR)/micro/micro.h $(COREDIR)/micro/micro_crc.c $(COREDIR)/micro/micro_dec.c
-MICRO_CPPFLAGS =
-MICRO_OBJS =
-ifeq ($(FRONTEND),linux)
-MICRO_CPPFLAGS = -DBOLTPACK_MICRO
-MICRO_OBJS = $(BUILDDIR)/core/archiver_micro.o $(BUILDDIR)/core/micro_crc.o \
-             $(BUILDDIR)/core/micro_enc.o
-endif
+MICRO_WRITE_HEADERS = $(COREDIR)/archive_micro_write.h $(COREDIR)/micro/micro_enc.c
 
 WIN32_BUILDDIR = build/win32
 WIN64_BUILDDIR = build/win64
@@ -124,7 +118,7 @@ CORE_OBJS  = $(BUILDDIR)/core/archiver.o \
 
 FRONT_OBJS = $(BUILDDIR)/frontend/main.o $(NET_OBJS)
 
-OBJS       = $(CORE_OBJS) $(FRONT_OBJS) $(BOLTLZ_OBJS) $(MICRO_OBJS) $(ENC_OBJS)
+OBJS       = $(CORE_OBJS) $(FRONT_OBJS) $(BOLTLZ_OBJS) $(ENC_OBJS)
 TARGET     = $(BUILDDIR)/boltpack
 
 # Run all recipe lines for a target in a single shell invocation.
@@ -149,7 +143,7 @@ $(BUILDDIR)/.config: FORCE_CONFIG | $(BUILDDIR)
 	    'FLUFF_NATIVE_FLAGS=$(FLUFF_NATIVE_FLAGS)' \
 	    'FLUFF_FAST_FLAGS=$(FLUFF_FAST_FLAGS)' \
 	    'BOLTLZ_CORE_CFLAGS=$(BOLTLZ_CORE_CFLAGS)' \
-	    'NET_CPPFLAGS=$(NET_CPPFLAGS)' 'MICRO_CPPFLAGS=$(MICRO_CPPFLAGS)' \
+	    'NET_CPPFLAGS=$(NET_CPPFLAGS)' \
 	    | cmp -s - $@ || printf '%s\n' \
 	    'CC=$(CC)' 'CFLAGS=$(CFLAGS)' 'LDFLAGS=$(LDFLAGS)' \
 	    'ENABLE_FAST_FLUFF=$(ENABLE_FAST_FLUFF)' \
@@ -159,7 +153,7 @@ $(BUILDDIR)/.config: FORCE_CONFIG | $(BUILDDIR)
 	    'FLUFF_NATIVE_FLAGS=$(FLUFF_NATIVE_FLAGS)' \
 	    'FLUFF_FAST_FLAGS=$(FLUFF_FAST_FLAGS)' \
 	    'BOLTLZ_CORE_CFLAGS=$(BOLTLZ_CORE_CFLAGS)' \
-	    'NET_CPPFLAGS=$(NET_CPPFLAGS)' 'MICRO_CPPFLAGS=$(MICRO_CPPFLAGS)' > $@
+	    'NET_CPPFLAGS=$(NET_CPPFLAGS)' > $@
 
 # Guard macro: skip a cross target gracefully if the toolchain cannot compile
 # and link a trivial C program.  Catches both "compiler not installed" and
@@ -416,13 +410,6 @@ $(BUILDDIR)/core/archive_any.o $(BUILDDIR)/core/archiver_enc.o: $(BUILDDIR)/core
 
 $(BUILDDIR)/core/archive_any.o: $(COREDIR)/archive_peek.h $(COREDIR)/archive_any.h $(COREDIR)/bp_types.h
 
-$(BUILDDIR)/core/archiver_micro.o: $(COREDIR)/archiver_micro.c $(COREDIR)/archiver_micro.h \
-                                $(COREDIR)/micro/micro.h $(COREDIR)/boltlite.h $(BUILDDIR)/.config | $(BUILDDIR)/core
-	$(CC) $(CFLAGS) -DMU_HOST_IO -I$(COREDIR) -c -o $@ $<
-
-$(BUILDDIR)/core/micro_crc.o $(BUILDDIR)/core/micro_enc.o: $(BUILDDIR)/core/%.o: $(COREDIR)/micro/%.c $(COREDIR)/micro/micro.h $(BUILDDIR)/.config | $(BUILDDIR)/core
-	$(CC) $(CFLAGS) -DMU_HOST_IO -I$(COREDIR) -c -o $@ $<
-
 $(BUILDDIR)/crypto/bp_s1.o: $(CRYPTODIR)/bp_s1.c $(BUILDDIR)/.config | $(BUILDDIR)/crypto
 	$(CC) -std=c99 -O2 -ffunction-sections -fdata-sections -DBP_CRYPTO_S1 -I$(CRYPTODIR) -c -o $@ $<
 
@@ -442,7 +429,7 @@ $(BUILDDIR)/crypto:
 	mkdir -p $@
 
 # archiver.c uses OpenMP for both parallel Fluff and BoltLZ batch paths.
-$(BUILDDIR)/core/archiver.o: $(COREDIR)/archiver.c $(COREDIR)/archiver.h $(COREDIR)/bp_types.h $(MICRO_READ_HEADERS) $(BUILDDIR)/.version $(BUILDDIR)/.config | $(BUILDDIR)/core
+$(BUILDDIR)/core/archiver.o: $(COREDIR)/archiver.c $(COREDIR)/archiver.h $(COREDIR)/bp_types.h $(MICRO_READ_HEADERS) $(MICRO_WRITE_HEADERS) $(BUILDDIR)/.version $(BUILDDIR)/.config | $(BUILDDIR)/core
 	$(CC) $(CFLAGS) $(FAST_FLUFF_CPPFLAGS) $(FAST_FLUFF_LDFLAGS) -I$(COREDIR) -c -o $@ $<
 
 # fluff.c is the hot decompression path: compile with -O3 and (on native
@@ -464,11 +451,9 @@ $(BUILDDIR)/core/fluff_fast.o: $(COREDIR)/fluff_fast.c $(BUILDDIR)/.config | $(B
 	    -I$(COREDIR) -c -o $@ $<
 
 $(BUILDDIR)/frontend/%.o: $(FRONTDIR)/%.c $(BUILDDIR)/.version $(BUILDDIR)/.config | $(BUILDDIR)/frontend
-	$(CC) $(CFLAGS) $(FAST_FLUFF_CPPFLAGS) $(FAST_FLUFF_LDFLAGS) $(NET_CPPFLAGS) $(ENC_CPPFLAGS) $(MICRO_CPPFLAGS) -I$(COREDIR) -c -o $@ $<
+	$(CC) $(CFLAGS) $(FAST_FLUFF_CPPFLAGS) $(FAST_FLUFF_LDFLAGS) $(NET_CPPFLAGS) $(ENC_CPPFLAGS) -I$(COREDIR) -c -o $@ $<
 
-$(BUILDDIR)/frontend/main.o: $(COREDIR)/archiver_micro.h $(COREDIR)/micro/micro.h
-
-$(BUILDDIR)/frontend/main.o: src/frontend/common/enc_cli.h src/frontend/posix/extract_paths.h \
+$(BUILDDIR)/frontend/main.o: src/frontend/common/enc_cli.h src/frontend/common/micro_create.h src/frontend/posix/extract_paths.h \
 	                          src/frontend/posix/archive_preflight.h \
 	                          src/frontend/posix/linux_xattr.h \
 	                          src/frontend/posix/linux_native_create.h \
@@ -4521,7 +4506,7 @@ $(UNIT_BUILD_DIR)/test_mini7_asan: $(MINI7_TEST_SRCS) $(ARCHIVE_TEST_HEADERS) \
 
 # --- shared headers of the archive unit tests ---
 ARCHIVE_TEST_HEADERS = $(COREDIR)/archiver.h $(COREDIR)/bp_types.h \
-    $(MICRO_READ_HEADERS) \
+    $(MICRO_READ_HEADERS) $(MICRO_WRITE_HEADERS) \
     $(COREDIR)/bp_metadata.h $(COREDIR)/archive_name.h \
     $(COREDIR)/compress.h $(COREDIR)/boltlite.h $(COREDIR)/fluff.h \
     $(COREDIR)/bp_codepage.h $(COREDIR)/mini/archiver.h $(COREDIR)/mini/compress.h \

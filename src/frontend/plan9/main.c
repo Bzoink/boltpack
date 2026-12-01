@@ -34,6 +34,7 @@
 
 /* BoltPack core — included after Plan 9 headers */
 #include "../../core/archiver.h"
+#include "../common/micro_create.h"
 #include "../../core/compress.h"
 #include "../../core/fluff.h"
 #include "../../core/bp_codepage.h"
@@ -216,6 +217,7 @@ static const char *bp_strerror(int code)
     case BP_ERR_TRUNCATED:         return "unexpected end of file";
     case BP_ERR_OVERFLOW:          return "size overflow";
     case BP_ERR_NAME_TOO_LONG:     return "name too long";
+    case BP_ERR_UNSUPPORTED_FEATURE:return "unsupported archive feature";
     case BP_ERR_UNSUPPORTED_METHOD:return "unsupported compression method";
     case BP_ERR_COMPRESS:          return "compression failed";
     case BP_ERR_DECOMPRESS:        return "decompression failed";
@@ -332,8 +334,12 @@ static int mkdirs_for_file(const char *path)
 
 /* ---- parse block size ------------------------------------------------- */
 
+static int g_create_micro;
+
 static bp_uint32 parse_block_size(const char *s)
 {
+    bp_uint32 micro_size = bp_micro_small_block_size(s);
+    if (micro_size != 0) return micro_size;
     if (!strcmp(s,"8k")   || !strcmp(s,"8K"))   return BP_BLOCK_8K;
     if (!strcmp(s,"16k")  || !strcmp(s,"16K"))  return BP_BLOCK_16K;
     if (!strcmp(s,"32k")  || !strcmp(s,"32K"))  return BP_BLOCK_32K;
@@ -829,6 +835,7 @@ static void usage(void)
         "\noptions:\n"
         "  -b SIZE   block size: 8k 16k 32k 64k 256k\n"
         BP_USAGE_CODECS
+        "  --micro                  Create a Micro archive from regular files\n"
         "  --interchange-profile-1  create/add mini-compatible archive\n"
         "  -o PATH   output dir for extraction\n"
         "  -f        force overwrite  -n dry run\n"
@@ -947,7 +954,10 @@ static int cmd_info(const char *archive_name)
         format_size64(info.total_compressed, cb, sizeof(cb));
         format_size64(info.archive_size,     ab, sizeof(ab));
         print("Archive:       %s\n",  archive_name);
-        print("Version:       %ud\n", (unsigned)info.version);
+        if (info.version == BP_FORMAT_MICRO_VERSION)
+            print("Version:       Micro 1 (0x0101)\n");
+        else
+            print("Version:       %ud\n", (unsigned)info.version);
         print("Creator OS:    %s\n",  os_name(info.creator_os));
         print("Creator CPU:   %s\n",  cpu_name(info.creator_cpu));
         print("Method:        %s\n",  format_methods(info.method_counts));
@@ -1108,13 +1118,16 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
     if (g_volume_mode)
         return cmd_create_volumes(argc, argv, block_size, method,
                                   interchange_profile);
-    fd = create(argv[0], ORDWR, 0666);
+    fd = create(argv[0], g_create_micro ? ORDWR | OEXCL : ORDWR, 0666);
     if (fd < 0) { fprint(2, "boltpack: cannot create: %s\n", argv[0]); return 1; }
     bp_io_from_p9(&arc_ctx.io, fd, &arc_ctx);
-    rc = interchange_profile
-        ? bp_archive_create_profile(&ar, &arc_ctx.io, BP_PROFILE_INTERCHANGE_1)
-        : bp_archive_create(&ar, &arc_ctx.io, block_size, method);
-    if (rc != BP_OK) { fprint(2, "boltpack: %s\n", bp_strerror(rc)); close(fd); return 1; }
+    if (g_create_micro)
+        rc = bp_archive_create_micro(&ar, &arc_ctx.io, block_size, method);
+    else
+        rc = interchange_profile
+            ? bp_archive_create_profile(&ar, &arc_ctx.io, BP_PROFILE_INTERCHANGE_1)
+            : bp_archive_create(&ar, &arc_ctx.io, block_size, method);
+    if (rc != BP_OK) { fprint(2, "boltpack: %s\n", bp_strerror(rc)); close(fd); if (g_create_micro) remove(argv[0]); return 1; }
     if (interchange_profile && method == BP_METHOD_STORED)
         ar.method = BP_METHOD_STORED;
     for (i = 1; i < argc; i++) {
@@ -1122,13 +1135,16 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
         rc = add_path(&ar, argv[i], buf);
         if (rc != BP_OK) {
             fprint(2, "boltpack: error adding %s: %s\n", argv[i], bp_strerror(rc));
-            bp_archive_close(&ar); close(fd); return 1;
+            bp_archive_close(&ar); close(fd);
+            if (g_create_micro) remove(argv[0]);
+            return 1;
         }
     }
     rc = bp_archive_finalize(&ar);
     if (rc != BP_OK) {
         bp_archive_close(&ar);
         close(fd);
+        if (g_create_micro) remove(argv[0]);
         fprint(2, "boltpack: finalize: %s\n", bp_strerror(rc));
         return 1;
     }
@@ -1148,7 +1164,11 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
               (ulong)fc, fc == 1 ? "" : "s", (ulong)dc, dc == 1 ? "" : "s", nb);
     }
     bp_archive_close(&ar);
-    close(fd);
+    if (close(fd) != 0 && g_create_micro) {
+        remove(argv[0]);
+        fprint(2, "boltpack: cannot close Micro archive: %s\n", argv[0]);
+        return 1;
+    }
     return 0;
 }
 
@@ -1435,6 +1455,8 @@ main(int argc, char *argv[])
             if (++i >= argc) { fprint(2, "boltpack: -b needs arg\n"); exits("usage"); }
             block_size = parse_block_size(argv[i++]);
             if (!block_size) { fprint(2, "boltpack: bad block size\n"); exits("error"); }
+        } else if (strcmp(argv[i], "--micro") == 0) {
+            g_create_micro = 1; i++;
         } else if (!strcmp(argv[i], "--interchange-profile-1")) {
             interchange_profile = 1; i++;
         } else if (!strcmp(argv[i], "-0"))  { method = BP_METHOD_STORED; codec_given = 1; i++; }
@@ -1463,6 +1485,16 @@ main(int argc, char *argv[])
         }
         else if (!strcmp(argv[i], "--pause")) { g_pause = 1; i++; }
         else { fprint(2, "boltpack: unknown option: %s\n", argv[i]); usage(); exits("usage"); }
+    }
+
+    {
+        int incompatible = command != 'c' || interchange_profile || g_volume_mode || g_pause;
+        const char *error = bp_micro_create_options(g_create_micro, incompatible,
+                                                   block_size, codec_given, &method);
+        if (error != NULL) {
+            fprint(2, "boltpack: %s\n", error);
+            exits("usage");
+        }
     }
 
     if (g_volume_mode && command != 'c') {

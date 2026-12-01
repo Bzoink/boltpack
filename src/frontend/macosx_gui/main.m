@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 #include "archiver.h"
+#include "../common/micro_create.h"
 #include "compress.h"
 #include "fluff.h"
 #include "boltlite.h"
@@ -147,6 +148,7 @@ static const char *bp_strerror_local(int code)
     case BP_ERR_CORRUPT:            return "archive is corrupt";
     case BP_ERR_TRUNCATED:          return "unexpected end of file";
     case BP_ERR_OVERFLOW:           return "size overflow";
+    case BP_ERR_UNSUPPORTED_FEATURE: return "unsupported archive feature";
     case BP_ERR_UNSUPPORTED_METHOD: return "unsupported compression method";
     case BP_ERR_COMPRESS:           return "compression failed";
     case BP_ERR_DECOMPRESS:         return "decompression failed";
@@ -1107,7 +1109,7 @@ static int cocoa_safe_parent(const char *path)
     return cocoa_safe_makedirs(parent);
 }
 
-static int cocoa_make_extract_stage_path(const char *path,
+static int cocoa_make_stage_path(const char *path,
                                          char *temporary, size_t cap)
 {
     const char *slash = strrchr(path, '/');
@@ -1709,7 +1711,7 @@ static bp_io_t *cocoa_extract_open(const bp_entry_t *entry, void *ud)
             return NULL;
         }
         memcpy(output->destination_path, fullpath, path_len + 1);
-        fd = cocoa_make_extract_stage_path(fullpath, output->temporary_path,
+        fd = cocoa_make_stage_path(fullpath, output->temporary_path,
                                            path_len + 32);
     }
     if (fd < 0) {
@@ -2957,12 +2959,13 @@ static int cocoa_add_path_to_archive(bp_archive_t *ar, const char *disk_path,
                                      cocoa_create_ctx *ctx)
 {
     struct stat st;
-    if (stat(disk_path, &st) != 0) {
+    if ((ar->micro != NULL ? lstat(disk_path, &st) : stat(disk_path, &st)) != 0) {
         bp_gui_dev_log("cocoa_add_path_to_archive: stat failed path=%s",
                        disk_path ? disk_path : "(null)");
         return BP_ERR_IO;
     }
 
+    if (ar->micro != NULL && !S_ISREG(st.st_mode)) return BP_ERR_UNSUPPORTED_FEATURE;
     if (S_ISDIR(st.st_mode)) {
         char dir_name[4096];
         bp_uint64 mtime;
@@ -3058,6 +3061,7 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
 - (void)doCreateFromPaths:(NSArray *)sourcePaths
 {
     NSUInteger i;
+    char temporary[4096] = "";
 
     bp_gui_dev_log("doCreateFromPaths: %lu input path(s)",
                    (unsigned long)[sourcePaths count]);
@@ -3072,9 +3076,11 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
     NSSavePanel *panel = [NSSavePanel savePanel];
 #if BP_LEGACY_COCOA
     [panel setRequiredFileType:@"bolt"];
+    [panel setAllowsOtherFileTypes:YES];
 #else
-    [panel setAllowedFileTypes:[NSArray arrayWithObject:@"bolt"]];
+    [panel setAllowedFileTypes:[NSArray arrayWithObjects:@"bolt", @"blm", nil]];
 #endif
+    [panel setMessage:@"Use the .blm extension to create a Micro archive."];
     bp_set_save_panel_name(panel, @"archive.bolt");
 
     if ([panel runModal] != BP_MODAL_RESPONSE_OK) {
@@ -3084,6 +3090,31 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
 
     NSString *outPath = bp_save_panel_path(panel);
     if (!outPath) return;
+    const char *destination = [outPath fileSystemRepresentation];
+    BOOL micro = bp_micro_output_path(destination) ? YES : NO;
+    if (micro && (g_interchange_profile
+#if BP_GUI_ENC
+                  || g_encrypt_on
+#endif
+                  )) {
+        NSAlert *a = [[NSAlert alloc] init];
+        [a setMessageText:@"Micro requires a plain archive with no compatibility profile"];
+        [a runModal];
+        return;
+    }
+
+    if (micro) {
+        for (i = 0; i < [sourcePaths count]; i++) {
+            NSString *source = [sourcePaths objectAtIndex:i];
+            struct stat st;
+            if (lstat([source fileSystemRepresentation], &st) != 0 || !S_ISREG(st.st_mode)) {
+                NSAlert *a = [[NSAlert alloc] init];
+                [a setMessageText:@"Micro archives require regular files"];
+                [a runModal];
+                return;
+            }
+        }
+    }
 
     bp_gui_dev_log("doCreateFromPaths: output=%s method=%s level=%d profile=%d",
                    bp_gui_dev_path(outPath),
@@ -3101,7 +3132,17 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
         return;
     }
 #endif
-    FILE *outFp = fopen([outPath fileSystemRepresentation], "wb");
+    FILE *outFp;
+    if (micro) {
+        int fd = cocoa_make_stage_path(destination, temporary, sizeof temporary);
+        outFp = fd >= 0 ? fdopen(fd, "wb") : NULL;
+        if (fd >= 0 && outFp == NULL) {
+            close(fd);
+            unlink(temporary);
+        }
+    } else {
+        outFp = fopen(destination, "wb");
+    }
     if (!outFp) {
         bp_gui_dev_log("doCreateFromPaths: cannot open output %s",
                        bp_gui_dev_path(outPath));
@@ -3129,7 +3170,10 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
                              g_enc_choice <= 2 ? g_enc_choice : 1);
     } else
 #endif
-    rc = g_interchange_profile
+    if (micro)
+        rc = bp_archive_create_micro(&ar, &outIo, 0, bp_micro_gui_method(g_compression_method));
+    else
+        rc = g_interchange_profile
         ? bp_archive_create_profile(&ar, &outIo, BP_PROFILE_INTERCHANGE_1)
         : bp_archive_create(&ar, &outIo,
                             level_to_block_size(g_compression_method,
@@ -3139,7 +3183,7 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
         bp_gui_dev_log("doCreateFromPaths: bp_archive_create failed rc=%d (%s)",
                        rc, bp_strerror_local(rc));
         fclose(outFp);
-        unlink([outPath fileSystemRepresentation]);
+        unlink(micro ? temporary : destination);
 #if BP_GUI_ENC
         bpm_secret_back(&secretAside, 1);
 #endif
@@ -3153,7 +3197,7 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
         return;
     }
     /* Fast preset selects Fast; Normal and Best select Balanced. */
-    if (!g_interchange_profile) {
+    if (!micro && !g_interchange_profile) {
         if (g_compression_method == BP_METHOD_BOLTLZ)
             ar.method_level = (bp_uint8)(g_compression_level == 0 ? 1 : 2);
         else
@@ -3161,8 +3205,8 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
     }
 
 #ifdef BOLTPACK_FAST_FLUFF
-    if (BP_ENC_ACTIVE) {
-        /* the encrypted writer is sequential */
+    if (micro || BP_ENC_ACTIVE) {
+        /* Micro and encrypted archives use sequential writers. */
     } else if (!g_interchange_profile &&
         g_compression_method == BP_METHOD_FLUFF && g_fluff_multithread) {
         int nthreads = fast_fluff_thread_count();
@@ -3208,22 +3252,23 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
         if (rc != BP_OK || prog.cancelled) break;
     }
 
-    if (!prog.cancelled)
-        rc = bpm_finalize(&ar);
-    else
+    if (prog.cancelled)
         rc = BP_ERR_ABORTED;
+    else if (rc == BP_OK)
+        rc = bpm_finalize(&ar);
     bp_archive_close(&ar);
 #if BP_GUI_ENC
     bpm_writer_abandon();
 #endif
-    fclose(outFp);
+    if (fclose(outFp) != 0 && rc == BP_OK) rc = BP_ERR_IO;
+    if (micro && rc == BP_OK && rename(temporary, destination) != 0) rc = BP_ERR_IO;
 
     bp_end_progress_window(self, prog);
 
     if (rc == BP_ERR_ABORTED) {
         bp_gui_dev_log("doCreateFromPaths: cancelled after %lu/%lu file(s)",
                        ctx.current_file, ctx.total_files);
-        unlink([outPath fileSystemRepresentation]);
+        unlink(micro ? temporary : destination);
 #if BP_GUI_ENC
         bpm_secret_back(&secretAside, 1);
 #endif
@@ -3233,7 +3278,7 @@ static int cocoa_add_dir_recursive(bp_archive_t *ar, const char *dirpath,
     } else if (rc != BP_OK) {
         bp_gui_dev_log("doCreateFromPaths: failed rc=%d (%s)",
                        rc, bp_strerror_local(rc));
-        unlink([outPath fileSystemRepresentation]);
+        unlink(micro ? temporary : destination);
 #if BP_GUI_ENC
         bpm_secret_back(&secretAside, 1);
 #endif

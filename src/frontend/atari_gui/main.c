@@ -25,6 +25,7 @@
  */
 
 #include "../../core/archiver.h"
+#include "../common/micro_create.h"
 #include "../../core/bp_metadata.h"
 #include "../../core/bp_time.h"
 #include "../../core/compress.h"
@@ -3735,7 +3736,7 @@ static void do_create_from_paths(char **paths, int path_count)
     int preservation_partial;
     int archive_published;
     int base_initialized;
-    int volume_mode;
+    int volume_mode, micro;
     const char *create_error;
     int rc, i;
 
@@ -3803,22 +3804,11 @@ static void do_create_from_paths(char **paths, int path_count)
         return;
     }
 
-    if (!ensure_selected_method_available()) {
-        free_gather_files();
-        return;
-    }
-
-#ifdef BOLTPACK_ENCRYPTION
-    if (current_encrypt && !prepare_encryption()) {      /* the key file and the random bytes, before anything is staged */
-        free_gather_files();
-        return;
-    }
-#endif
     total_bytes = gathered_total_bytes();
 
     selector_set_default_pattern(out_path, "*.BLT");
     strcpy(out_fname, "ARCHIVE.BLT");
-    fsel_exinput(out_path, out_fname, &button, "Save archive as");
+    fsel_exinput(out_path, out_fname, &button, "Save as (.BLM for Micro)");
     restore_main_window_after_dialog();
     if (button == 0) {
         free_gather_files();
@@ -3846,6 +3836,31 @@ static void do_create_from_paths(char **paths, int path_count)
     }
 
     volume_mode = current_disk > 0;
+    micro = bp_micro_output_path(out_path);
+    if (micro && gather_skipped_sources != 0) {
+        show_alert("Micro archives require|regular files");
+        free_gather_files();
+        return;
+    }
+    if (micro && (volume_mode || current_interchange_profile
+#ifdef BOLTPACK_ENCRYPTION
+                  || current_encrypt
+#endif
+                  )) {
+        show_alert("Micro needs one plain archive|without Interchange Profile 1");
+        free_gather_files();
+        return;
+    }
+    if (!micro && !ensure_selected_method_available()) {
+        free_gather_files();
+        return;
+    }
+#ifdef BOLTPACK_ENCRYPTION
+    if (current_encrypt && !prepare_encryption()) {      /* the key file and the random bytes, before anything is staged */
+        free_gather_files();
+        return;
+    }
+#endif
     outfp = NULL;
     memset(&archive_stage, 0, sizeof(archive_stage));
     archive_stage.fd = -1;
@@ -3873,7 +3888,7 @@ static void do_create_from_paths(char **paths, int path_count)
     }
 
     start_progress_ui(&progress, "Creating archive",
-                      current_interchange_profile ? "Interchange 1"
+                      micro ? "Micro" : current_interchange_profile ? "Interchange 1"
                           : (current_light && current_method == BP_METHOD_BOLTLZ)
                                 ? "boltlz (light)" : method_name(current_method),
                       total_bytes, (unsigned long)gather_count, 0);
@@ -3908,7 +3923,9 @@ static void do_create_from_paths(char **paths, int path_count)
         }
     } else {
         outio = make_io(outfp);
-        if (current_interchange_profile)
+        if (micro)
+            rc = bp_archive_create_micro(&ar, &outio, 0, bp_micro_gui_method(current_method));
+        else if (current_interchange_profile)
             rc = bp_archive_create_profile(&ar, &outio, BP_PROFILE_INTERCHANGE_1);
         else
             rc = bp_archive_create(&ar, &outio, 0, current_method);
@@ -4014,7 +4031,7 @@ static void do_create_from_paths(char **paths, int path_count)
             fsize = is_directory ? bp_u64_from_u32(0)
                                  : bp_off_to_u64((bp_off_t)st.st_size);
             atari_gui_stat_mtime(st.st_mtime, &mtime, &mtime_flags);
-            if (mtime_flags == 0 && st.st_mtime != (time_t)0) {
+            if (!micro && mtime_flags == 0 && st.st_mtime != (time_t)0) {
                 printf("Source time not representable; storing unknown: %s\n",
                        gather_files[i]);
                 preservation_partial = 1;
@@ -4036,7 +4053,7 @@ static void do_create_from_paths(char **paths, int path_count)
                     BP_TYPE_DATA, BP_OS_ATARI, &fio, fsize, mtime, mtime_flags);
                 if (fclose(fp) != 0 && rc == BP_OK) rc = BP_ERR_IO;
             }
-            if (rc == BP_OK) {
+            if (rc == BP_OK && !micro) {
                 rc = atari_gui_add_entry_metadata(&ar, archive_name,
                                                   gather_files[i], subject_type,
                                                   &metadata_captured);

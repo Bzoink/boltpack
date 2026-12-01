@@ -110,7 +110,7 @@ static int wr(MU_WRITER_PARAM const mu_u8 *buf, unsigned n)
     return WRITE(buf, n) == 0 ? 0 : 1;
 }
 
-int mu_write_begin(MU_WRITER_PARAM unsigned code)
+MU_WRITER_API int mu_write_begin(MU_WRITER_PARAM unsigned code)
 {
     mu_u8 h[10];
     mu_u16 crc;
@@ -125,7 +125,7 @@ int mu_write_begin(MU_WRITER_PARAM unsigned code)
     return WR(h, 10U) ? MU_ERR_IO : MU_OK;
 }
 
-int mu_write_entry(MU_WRITER_PARAM const mu_u8 *name, unsigned name_len, mu_u32 size, int method,
+MU_WRITER_API int mu_write_entry(MU_WRITER_PARAM const mu_u8 *name, unsigned name_len, mu_u32 size, int method,
                    mu_u8 *inbuf, mu_u8 *outbuf)
 {
     mu_u8 f[6], t[2];
@@ -172,9 +172,9 @@ int mu_write_entry(MU_WRITER_PARAM const mu_u8 *name, unsigned name_len, mu_u32 
 }
 
 #ifdef MU_HOST_IO
-int mu_write_end(mu_writer_t *port)
+MU_WRITER_API int mu_write_end(mu_writer_t *port)
 #else
-int mu_write_end(void)
+MU_WRITER_API int mu_write_end(void)
 #endif
 {
     mu_u8 z = 0;

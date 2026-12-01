@@ -2987,6 +2987,82 @@ static void test_micro_shared_readers(void)
     UNIT_CHECK(rc == BP_ERR_PARTIAL && x.files == 3, "Mini reader rejects Micro aliases before opening output");
 }
 
+static void test_micro_shared_writers(void)
+{
+    unsigned char full_bytes[4096], mini_bytes[4096], data[1500];
+    MemIO full_out, mini_out, source;
+    bp_io_t full_io, mini_io, file_io;
+    bp_archive_t full;
+    bp_mini_archive_t mini;
+    bp_uint64 size = bp_u64_from_u32(sizeof data);
+    bp_uint64 zero = bp_u64_from_u32(0), written;
+    long after_first;
+    int rc;
+
+    printf("\n--- Shared writers: Micro format creation ---\n");
+    memset(data, 'A', sizeof data);
+    full_out.buf = full_bytes; full_out.size = full_out.pos = 0; full_out.cap = sizeof full_bytes;
+    mini_out.buf = mini_bytes; mini_out.size = mini_out.pos = 0; mini_out.cap = sizeof mini_bytes;
+    source.buf = data; source.size = source.cap = sizeof data; source.pos = 0;
+    full_io = make_mem_io(&full_out);
+    mini_io = make_mem_io(&mini_out);
+    file_io = make_mem_io(&source);
+
+    rc = bp_archive_create_micro(&full, &full_io, 512, BP_METHOD_BOLTLITE);
+    if (rc == BP_OK)
+        rc = bp_archive_add_entry_ex(&full, "input/NAME", BP_TYPE_DATA,
+                                     BP_OS_UNKNOWN, &file_io, size, zero, 0);
+    UNIT_CHECK(rc == BP_OK && full.entries_written == 1 &&
+               full.entry_list[0].compressed_size.lo < size.lo &&
+               strcmp(full.entry_list[0].name, "NAME") == 0,
+               "full Micro writer compresses and stores a flat basename");
+
+    after_first = full_out.size;
+    source.pos = 0;
+    UNIT_CHECK(bp_archive_add_entry_ex(&full, "other/name", BP_TYPE_DATA,
+                   BP_OS_UNKNOWN, &file_io, size, zero, 0) == BP_ERR_INVALID_ARG &&
+               full_out.size == after_first && source.pos == 0,
+               "Micro writer rejects ASCII-case aliases before writing or reading");
+    UNIT_CHECK(bp_archive_add_entry_ex(&full, "folder/", BP_TYPE_DIR,
+                   BP_OS_UNKNOWN, NULL, zero, zero, 0) == BP_ERR_UNSUPPORTED_FEATURE &&
+               full_out.size == after_first,
+               "Micro writer rejects a directory without writing");
+    if (rc == BP_OK)
+        rc = bp_archive_add_entry_ex(&full, "EMPTY", BP_TYPE_DATA,
+                                     BP_OS_UNKNOWN, NULL, zero, zero, 0);
+    if (rc == BP_OK) rc = bp_archive_finalize(&full);
+    UNIT_CHECK(rc == BP_OK && bp_archive_output_size(&full, &written) == BP_OK &&
+               written.lo == (bp_uint32)full_out.size &&
+               bp_mini_archive_test(&full_io, NULL, NULL) == BP_OK,
+               "Mini verifies all entries from the full Micro writer");
+    bp_archive_close(&full);
+
+    rc = bp_mini_archive_create_micro(&mini, &mini_io, 512, BP_METHOD_BOLTLITE);
+    source.pos = 0;
+    if (rc == BP_OK)
+        rc = bp_mini_archive_add_entry_ex(&mini, "NAME", BP_TYPE_DATA,
+                                          BP_OS_UNKNOWN, &file_io, size, zero, 0);
+    if (rc == BP_OK)
+        rc = bp_mini_archive_add_entry_ex(&mini, "EMPTY", BP_TYPE_DATA,
+                                          BP_OS_UNKNOWN, NULL, zero, zero, 0);
+    if (rc == BP_OK) rc = bp_mini_archive_finalize(&mini);
+    UNIT_CHECK(rc == BP_OK && full_out.size == mini_out.size &&
+               memcmp(full_bytes, mini_bytes, (size_t)full_out.size) == 0 &&
+               bp_archive_test(&mini_io, NULL, NULL) == BP_OK,
+               "Mini and full Micro writers produce identical level 1 archives");
+    bp_mini_archive_close(&mini);
+
+    source.pos = 0;
+    full_out.size = full_out.pos = 0;
+    rc = bp_archive_create_micro(&full, &full_io, 0, BP_METHOD_STORED);
+    if (rc == BP_OK)
+        rc = bp_archive_add_entry_ex(&full, "SHORT", BP_TYPE_DATA,
+                   BP_OS_UNKNOWN, &file_io, bp_u64_from_u32(sizeof data + 1U), zero, 0);
+    UNIT_CHECK(rc == BP_ERR_IO && bp_archive_finalize(&full) == BP_ERR_IO,
+               "a short input poisons the Micro writer before finalization");
+    bp_archive_close(&full);
+}
+
 int main(void)
 {
     int rc;
@@ -3013,6 +3089,7 @@ int main(void)
     test_mini_reads_full_profile();
     test_mini7_volumes();
     test_micro_shared_readers();
+    test_micro_shared_writers();
 
     return UNIT_REPORT();
 }

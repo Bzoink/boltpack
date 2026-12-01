@@ -138,6 +138,8 @@ stage_common() {
     copy_tree "$PROJROOT/src/core" "$kitdir/src/core"
     copy_file "$PROJROOT/VERSION" "$kitdir/VERSION"
     copy_file "$PROJROOT/LICENSE.md" "$kitdir/LICENSE.md"
+    copy_file "$PROJROOT/src/frontend/common/micro_create.h" \
+        "$kitdir/src/frontend/common/micro_create.h"
     copy_tree "$PROJROOT/src/frontend/$frontend" "$kitdir/src/frontend/$frontend"
     copy_file "$PROJROOT/docs/BUILD.md" "$kitdir/docs/BUILD.md"
     copy_file "$PROJROOT/docs/frontends.md" "$kitdir/docs/frontends.md"

@@ -28,6 +28,7 @@
 #include "resource.h"
 
 #include "../../core/archiver.h"
+#include "../common/micro_create.h"
 #include "../../core/compress.h"
 #include "../../core/fluff.h"
 #include "../../core/boltlite.h"
@@ -86,6 +87,7 @@ static const char *bp_strerror(int code)
     case BP_ERR_TRUNCATED:          return "unexpected end of file";
     case BP_ERR_OVERFLOW:           return "size overflow";
     case BP_ERR_NAME_TOO_LONG:      return "file name too long";
+    case BP_ERR_UNSUPPORTED_FEATURE: return "unsupported archive feature";
     case BP_ERR_UNSUPPORTED_METHOD: return "unsupported compression method";
     case BP_ERR_COMPRESS:           return "compression failed";
     case BP_ERR_DECOMPRESS:         return "decompression failed";
@@ -2407,12 +2409,12 @@ static void DoCreate(void)
         memset(&ofn, 0, sizeof(ofn));
         ofn.lStructSize     = sizeof(ofn);
         ofn.hwndOwner       = g_hWnd;
-        ofn.lpstrFilter     = L"BoltPack Archives (*.bolt)\0*.bolt\0All Files\0*.*\0";
+        ofn.lpstrFilter     = L"BoltPack Archives (*.bolt)\0*.bolt\0Micro Archives (*.blm)\0*.blm\0All Files\0*.*\0";
         ofn.lpstrFile       = save_wbuf;
         ofn.nMaxFile        = MAX_PATH;
         ofn.Flags           = OFN_OVERWRITEPROMPT;
         ofn.lpstrDefExt     = L"bolt";
-        ofn.lpstrTitle      = L"Save archive as";
+        ofn.lpstrTitle      = L"Save archive as (.blm for Micro)";
         save_wbuf[0] = L'\0';
         if (!GetSaveFileNameW(&ofn) ||
             win_gui_wide_to_utf8(save_wbuf, save_buf, sizeof(save_buf)) <= 0) return;
@@ -2420,17 +2422,22 @@ static void DoCreate(void)
         memset(&ofna, 0, sizeof(ofna));
         ofna.lStructSize     = sizeof(ofna);
         ofna.hwndOwner       = g_hWnd;
-        ofna.lpstrFilter     = "BoltPack Archives (*.bolt)\0*.bolt\0All Files\0*.*\0";
+        ofna.lpstrFilter     = "BoltPack Archives (*.bolt)\0*.bolt\0Micro Archives (*.blm)\0*.blm\0All Files\0*.*\0";
         ofna.lpstrFile       = save_acp;
         ofna.nMaxFile        = sizeof(save_acp);
         ofna.Flags           = OFN_OVERWRITEPROMPT;
         ofna.lpstrDefExt     = "bolt";
-        ofna.lpstrTitle      = "Save archive as";
+        ofna.lpstrTitle      = "Save archive as (.blm for Micro)";
         save_acp[0] = '\0';
         if (!GetSaveFileNameA(&ofna) ||
             win_gui_acp_to_utf8(save_acp, save_buf, sizeof(save_buf)) != 0) return;
     }
 
+    if (bp_micro_output_path(save_buf) && g_interchange_profile) {
+        MessageBoxA(g_hWnd, "Turn off Interchange Profile 1 to create a Micro archive.",
+                    "Cannot create archive", MB_OK | MB_ICONERROR);
+        return;
+    }
     if (!win_gui_archive_target_snapshot(save_buf, &target_snapshot)) {
         MessageBoxA(g_hWnd, "The selected destination must be a regular file.",
                     "Error", MB_OK | MB_ICONERROR);
@@ -2485,7 +2492,9 @@ static void DoCreate(void)
     ShowWindow(g_progress.hDlg, SW_SHOW);
     SetWindowTextA(g_progress.hDlg, "Creating archive...");
 
-    if (g_interchange_profile)
+    if (bp_micro_output_path(save_buf))
+        rc = bp_archive_create_micro(&ar, &io, 0, BP_METHOD_BOLTLITE);
+    else if (g_interchange_profile)
         rc = bp_archive_create_profile(&ar, &io, BP_PROFILE_INTERCHANGE_1);
     else
         rc = bp_archive_create(&ar, &io, BP_BLOCK_DEFAULT, BP_METHOD_BOLTLZ);
@@ -2795,12 +2804,12 @@ static void ClassifyAndAct(char paths[][GUI_PATH_BYTES], int count)
             memset(&ofn, 0, sizeof(ofn));
             ofn.lStructSize = sizeof(ofn);
             ofn.hwndOwner   = g_hWnd;
-            ofn.lpstrFilter = L"BoltPack Archives (*.bolt)\0*.bolt\0All Files\0*.*\0";
+            ofn.lpstrFilter = L"BoltPack Archives (*.bolt)\0*.bolt\0Micro Archives (*.blm)\0*.blm\0All Files\0*.*\0";
             ofn.lpstrFile   = save_wbuf;
             ofn.nMaxFile    = MAX_PATH;
             ofn.Flags       = OFN_OVERWRITEPROMPT;
             ofn.lpstrDefExt = L"bolt";
-            ofn.lpstrTitle  = L"Save archive as";
+            ofn.lpstrTitle  = L"Save archive as (.blm for Micro)";
             save_wbuf[0]    = L'\0';
             if (!GetSaveFileNameW(&ofn) ||
                 win_gui_wide_to_utf8(save_wbuf, save_buf, sizeof(save_buf)) <= 0)
@@ -2809,18 +2818,23 @@ static void ClassifyAndAct(char paths[][GUI_PATH_BYTES], int count)
             memset(&ofna, 0, sizeof(ofna));
             ofna.lStructSize = sizeof(ofna);
             ofna.hwndOwner   = g_hWnd;
-            ofna.lpstrFilter = "BoltPack Archives (*.bolt)\0*.bolt\0All Files\0*.*\0";
+            ofna.lpstrFilter = "BoltPack Archives (*.bolt)\0*.bolt\0Micro Archives (*.blm)\0*.blm\0All Files\0*.*\0";
             ofna.lpstrFile   = save_acp;
             ofna.nMaxFile    = sizeof(save_acp);
             ofna.Flags       = OFN_OVERWRITEPROMPT;
             ofna.lpstrDefExt = "bolt";
-            ofna.lpstrTitle  = "Save archive as";
+            ofna.lpstrTitle  = "Save archive as (.blm for Micro)";
             save_acp[0]      = '\0';
             if (!GetSaveFileNameA(&ofna) ||
                 win_gui_acp_to_utf8(save_acp, save_buf, sizeof(save_buf)) != 0)
                 goto cleanup;
         }
 
+        if (bp_micro_output_path(save_buf) && g_interchange_profile) {
+            MessageBoxA(g_hWnd, "Turn off Interchange Profile 1 to create a Micro archive.",
+                        "Cannot create archive", MB_OK | MB_ICONERROR);
+            goto cleanup;
+        }
         if (!win_gui_archive_target_snapshot(save_buf, &target_snapshot)) {
             MessageBoxA(g_hWnd, "The selected destination must be a regular file.",
                         "Error", MB_OK | MB_ICONERROR);
@@ -2862,7 +2876,9 @@ static void ClassifyAndAct(char paths[][GUI_PATH_BYTES], int count)
         ShowWindow(GetDlgItem(g_progress.hDlg, IDC_PROG_BAR), SW_HIDE);
         ShowWindow(g_progress.hDlg, SW_SHOW);
         SetWindowTextA(g_progress.hDlg, "Creating archive...");
-        if (g_interchange_profile)
+        if (bp_micro_output_path(save_buf))
+            rc = bp_archive_create_micro(&ar, &io, 0, BP_METHOD_BOLTLITE);
+        else if (g_interchange_profile)
             rc = bp_archive_create_profile(&ar, &io, BP_PROFILE_INTERCHANGE_1);
         else
             rc = bp_archive_create(&ar, &io, BP_BLOCK_DEFAULT, BP_METHOD_BOLTLZ);

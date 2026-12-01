@@ -64,6 +64,7 @@
 #define BP_CREATOR_CPU BP_CPU_ARM32
 
 #include "../../core/archiver.h"
+#include "../common/micro_create.h"
 #include "../../core/compress.h"
 #include "../../core/fluff.h"
 #include "../../core/bp_codepage.h"
@@ -410,6 +411,7 @@ static const char *bp_strerror(int code)
     case BP_ERR_TRUNCATED:         return "unexpected end of file";
     case BP_ERR_OVERFLOW:          return "size exceeds platform limits";
     case BP_ERR_NAME_TOO_LONG:     return "file name too long";
+    case BP_ERR_UNSUPPORTED_FEATURE:return "unsupported archive feature";
     case BP_ERR_UNSUPPORTED_METHOD:return "unsupported compression method";
     case BP_ERR_COMPRESS:          return "compression failed";
     case BP_ERR_DECOMPRESS:        return "decompression failed";
@@ -1669,8 +1671,12 @@ static int cmd_delete(int argc, char **argv)
  * cmd_create / cmd_add
  * ==================================================================== */
 
+static int g_create_micro;
+
 static bp_uint32 parse_block_size(const char *s)
 {
+    bp_uint32 micro_size = bp_micro_small_block_size(s);
+    if (micro_size != 0) return micro_size;
     if (strcmp(s, "8k") == 0  || strcmp(s, "8K") == 0)   return BP_BLOCK_8K;
     if (strcmp(s, "16k") == 0 || strcmp(s, "16K") == 0)  return BP_BLOCK_16K;
     if (strcmp(s, "32k") == 0 || strcmp(s, "32K") == 0)  return BP_BLOCK_32K;
@@ -1798,6 +1804,7 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
     const char *archive_name;
     int fh;
     bp_io_t aio;
+    riscos_staged_output_t *stage = NULL;
     bp_archive_t ar;
     int rc, i;
     clock_t start;
@@ -1818,18 +1825,33 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
     if (g_volume_mode)
         return cmd_create_volumes(argc, argv, block_size, method,
                                   interchange_profile);
-    fh = riscos_archive_open_write(archive_name);
-    if (!fh) {
-        fprintf(stderr, "boltpack: cannot create: %s\n", archive_name);
-        return 1;
+    if (g_create_micro) {
+        stage = riscos_open_staged_output(archive_name, 1);
+        if (stage == NULL) {
+            fprintf(stderr, "boltpack: cannot stage: %s\n", archive_name);
+            return 1;
+        }
+        aio = stage->io;
+        fh = riscos_handle_to_fh(aio.handle);
+    } else {
+        fh = riscos_archive_open_write(archive_name);
+        if (!fh) {
+            fprintf(stderr, "boltpack: cannot create: %s\n", archive_name);
+            return 1;
+        }
+        bp_io_from_riscos(&aio, fh);
     }
-    bp_io_from_riscos(&aio, fh);
-    rc = interchange_profile
-        ? bp_archive_create_profile(&ar, &aio, BP_PROFILE_INTERCHANGE_1)
-        : bp_archive_create(&ar, &aio, block_size, method);
+    if (g_create_micro)
+        rc = bp_archive_create_micro(&ar, &aio, block_size, method);
+    else
+        rc = interchange_profile
+            ? bp_archive_create_profile(&ar, &aio, BP_PROFILE_INTERCHANGE_1)
+            : bp_archive_create(&ar, &aio, block_size, method);
     if (rc != BP_OK) {
         fprintf(stderr, "boltpack: %s\n", bp_strerror(rc));
-        riscos_close(fh); return 1;
+        if (stage != NULL) riscos_finish_staged_output(stage, rc);
+        else riscos_close(fh);
+        return 1;
     }
     if (interchange_profile && method == BP_METHOD_STORED)
         ar.method = BP_METHOD_STORED;
@@ -1840,24 +1862,20 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
         char arcname[512];
         if (riscos_to_arc(ros_path, arcname, sizeof(arcname)) != 0) {
             fprintf(stderr, "boltpack: source path is too long: %s\n", ros_path);
-            bp_archive_close(&ar); riscos_close(fh); return 1;
+            rc = BP_ERR_INVALID_ARG;
+            break;
         }
         rc = add_riscos_path(&ar, ros_path, arcname);
-        if (rc != BP_OK) {
-            bp_archive_close(&ar); riscos_close(fh); return 1;
-        }
+        if (rc != BP_OK) break;
     }
-    rc = bp_archive_finalize(&ar);
-    if (rc != BP_OK) {
-        fprintf(stderr, "boltpack: finalize failed: %s\n", bp_strerror(rc));
-        bp_archive_close(&ar); riscos_close(fh); return 1;
-    }
+    if (rc == BP_OK) rc = bp_archive_finalize(&ar);
     elapsed = (double)(clock() - start) / (double)CLOCKS_PER_SEC;
-
-    riscos_print_create_summary(&ar, elapsed);
+    if (rc == BP_OK) riscos_print_create_summary(&ar, elapsed);
     bp_archive_close(&ar);
-    riscos_close(fh);
-    return 0;
+    if (stage != NULL) rc = riscos_finish_staged_output(stage, rc);
+    else if (riscos_close(fh) != 0 && rc == BP_OK) rc = BP_ERR_IO;
+    if (rc != BP_OK) fprintf(stderr, "boltpack: %s\n", bp_strerror(rc));
+    return rc == BP_OK ? 0 : 1;
 }
 
 static int cmd_add(int argc, char **argv, bp_uint32 block_size,
@@ -2108,6 +2126,7 @@ static void usage(void)
         "\nOptions:\n"
         "  -b SIZE   Block size: 8k, 16k, 32k, 64k, 256k (default: 32k)\n"
         "  -0        Store only (no compression)\n"
+        "  --micro                  Create a Micro archive from regular files\n"
         "  --interchange-profile-1  Create/add a mini-compatible archive\n"
         "  -F        Use fluff LZ77+Huffman compression (better ratio than boltlz)\n"
         "  -q        Quiet (summary only)\n"
@@ -2161,10 +2180,14 @@ int main(int argc, char **argv)
                 return 1;
             }
             i += 2;
+        } else if (strcmp(argv[i], "--micro") == 0) {
+            g_create_micro = 1; i++;
         } else if (strcmp(argv[i], "--interchange-profile-1") == 0) {
             interchange_profile = 1; i++;
         } else if (strcmp(argv[i], "-0") == 0) {
             method = BP_METHOD_STORED; codec_given = 1; i++;
+        } else if (strcmp(argv[i], "-1") == 0) {
+            method = BP_METHOD_BOLTLITE; codec_given = 1; i++;
         } else if (strcmp(argv[i], "-F") == 0) {
             method = BP_METHOD_FLUFF; codec_given = 1; i++;
         } else if (strcmp(argv[i], "-qq") == 0) {
@@ -2208,6 +2231,16 @@ int main(int argc, char **argv)
         } else {
             fprintf(stderr, "boltpack: unknown option: %s\n", argv[i]);
             usage(); return 1;
+        }
+    }
+
+    {
+        int incompatible = command != 'c' || interchange_profile || g_volume_mode || g_pause;
+        const char *error = bp_micro_create_options(g_create_micro, incompatible,
+                                                   block_size, codec_given, &method);
+        if (error != NULL) {
+            fprintf(stderr, "boltpack: %s\n", error);
+            return 1;
         }
     }
 

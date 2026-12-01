@@ -8,6 +8,7 @@ SHARED = ROOT / "src/core"
 COPIED = ROOT / "src/frontend/macos9/68k/Source"
 CORE_FILES = (
     "archive_micro_read.h",
+    "archive_micro_write.h",
     "archive_name.h",
     "archive_peek.h",
     "archiver.c",
@@ -27,9 +28,10 @@ CORE_FILES = (
     "fluff.c",
     "fluff.h",
 )
-SUPPORT_FILES = ("mini/stack_probe.h", "micro/micro.h", "micro/micro_crc.c", "micro/micro_dec.c")
+SUPPORT_FILES = ("mini/stack_probe.h", "micro/micro.h", "micro/micro_crc.c", "micro/micro_dec.c", "micro/micro_enc.c")
 SHARED_CORE_FILES = {
     "archive_micro_read.h",
+    "archive_micro_write.h",
     "archive_name.h",
     "archive_peek.h",
     "archiver.c",
@@ -54,8 +56,6 @@ INTENTIONALLY_NOT_COPIED = {
     "archive_any.h",
     "archiver_enc.c",     # the format 8 (encrypted) reader: not built for classic Mac yet (plan phase 8)
     "archiver_enc.h",
-    "archiver_micro.c",   # Micro creation currently uses the Linux CLI
-    "archiver_micro.h",
     "boltpack_dll.c",
     "boltpack_dll.h",
     "bp_time.h",

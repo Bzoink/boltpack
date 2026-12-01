@@ -203,7 +203,7 @@ resource 'DITL' (131) {
         { 66,  20, 86, 120 }, Button   { enabled, "OK" };
         { 34,  20, 52, 360 }, EditText { enabled, "" };
         { 66, 240, 86, 360 }, Button   { enabled, "Cancel" };
-        {  8,  20, 26, 360 }, StaticText { disabled, "Archive name:" }
+        {  8,  20, 26, 360 }, StaticText { disabled, "Archive name (.blm for Micro)" }
     }
 };
 

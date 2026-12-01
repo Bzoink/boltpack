@@ -55,6 +55,9 @@ typedef struct {
     bp_uint32         entry_list_cap;
     bp_uint64         archive_orig_total;
     bp_uint64         archive_comp_total;
+#if !defined(SIZEOF_INT) || SIZEOF_INT >= 4
+    void             *micro;
+#endif
     /* format 7 writer state */
     int               multi;         /* volumes through `sink` */
     bp_volume_sink_t  sink;
@@ -117,6 +120,11 @@ void bp_mini_u64_print(bp_uint64 v);
  */
 int bp_mini_archive_create(bp_mini_archive_t *ar, bp_io_t *io,
                            bp_uint32 block_size, bp_uint8 method);
+
+#if !defined(SIZEOF_INT) || SIZEOF_INT >= 4
+int bp_mini_archive_create_micro(bp_mini_archive_t *ar, bp_io_t *io,
+                                 bp_uint32 block_size, bp_uint8 method);
+#endif
 
 /*
  * Add one file or directory entry.

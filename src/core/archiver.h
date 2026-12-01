@@ -112,6 +112,7 @@ typedef struct {
     bp_uint8       *seq_out_buf;         /* cached sequential compress output buffer */
     bp_uint32       seq_buf_block_size;  /* block_size when seq bufs were allocated */
     void           *seq_boltlz_work;     /* cached encoder workspace; released with archive */
+    void           *micro;              /* Micro writer state */
     void           *v7;                  /* format 7 writer state (archiver.c) */
 } bp_archive_t;
 
@@ -123,6 +124,17 @@ typedef struct {
  * BP_METHOD_FLUFF. */
 int bp_archive_create(bp_archive_t *ar, bp_io_t *io,
                       bp_uint32 block_size, bp_uint8 method);
+
+#define BP_MICRO_NAME_MAX 63U
+
+/* Check a flat UTF-8 Micro name, with the same rules as the archive writer. */
+int bp_micro_name_is_valid(const char *name);
+
+/* Create a sequential Micro archive. Use Stored or BoltLite and a block
+ * size of 512, 1024, 2048, 4096 or 8192 bytes (0 = 8192). Add regular files
+ * with the same entry API. Micro stores flat basenames and omits metadata. */
+int bp_archive_create_micro(bp_archive_t *ar, bp_io_t *io,
+                            bp_uint32 block_size, bp_uint8 method);
 
 /* Constrain subsequent writes to a named profile.  Interchange Profile 1
  * selects BoltLite and 16 KiB blocks, enforces all §9.4 limits, and verifies

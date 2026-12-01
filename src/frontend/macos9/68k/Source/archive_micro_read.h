@@ -11,6 +11,9 @@
 
 #define MU_HOST_IO
 #define MU_READER_API static
+#if !defined(BP_MICRO_READER_MINI) || !defined(SIZEOF_INT) || SIZEOF_INT >= 4
+#define MU_WRITER_API static
+#endif
 #include "micro/micro_crc.c"
 #include "micro/micro_dec.c"
 #undef MU_READER_API
@@ -77,21 +80,7 @@ typedef struct micro_name_s {
 
 #define MICRO_NAME_BUCKETS 256U
 
-typedef struct {
-    const micro_read_params_t *params;
-    bp_io_t *in;
-    bp_io_t *out;
-    micro_entry_t entry;
-    char name[MU_NAME_MAX + 1U];
-    mu_reader_t port;
-    bp_uint64 bytes_read;
-    bp_progress_t progress;
-    int fatal;
-    int partial;
-    micro_name_t **names;
-} micro_reader_t;
-
-static int micro_add_name(micro_reader_t *r, const mu_u8 *name, unsigned len)
+static int micro_add_name(micro_name_t **names, const mu_u8 *name, unsigned len)
 {
     bp_uint32 hash = 2166136261UL;
     char folded[MU_NAME_MAX + 1U];
@@ -108,31 +97,44 @@ static int micro_add_name(micro_reader_t *r, const mu_u8 *name, unsigned len)
     }
     folded[len] = '\0';
     bucket = (unsigned)hash & (MICRO_NAME_BUCKETS - 1U);
-    for (item = r->names[bucket]; item != NULL; item = item->next)
+    for (item = names[bucket]; item != NULL; item = item->next)
         if (item->hash == hash && strcmp(item->name, folded) == 0) return BP_ERR_PARTIAL;
     item = (micro_name_t *)malloc(sizeof *item + len);
     if (item == NULL) return BP_ERR_NOMEM;
     memcpy(item->name, folded, len + 1U);
     item->hash = hash;
-    item->next = r->names[bucket];
-    r->names[bucket] = item;
+    item->next = names[bucket];
+    names[bucket] = item;
     return BP_OK;
 }
 
-static void micro_free_names(micro_reader_t *r)
+static void micro_free_names(micro_name_t **names)
 {
     unsigned i;
     for (i = 0; i < MICRO_NAME_BUCKETS; i++) {
-        micro_name_t *item = r->names[i];
+        micro_name_t *item = names[i];
         while (item != NULL) {
             micro_name_t *next = item->next;
             free(item);
             item = next;
         }
     }
-    free(r->names);
-    r->names = NULL;
+    free(names);
 }
+
+typedef struct {
+    const micro_read_params_t *params;
+    bp_io_t *in;
+    bp_io_t *out;
+    micro_entry_t entry;
+    char name[MU_NAME_MAX + 1U];
+    mu_reader_t port;
+    bp_uint64 bytes_read;
+    bp_progress_t progress;
+    int fatal;
+    int partial;
+    micro_name_t **names;
+} micro_reader_t;
 
 static unsigned micro_read(void *user, mu_u8 *buf, unsigned n)
 {
@@ -153,7 +155,7 @@ static int micro_begin(void *user, const mu_u8 *name, unsigned len, mu_u32 size,
     micro_reader_t *r = (micro_reader_t *)user;
     const micro_read_params_t *p = r->params;
     if (r->names != NULL) {
-        r->fatal = micro_add_name(r, name, len);
+        r->fatal = micro_add_name(r->names, name, len);
         if (r->fatal == BP_OK) {
             if (r->progress.file_count == 0xFFFFFFFFUL) r->fatal = BP_ERR_OVERFLOW;
             else {
@@ -269,7 +271,8 @@ static int micro_read_volumes(const bp_volume_source_t *src, const micro_read_pa
             if (reader.names == NULL) rc = BP_ERR_NOMEM;
             else {
                 rc = micro_status(mu_extract(&reader.port, inbuf, inbuf));
-                micro_free_names(&reader);
+                micro_free_names(reader.names);
+                reader.names = NULL;
             }
             if (rc == BP_OK && (reader.in->seek == NULL ||
                                reader.in->seek(reader.in->handle, 0, 0) != 0))
@@ -337,7 +340,6 @@ static int micro_test_volumes(const bp_volume_source_t *src, micro_test_fn fn, v
 
 #undef MICRO_DISCARD_STREAM
 #undef MICRO_METHOD_UNKNOWN
-#undef MICRO_NAME_BUCKETS
 #undef MU_READER_PARAM
 #undef MU_WRITER_PARAM
 #endif

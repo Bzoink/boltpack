@@ -54,6 +54,7 @@
 
 extern "C" {
 #include "archiver.h"
+#include "../common/micro_create.h"
 #include "compress.h"
 #include "fluff.h"
 #include "boltlite.h"
@@ -725,6 +726,7 @@ BPWindow::BPWindow()
     BMessage saveMsg(MSG_SAVE_REF);
     fSavePanel = new BFilePanel(B_SAVE_PANEL, new BMessenger(this),
         NULL, B_FILE_NODE, false, &saveMsg);
+    fSavePanel->Window()->SetTitle("Save archive as (.blm for Micro)");
 
     BMessage creaMsg(MSG_CREA_REFS);
     fCreatePanel = new BFilePanel(B_OPEN_PANEL, new BMessenger(this),
@@ -1904,7 +1906,32 @@ void BPWindow::DoCreate(const std::vector<std::string> &paths,
     if (paths.empty() || outPath == NULL || outPath[0] == '\0')
         return;
 
-    FILE *outFp = fopen(outPath, "wb");
+    bool micro = bp_micro_output_path(outPath);
+    if (micro && g_interchange_profile) {
+        BAlert *a = new BAlert("Cannot create",
+            "Turn off Interchange Profile 1 to create a Micro archive.", "OK");
+        a->Go();
+        return;
+    }
+
+    FILE *outFp;
+    std::vector<char> temporary;
+    if (micro) {
+        const char *slash = strrchr(outPath, '/');
+        std::string stage;
+        if (slash != NULL) stage.assign(outPath, slash + 1);
+        stage += ".boltpack-XXXXXX";
+        temporary.assign(stage.begin(), stage.end());
+        temporary.push_back('\0');
+        int fd = mkstemp(&temporary[0]);
+        outFp = fd >= 0 ? fdopen(fd, "wb") : NULL;
+        if (fd >= 0 && outFp == NULL) {
+            close(fd);
+            unlink(&temporary[0]);
+        }
+    } else {
+        outFp = fopen(outPath, "wb");
+    }
     if (!outFp) {
         BAlert *a = new BAlert("Error",
             "Cannot create output file.", "OK");
@@ -1916,21 +1943,26 @@ void BPWindow::DoCreate(const std::vector<std::string> &paths,
     bp_archive_t ar;
     memset(&ar, 0, sizeof(ar));
 
-    int rc = g_interchange_profile
+    const char *stagingPath = micro ? &temporary[0] : outPath;
+    int rc;
+    if (micro)
+        rc = bp_archive_create_micro(&ar, &outIo, 0, bp_micro_gui_method(g_compression_method));
+    else
+        rc = g_interchange_profile
         ? bp_archive_create_profile(&ar, &outIo, BP_PROFILE_INTERCHANGE_1)
         : bp_archive_create(&ar, &outIo,
             level_to_block_size(g_compression_method, g_compression_level),
             (bp_uint8)g_compression_method);
     if (rc != BP_OK) {
         fclose(outFp);
-        remove(outPath);
+        remove(stagingPath);
         BAlert *a = new BAlert("Error",
             "Failed to initialize archive creation.", "OK");
         a->Go();
         return;
     }
     /* Fast preset selects Fast; Normal and Best select Balanced. */
-    if (!g_interchange_profile) {
+    if (!micro && !g_interchange_profile) {
         if (g_compression_method == BP_METHOD_BOLTLZ)
             ar.method_level = (bp_uint8)(g_compression_level == 0 ? 1 : 2);
         else
@@ -1938,12 +1970,12 @@ void BPWindow::DoCreate(const std::vector<std::string> &paths,
     }
 
 #ifdef BOLTPACK_FAST_FLUFF
-    if (!g_interchange_profile &&
+    if (!micro && !g_interchange_profile &&
         g_compression_method == BP_METHOD_FLUFF && g_fluff_multithread) {
         int nthreads = fast_fluff_thread_count();
         if (nthreads > 1)
             bp_set_fast_fluff(&ar, nthreads);
-    } else if (!g_interchange_profile &&
+    } else if (!micro && !g_interchange_profile &&
                g_compression_method == BP_METHOD_BOLTLZ) {
         int nthreads = fast_fluff_thread_count();
         if (nthreads > 1)
@@ -1954,7 +1986,12 @@ void BPWindow::DoCreate(const std::vector<std::string> &paths,
     for (size_t i = 0; i < paths.size(); i++) {
         const char *root = paths[i].c_str();
         const char *base = path_leaf(root);
-        rc = AddFileToArchive(&ar, root, base);
+        struct stat st;
+        if (micro && (lstat(root, &st) != 0 || !S_ISREG(st.st_mode))) {
+            rc = BP_ERR_UNSUPPORTED_FEATURE;
+        } else {
+            rc = AddFileToArchive(&ar, root, base);
+        }
         if (rc != BP_OK) break;
     }
 
@@ -1962,10 +1999,11 @@ void BPWindow::DoCreate(const std::vector<std::string> &paths,
         rc = bp_archive_finalize(&ar);
 
     bp_archive_close(&ar);
-    fclose(outFp);
+    if (fclose(outFp) != 0 && rc == BP_OK) rc = BP_ERR_IO;
+    if (micro && rc == BP_OK && rename(stagingPath, outPath) != 0) rc = BP_ERR_IO;
 
     if (rc != BP_OK) {
-        remove(outPath);
+        remove(stagingPath);
         BAlert *a = new BAlert("Error",
             "Error creating archive.", "OK");
         a->Go();

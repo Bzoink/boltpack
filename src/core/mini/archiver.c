@@ -37,6 +37,11 @@
 #define BP_MICRO_READER_MINI
 #include "../archive_micro_read.h"
 #undef BP_MICRO_READER_MINI
+#if !defined(SIZEOF_INT) || SIZEOF_INT >= 4
+#define MICRO_SOURCE_CRC32 bp_mini_crc32
+#include "../archive_micro_write.h"
+#undef MICRO_SOURCE_CRC32
+#endif
 
 /* ---- format 7 layout --------------------------------------------------- */
 
@@ -503,6 +508,25 @@ int bp_mini_archive_create(bp_mini_archive_t *ar, bp_io_t *io,
     return mini_write(ar, h, M7_VOL_HDR);
 }
 
+#if !defined(SIZEOF_INT) || SIZEOF_INT >= 4
+int bp_mini_archive_create_micro(bp_mini_archive_t *ar, bp_io_t *io,
+                                 bp_uint32 block_size, bp_uint8 method)
+{
+    int rc;
+    if (ar == NULL) return BP_ERR_INVALID_ARG;
+    memset(ar, 0, sizeof *ar);
+#ifdef BP_MINI_ENCRYPTION
+    if (mini_encrypt) return BP_ERR_INVALID_ARG;
+#endif
+    ar->io = io;
+    ar->block_size = block_size != 0 ? block_size : MU_BUF_SIZE;
+    ar->method = method;
+    rc = micro_writer_create(&ar->micro, io, ar->block_size, method);
+    ar->vol_open = rc == BP_OK;
+    return rc;
+}
+#endif
+
 int bp_mini_archive_create_volumes(bp_mini_archive_t *ar,
                                    const bp_volume_sink_t *sink,
                                    bp_uint32 volume_size,
@@ -559,6 +583,22 @@ int bp_mini_archive_add_entry_ex(bp_mini_archive_t *ar, const char *name,
 #endif
         return BP_ERR_OVERFLOW;
     }
+#if !defined(SIZEOF_INT) || SIZEOF_INT >= 4
+    if (ar->micro != NULL) {
+        if (entry_type != BP_TYPE_DATA) return BP_ERR_UNSUPPORTED_FEATURE;
+        rc = mini_entry_list_grow(ar);
+        if (rc != BP_OK) return rc;
+        ent = &ar->entry_list[ar->entries_written];
+        rc = micro_writer_add((micro_writer_t *)ar->micro, ent, name,
+                              file_io, file_size, ar->method, 0);
+        if (rc == BP_OK) {
+            ar->entries_written++;
+            ar->archive_orig_total = bp_u64_add(ar->archive_orig_total, file_size);
+            ar->archive_comp_total = bp_u64_add(ar->archive_comp_total, ent->compressed_size);
+        }
+        return rc;
+    }
+#endif
     if (file_size.hi != 0) {
 #ifndef BP_MINI_QUIET
         fprintf(stderr, "bpmini: file too large for mini (> 4 GB): %s\n", name);
@@ -714,6 +754,13 @@ int bp_mini_archive_finalize(bp_mini_archive_t *ar)
     BP_STACK_PROBE();
 
     if (ar == NULL || ar->finalized || !ar->vol_open) return BP_ERR_INVALID_ARG;
+#if !defined(SIZEOF_INT) || SIZEOF_INT >= 4
+    if (ar->micro != NULL) {
+        rc = micro_writer_finish((micro_writer_t *)ar->micro);
+        if (rc == BP_OK) { ar->finalized = 1; ar->vol_open = 0; }
+        return rc;
+    }
+#endif
 #ifdef BP_MINI_ENCRYPTION
     if (ar->enc != NULL) {
         rc = bp_enc_finalize(ar->enc);
@@ -804,6 +851,10 @@ void bp_mini_archive_close(bp_mini_archive_t *ar)
     bp_uint32 i;
 
     if (ar == NULL) return;
+#if !defined(SIZEOF_INT) || SIZEOF_INT >= 4
+    micro_writer_free((micro_writer_t *)ar->micro);
+    ar->micro = NULL;
+#endif
 #ifdef BP_MINI_ENCRYPTION
     if (ar->enc != NULL) {
         bp_enc_close(ar->enc);

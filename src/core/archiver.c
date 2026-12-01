@@ -38,6 +38,9 @@
 #endif
 
 #include "archive_micro_read.h"
+#define MICRO_SOURCE_CRC32 bp_crc32
+#include "archive_micro_write.h"
+#undef MICRO_SOURCE_CRC32
 
 /* ---- format 7 layout constants ----------------------------------------- */
 
@@ -739,6 +742,27 @@ int bp_archive_create(bp_archive_t *ar, bp_io_t *io,
     return rc;
 }
 
+int bp_micro_name_is_valid(const char *name)
+{
+    size_t len;
+    if (name == NULL) return 0;
+    len = strlen(name);
+    return len <= MU_NAME_MAX &&
+           mu_name_ok((const mu_u8 *)name, (unsigned)len) &&
+           (len < 2 || name[1] != ':');
+}
+
+int bp_archive_create_micro(bp_archive_t *ar, bp_io_t *io,
+                            bp_uint32 block_size, bp_uint8 method)
+{
+    if (ar == NULL) return BP_ERR_INVALID_ARG;
+    memset(ar, 0, sizeof *ar);
+    ar->io = io;
+    ar->block_size = block_size != 0 ? block_size : MU_BUF_SIZE;
+    ar->method = method;
+    return micro_writer_create(&ar->micro, io, ar->block_size, method);
+}
+
 int bp_archive_create_volumes(bp_archive_t *ar, const bp_volume_sink_t *sink,
                               bp_uint64 volume_size, bp_uint32 block_size,
                               bp_uint8 method)
@@ -771,7 +795,14 @@ int bp_archive_create_volumes(bp_archive_t *ar, const bp_volume_sink_t *sink,
 int bp_archive_output_size(const bp_archive_t *ar, bp_uint64 *size)
 {
     const v7w_t *w;
-    if (ar == NULL || size == NULL || ar->v7 == NULL) return BP_ERR_INVALID_ARG;
+    if (ar == NULL || size == NULL) return BP_ERR_INVALID_ARG;
+    if (ar->micro != NULL) {
+        const micro_writer_t *micro = (const micro_writer_t *)ar->micro;
+        if (!micro->finalized) return BP_ERR_INVALID_ARG;
+        *size = micro->bytes_written;
+        return BP_OK;
+    }
+    if (ar->v7 == NULL) return BP_ERR_INVALID_ARG;
     w = (const v7w_t *)ar->v7;
     if (!w->finalized || w->multi) return BP_ERR_INVALID_ARG;
     *size = w->final_size;
@@ -1605,9 +1636,8 @@ int bp_archive_add_entry(bp_archive_t *ar, const char *name,
                          bp_io_t *file_io, bp_uint64 file_size,
                          bp_uint64 mtime)
 {
-    return bp_archive_write_entry(ar, name, entry_type, platform, file_io,
-                                  file_size, mtime, BP_ENTRY_FLAG_MTIME_VALID,
-                                  NULL, NULL, 1);
+    return bp_archive_add_entry_ex(ar, name, entry_type, platform, file_io,
+                                   file_size, mtime, BP_ENTRY_FLAG_MTIME_VALID);
 }
 
 int bp_archive_add_entry_ex(bp_archive_t *ar, const char *name,
@@ -1615,6 +1645,32 @@ int bp_archive_add_entry_ex(bp_archive_t *ar, const char *name,
                             bp_io_t *file_io, bp_uint64 file_size,
                             bp_uint64 mtime, bp_uint16 flags)
 {
+    if (ar != NULL && ar->micro != NULL) {
+        micro_writer_t *micro = (micro_writer_t *)ar->micro;
+        int rc;
+
+        if (micro->finalized) return BP_ERR_INVALID_ARG;
+        if (entry_type == BP_TYPE_META || entry_type == BP_TYPE_RSRC) return BP_OK;
+        if (entry_type != BP_TYPE_DATA) return BP_ERR_UNSUPPORTED_FEATURE;
+        micro->progress_fn = ar->progress_fn;
+        micro->progress_data = ar->progress_data;
+        micro->progress.file_index = ar->entries_written;
+        micro->progress.archive_orig_total = ar->archive_orig_total;
+        micro->progress.archive_orig_done = ar->archive_orig_done;
+        rc = entry_list_grow(ar);
+        if (rc == BP_OK) {
+            bp_entry_t *entry = &ar->entry_list[ar->entries_written];
+            rc = micro_writer_add(micro, entry, name, file_io, file_size,
+                                  ar->method, ar->method_level);
+            if (rc == BP_OK) {
+                ar->entries_written++;
+                ar->archive_orig_done = bp_u64_add(ar->archive_orig_done, file_size);
+                ar->archive_comp_total = bp_u64_add(ar->archive_comp_total,
+                                                   entry->compressed_size);
+            }
+        }
+        return rc;
+    }
     return bp_archive_write_entry(ar, name, entry_type, platform, file_io,
                                   file_size, mtime, flags, NULL, NULL, 1);
 }
@@ -1747,6 +1803,8 @@ int bp_archive_finalize(bp_archive_t *ar)
     bp_uint32 i;
     int rc;
 
+    if (ar != NULL && ar->micro != NULL)
+        return micro_writer_finish((micro_writer_t *)ar->micro);
     if (ar == NULL || ar->v7 == NULL || W(ar)->finalized || !W(ar)->vol_open)
         return BP_ERR_INVALID_ARG;
     {
@@ -1774,6 +1832,8 @@ void bp_archive_close(bp_archive_t *ar)
     v7w_t *w;
 
     if (ar == NULL) return;
+    micro_writer_free((micro_writer_t *)ar->micro);
+    ar->micro = NULL;
 #ifdef BOLTPACK_FAST_FLUFF
     bp_fast_fluff_release(ar);
     bp_fast_boltlz_release(ar);

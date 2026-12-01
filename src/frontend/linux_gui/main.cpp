@@ -64,6 +64,7 @@
 /* BoltPack core (C linkage) */
 extern "C" {
 #include "../../core/archiver.h"
+#include "../common/micro_create.h"
 #include "../../core/archive_name.h"
 #include "../../core/compress.h"
 #include "../../core/bp_codepage.h"
@@ -227,6 +228,7 @@ static const char *bp_strerror(int code)
     case BP_ERR_TRUNCATED:          return "unexpected end of file";
     case BP_ERR_OVERFLOW:           return "size overflow";
     case BP_ERR_NAME_TOO_LONG:      return "file name too long";
+    case BP_ERR_UNSUPPORTED_FEATURE: return "unsupported archive feature";
     case BP_ERR_UNSUPPORTED_METHOD: return "unsupported compression method";
     case BP_ERR_COMPRESS:           return "compression failed";
     case BP_ERR_DECOMPRESS:         return "decompression failed";
@@ -3226,6 +3228,7 @@ static void init_create_progress(ProgressCtx *ctx)
 
 /* worker data for threaded archive creation */
 struct CreateWork {
+    bool micro = false;
     std::vector<std::string> input_files;
     std::string              out_path;
     FILE                    *output_fp;
@@ -3504,8 +3507,8 @@ static int gui_target_preflight(add_job_list_t *jobs, bp_archive_t *existing,
 
 static void create_worker(CreateWork *w)
 {
-    gui_native_begin(w->security_attrs,
-        w->target_profile == TARGET_PROFILE_NONE && !w->use_interchange_profile);
+    gui_native_begin(w->security_attrs && !w->micro,
+        !w->micro && w->target_profile == TARGET_PROFILE_NONE && !w->use_interchange_profile);
     FILE *fp = w->output_fp;
     w->output_fp = NULL;
     if (!fp)
@@ -3525,6 +3528,15 @@ static void create_worker(CreateWork *w)
     bp_uint32 block_size = level_to_block_size(method, w->level);
     bool interchange = w->use_interchange_profile;
     int rc = BP_OK;
+    if (w->micro) {
+        method = bp_micro_gui_method(method);
+        block_size = BP_BLOCK_8K;
+        if (interchange || profile != TARGET_PROFILE_NONE)
+            rc = BP_ERR_INVALID_ARG;
+#ifdef BOLTPACK_ENCRYPTION
+        if (w->encrypt) rc = BP_ERR_INVALID_ARG;
+#endif
+    }
 
     if (profile != TARGET_PROFILE_NONE) {
         if (target_profile_implies_interchange((int)profile)) {
@@ -3557,7 +3569,9 @@ static void create_worker(CreateWork *w)
     } else
 #endif
     if (rc == BP_OK) {
-        if (interchange)
+        if (w->micro)
+            rc = bp_archive_create_micro(&ar, &io, block_size, (bp_uint8)method);
+        else if (interchange)
             rc = bp_archive_create_profile(&ar, &io, BP_PROFILE_INTERCHANGE_1);
         else
             rc = bp_archive_create(&ar, &io, block_size, (bp_uint8)method);
@@ -4104,7 +4118,8 @@ static void create_to_save(const std::vector<std::string> &input_files)
     Fl_Native_File_Chooser save_chooser;
     save_chooser.title("Save archive as");
     save_chooser.type(Fl_Native_File_Chooser::BROWSE_SAVE_FILE);
-    save_chooser.filter("BoltPack Archives\t*.{bolt,blt}");
+    save_chooser.filter("BoltPack Archives\t*.{bolt,blt,blm}\nMicro Archives\t*.blm");
+    save_chooser.options(Fl_Native_File_Chooser::USE_FILTER_EXT);
     save_chooser.preset_file(suggested.c_str());
     {
         /* pre-seed directory to the parent of the first chosen input */
@@ -4120,9 +4135,9 @@ static void create_to_save(const std::vector<std::string> &input_files)
     if (out_path.empty()) return;
 
     /* ensure .bolt extension */
-    if (out_path.size() < 5 ||
+    if (!bp_micro_output_path(out_path.c_str()) && (out_path.size() < 5 ||
         (out_path.substr(out_path.size()-5) != ".bolt" &&
-         out_path.substr(out_path.size()-4) != ".blt"))
+         out_path.substr(out_path.size()-4) != ".blt")))
         out_path += ".bolt";
 
     /* Only replace a regular file the user confirmed; never follow a symlink. */
@@ -4143,6 +4158,15 @@ static void create_to_save(const std::vector<std::string> &input_files)
         return;
     }
 
+    bool micro = bp_micro_output_path(out_path.c_str());
+    if (micro && (g_interchange_profile || g_target_profile != TARGET_PROFILE_NONE
+#ifdef BOLTPACK_ENCRYPTION
+                  || g_encrypt_on
+#endif
+                  )) {
+        fl_alert("Micro archives require a plain archive with no compatibility profile.");
+        return;
+    }
 #ifdef BOLTPACK_ENCRYPTION
     GuiSecretGuard secret_guard;      /* the secret of the archive on screen comes back unless the new one is opened */
     if (g_encrypt_on && !gui_enc_new_secret()) return;
@@ -4171,6 +4195,7 @@ static void create_to_save(const std::vector<std::string> &input_files)
     init_create_progress(pctx);
 
     CreateWork work;
+    work.micro       = micro;
     work.input_files = input_files;
     work.out_path    = stage_path;
     work.output_fp   = stage_fp;

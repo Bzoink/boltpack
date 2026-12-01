@@ -214,7 +214,7 @@ resource 'DITL' (131) {
         /* 1 kNameOK     */ { 66,  20,  86, 120 }, Button   { enabled, "OK" };
         /* 2 kNameField  */ { 34,  20,  52, 360 }, EditText { enabled, "" };
         /* 3 kNameCancel */ { 66, 240,  86, 360 }, Button   { enabled, "Cancel" };
-        /* 4 label */        {  8,  20,  26, 360 }, StaticText { disabled, "Archive name:" }
+        /* 4 label */        {  8,  20,  26, 360 }, StaticText { disabled, "Archive name (.blm for Micro)" }
     }
 };
 

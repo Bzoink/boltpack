@@ -34,6 +34,7 @@
 #define BP_CREATOR_CPU BP_CPU_X86
 
 #include "../../core/archiver.h"
+#include "../common/micro_create.h"
 #include "../../core/compress.h"
 #include "../../core/fluff.h"
 #include "../../core/bp_codepage.h"
@@ -308,6 +309,7 @@ static const char *bp_strerror(int code)
     case BP_ERR_TRUNCATED:         return "unexpected end of file";
     case BP_ERR_OVERFLOW:          return "size exceeds platform limits";
     case BP_ERR_NAME_TOO_LONG:     return "file name too long";
+    case BP_ERR_UNSUPPORTED_FEATURE:return "unsupported archive feature";
     case BP_ERR_UNSUPPORTED_METHOD:return "unsupported compression method";
     case BP_ERR_COMPRESS:          return "compression failed";
     case BP_ERR_DECOMPRESS:        return "decompression failed";
@@ -418,8 +420,12 @@ static void normalise_seps(char *p)
 
 /* ---- parse block size ------------------------------------------------- */
 
+static int g_create_micro;
+
 static bp_uint32 parse_block_size(const char *s)
 {
+    bp_uint32 micro_size = bp_micro_small_block_size(s);
+    if (micro_size != 0) return micro_size;
     if (!strcmp(s,"8k")   || !strcmp(s,"8K"))   return BP_BLOCK_8K;
     if (!strcmp(s,"16k")  || !strcmp(s,"16K"))  return BP_BLOCK_16K;
     if (!strcmp(s,"32k")  || !strcmp(s,"32K"))  return BP_BLOCK_32K;
@@ -1487,6 +1493,7 @@ static void usage(void)
     fprintf(stderr,
         "\nOptions:\n"
         "  -b SIZE   Block size: 8k, 16k, 32k, 64k, 256k (default: 32k)\n"
+        "  --micro                  Create a Micro archive from regular files\n"
         "  --interchange-profile-1  Mini-compatible limits for create/add\n"
         "  -0        Store only (no compression)\n"
         "  -F        Use fluff LZ77+Huffman compression (better ratio than boltlz)\n"
@@ -1861,9 +1868,12 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
         rc = enc_open_writer(NULL, bp_u64_from_u32(0), &aio, block_size, method, 0);
     } else
 #endif
-    rc = interchange_profile
-        ? bp_archive_create_profile(&ar, &aio, BP_PROFILE_INTERCHANGE_1)
-        : bp_archive_create(&ar, &aio, block_size, method);
+    if (g_create_micro)
+        rc = bp_archive_create_micro(&ar, &aio, block_size, method);
+    else
+        rc = interchange_profile
+            ? bp_archive_create_profile(&ar, &aio, BP_PROFILE_INTERCHANGE_1)
+            : bp_archive_create(&ar, &aio, block_size, method);
     if (rc != BP_OK) {
         fprintf(stderr, "boltpack: %s\n", bp_strerror(rc));
         goto create_discard;
@@ -2350,6 +2360,8 @@ int main(int argc, char **argv)
             if (++i >= argc) { fprintf(stderr, "boltpack: -b needs argument\n"); return 1; }
             block_size = parse_block_size(argv[i++]);
             if (!block_size) { fprintf(stderr, "boltpack: invalid block size\n"); return 1; }
+        } else if (strcmp(argv[i], "--micro") == 0) {
+            g_create_micro = 1; i++;
         } else if (!strcmp(argv[i], "--interchange-profile-1")) {
             interchange_profile = 1; i++;
         } else if (!strcmp(argv[i], "-0"))  {
@@ -2391,6 +2403,20 @@ int main(int argc, char **argv)
             fprintf(stderr, "boltpack: unknown option: %s\n",
                     cli_option_label(argv[i], label, sizeof label));
             usage();
+            return 1;
+        }
+    }
+
+    {
+        int incompatible = command != 'c' || interchange_profile || g_volume_mode || g_pause
+#ifdef BOLTPACK_ENCRYPTION
+                           || g_enc_encrypt
+#endif
+            ;
+        const char *error = bp_micro_create_options(g_create_micro, incompatible,
+                                                   block_size, codec_given, &method);
+        if (error != NULL) {
+            fprintf(stderr, "boltpack: %s\n", error);
             return 1;
         }
     }

@@ -64,6 +64,7 @@
 #endif
 
 #include "../../core/archiver.h"
+#include "../common/micro_create.h"
 #include "../../core/bp_time.h"
 #include "../../core/compress.h"
 #include "../../core/fluff.h"
@@ -548,6 +549,7 @@ static const char *bp_strerror(int code)
     case BP_ERR_TRUNCATED:         return "unexpected end of file";
     case BP_ERR_OVERFLOW:          return "size exceeds platform limits";
     case BP_ERR_NAME_TOO_LONG:     return "file name too long";
+    case BP_ERR_UNSUPPORTED_FEATURE:return "unsupported archive feature";
     case BP_ERR_UNSUPPORTED_METHOD:return "unsupported compression method";
     case BP_ERR_COMPRESS:          return "compression failed";
     case BP_ERR_DECOMPRESS:        return "decompression failed";
@@ -688,8 +690,12 @@ static int mkdirs_for_file(const char *path)
 
 /* ---- block size parser ------------------------------------------------- */
 
+static int g_create_micro;
+
 static bp_uint32 parse_block_size(const char *s)
 {
+    bp_uint32 micro_size = bp_micro_small_block_size(s);
+    if (micro_size != 0) return micro_size;
     if (strcmp(s, "8k") == 0  || strcmp(s, "8K") == 0)   return BP_BLOCK_8K;
     if (strcmp(s, "16k") == 0 || strcmp(s, "16K") == 0)  return BP_BLOCK_16K;
     if (strcmp(s, "32k") == 0 || strcmp(s, "32K") == 0)  return BP_BLOCK_32K;
@@ -1399,6 +1405,8 @@ static int add_path(bp_archive_t *ar, const char *path, const char *arcname)
                 printf("  %s (%.0f%%)\n", sizebuf, pct);
             }
         }
+
+        if (ar->micro != NULL) return BP_OK;
 
         if (g_mac_utf8_profile == TARGET_PROFILE_PLAN9_UTF8) {
             rc = add_plan9_mode_entry(ar, stored_arcname, (bp_uint16)(st.st_mode & 0x1ffU));
@@ -4229,8 +4237,8 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
 
 #ifdef BOLTPACK_NET
     bp_net_cli_strip_create_args(&argc, argv);
-    if (g_volume_mode && g_send_target != NULL) {
-        fprintf(stderr, "boltpack: --send cannot be combined with -v\n");
+    if ((g_volume_mode || g_create_micro) && g_send_target != NULL) {
+        fprintf(stderr, "boltpack: --send cannot be combined with -v or --micro\n");
         return 1;
     }
 #endif
@@ -4314,9 +4322,12 @@ static int cmd_create(int argc, char **argv, bp_uint32 block_size,
             rc = enc_open_writer(NULL, bp_u64_from_u32(0), &aio, block_size, method, level);
         } else
 #endif
-        rc = interchange_profile
-            ? bp_archive_create_profile(&ar, &aio, BP_PROFILE_INTERCHANGE_1)
-            : bp_archive_create(&ar, &aio, block_size, method);
+        if (g_create_micro)
+            rc = bp_archive_create_micro(&ar, &aio, block_size, method);
+        else
+            rc = interchange_profile
+                ? bp_archive_create_profile(&ar, &aio, BP_PROFILE_INTERCHANGE_1)
+                : bp_archive_create(&ar, &aio, block_size, method);
         if (rc != BP_OK) {
             fprintf(stderr, "boltpack: %s\n", bp_strerror(rc));
             create_abort(fp, tmp_name); return 1;
@@ -4709,6 +4720,7 @@ static void usage_basic(void)
     fprintf(stderr,
         "\nCommon options:\n"
         "  -b SIZE    Block size: 8k, 16k, 32k, 64k, 256k\n"
+        "  --micro                  Create a Micro archive from regular files\n"
         "  --interchange-profile-1  Mini-compatible limits for create/add\n"
         "  --target-profile=macos-modern-v1  Reject names unsafe on macOS volumes (create/add)\n"
         "  --target-profile=macos-classic-hfs-v1  Check Classic HFS names and limits (create/add)\n"
@@ -4962,6 +4974,8 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--help-targets") == 0) {
             usage_targets();
             return 0;
+        } else if (strcmp(argv[i], "--micro") == 0) {
+            g_create_micro = 1; i++;
         } else if (strcmp(argv[i], "--interchange-profile-1") == 0) {
             interchange_profile = 1;
             i++;
@@ -5189,6 +5203,21 @@ int main(int argc, char **argv)
         } else {
             { char lab[64]; fprintf(stderr, "boltpack: unknown option: %s\n", cli_option_label(argv[i], lab, sizeof lab)); }
             usage(); return 1;
+        }
+    }
+
+    {
+        int incompatible = command != 'c' || interchange_profile || g_volume_mode || g_pause ||
+                           target_profile_seen || target_auto_rename || target_name_report
+#ifdef BOLTPACK_ENCRYPTION
+                           || g_enc_encrypt
+#endif
+            ;
+        const char *error = bp_micro_create_options(g_create_micro, incompatible,
+                                                   block_size, codec_given, &method);
+        if (error != NULL) {
+            fprintf(stderr, "boltpack: %s\n", error);
+            return 1;
         }
     }
 

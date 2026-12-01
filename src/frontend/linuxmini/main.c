@@ -25,6 +25,7 @@
 
 #include "../../core/mini/archiver.h"
 #include "../mini_shared/mini_common.h"
+#include "../common/micro_create.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -657,6 +658,66 @@ static int cmd_create_volumes(const char *arc_path, int argc, char **argv,
     return g_create_partial ? 1 : 0;
 }
 
+static int cmd_create_micro(const char *arc_path, int argc, char **argv,
+                            bp_uint32 block_size, bp_uint8 method)
+{
+    bp_mini_archive_t ar;
+    bp_io_t output;
+    char stage[BP_MAX_PATH];
+    FILE *fp, *input;
+    int i, rc;
+
+    if (argc == 0) {
+        fprintf(stderr, PROG_NAME ": Micro creation needs at least one regular file\n");
+        return 1;
+    }
+    fp = vol_hook_create(arc_path, stage, sizeof stage);
+    if (fp == NULL) {
+        fprintf(stderr, PROG_NAME ": cannot stage %s: %s\n", arc_path, strerror(errno));
+        return 1;
+    }
+    bp_io_from_file(&output, fp);
+    rc = bp_mini_archive_create_micro(&ar, &output, block_size, method);
+    for (i = 0; rc == BP_OK && i < argc; i++) {
+        struct stat st, after;
+        bp_io_t source;
+        int fd = open(argv[i], O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            if (fd >= 0) close(fd);
+            rc = BP_ERR_INVALID_ARG;
+        } else if ((input = fdopen(fd, "rb")) == NULL) {
+            close(fd);
+            rc = BP_ERR_IO;
+        } else {
+            bp_io_from_file(&source, input);
+            rc = bp_mini_archive_add_entry_ex(&ar, argv[i], BP_TYPE_DATA, BP_OS_LINUX,
+                                             &source, bp_off_to_u64(st.st_size),
+                                             bp_u64_from_u32(0), 0);
+            if (rc == BP_OK && (fstat(fd, &after) != 0 || st.st_size != after.st_size ||
+                st.st_mtim.tv_sec != after.st_mtim.tv_sec ||
+                st.st_mtim.tv_nsec != after.st_mtim.tv_nsec ||
+                st.st_ctim.tv_sec != after.st_ctim.tv_sec ||
+                st.st_ctim.tv_nsec != after.st_ctim.tv_nsec))
+                rc = BP_ERR_IO;
+            if (fclose(input) != 0 && rc == BP_OK) rc = BP_ERR_IO;
+        }
+        if (rc != BP_OK)
+            fprintf(stderr, PROG_NAME ": error adding %s: %s\n", argv[i], bp_mini_strerror(rc));
+    }
+    if (rc == BP_OK) rc = bp_mini_archive_finalize(&ar);
+    bp_mini_archive_close(&ar);
+    if (rc == BP_OK && (fflush(fp) != 0 || vol_hook_sync(fp) != 0)) rc = BP_ERR_IO;
+    if (fclose(fp) != 0 && rc == BP_OK) rc = BP_ERR_IO;
+    if (rc == BP_OK && vol_hook_publish(stage, arc_path) != 0) rc = BP_ERR_IO;
+    if (rc != BP_OK) {
+        unlink(stage);
+        fprintf(stderr, PROG_NAME ": Micro creation failed: %s\n", bp_mini_strerror(rc));
+        return 1;
+    }
+    if (g_verbose) printf("Archive: %s (Micro)\n", arc_path);
+    return 0;
+}
+
 static int cmd_create(const char *arc_path, int argc, char **argv,
                       bp_uint32 block_size, bp_uint8 method)
 {
@@ -955,6 +1016,8 @@ static void usage(void)
           "  -m0                            store, no compression\n"
           "  -m1                            BoltLite compression\n"
           "  -m2                            boltlz compression (default)\n"
+          "  --micro                         create a Micro archive from regular files\n"
+          "                                  use -b512, -b1k, -b2k, -b4k or -b8k\n"
           "  --interchange-profile-1        create Interchange Profile 1 archives\n"
           "  -v SIZE                        create volumes of at most SIZE bytes\n"
           "  --pause                        ask for each disk (create -v, l, t, i, x)\n"
@@ -983,6 +1046,7 @@ int main(int argc, char **argv)
     bp_uint32 block_size = BP_BLOCK_32K;
     bp_uint8  method     = BP_METHOD_BOLTLZ;
     int profile = 0;
+    int micro = 0;
     int block_size_explicit = 0;
     int method_explicit = 0;
 
@@ -1029,6 +1093,11 @@ int main(int argc, char **argv)
                 g_verbose = 0;
             } else if (strcmp(argv[i], "--interchange-profile-1") == 0) {
                 profile = 1;
+            } else if (strcmp(argv[i], "--micro") == 0) {
+                micro = 1;
+            } else if (argv[i][1] == 'b' && bp_micro_small_block_size(argv[i] + 2) != 0) {
+                block_size = bp_micro_small_block_size(argv[i] + 2);
+                block_size_explicit = 1;
             } else if (strcmp(argv[i], "-b8k") == 0) {
                 block_size = 8192U; block_size_explicit = 1;
             } else if (strcmp(argv[i], "-b16k") == 0) {
@@ -1046,6 +1115,16 @@ int main(int argc, char **argv)
     }
 
     cmd      = argv[1][0];
+    {
+        const char *error = bp_micro_create_options(micro,
+            cmd != 'c' || profile || g_pause || g_volume_size != 0,
+            block_size_explicit ? block_size : 0, method_explicit, &method);
+        if (error != NULL) {
+            fprintf(stderr, PROG_NAME ": %s\n", error);
+            return 1;
+        }
+    }
+    if (micro && !block_size_explicit) block_size = 0;
     if (profile) {
         if (cmd != 'c') {
             fprintf(stderr, PROG_NAME ": --interchange-profile-1 applies to create only\n");
@@ -1092,6 +1171,9 @@ int main(int argc, char **argv)
     }
     switch (cmd) {
     case 'c':
+        if (micro)
+            return cmd_create_micro(arc_path, argc - files_start, argv + files_start,
+                                    block_size, method);
         return cmd_create(arc_path, argc - files_start, argv + files_start,
                           block_size, method);
     case 'x': {

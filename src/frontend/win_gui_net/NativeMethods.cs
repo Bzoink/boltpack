@@ -159,6 +159,10 @@ namespace BoltPack
             uint blockSize, byte method);
 
         [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int bp_dll_archive_create_micro(IntPtr archive, IntPtr io,
+            uint blockSize, byte method);
+
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)]
         public static extern int bp_dll_archive_create_profile(IntPtr archive,
             IntPtr io, int profile);
 

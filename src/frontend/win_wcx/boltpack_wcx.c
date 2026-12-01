@@ -42,6 +42,7 @@
 #endif
 
 #include "../../core/archiver.h"
+#include "../common/micro_create.h"
 #include "../../core/compress.h"
 #include "../../core/bp_metadata.h"
 
@@ -1991,7 +1992,7 @@ static int wcx_pack_files_utf8(char *PackedFile, char *SubPath,
     DWORD target_attr;
     int rc;
     int appending = 0;
-    int method;
+    int method, micro;
     int partial = 0;
     int archive_open = 0;
     int stage_exists = 0;
@@ -2014,14 +2015,19 @@ static int wcx_pack_files_utf8(char *PackedFile, char *SubPath,
                                      target, NULL);
     if (target_length == 0 || target_length >= sizeof(target))
         return E_ECREATE;
+    micro = bp_micro_output_path(target);
     target_attr = GetFileAttributesA(target);
     if (target_attr != INVALID_FILE_ATTRIBUTES) {
         if (target_attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
             return E_ECREATE;
         appending = 1;
+        if (wcx_file_version(target) == BP_FORMAT_MICRO_VERSION)
+            return E_NOT_SUPPORTED;
+        micro = 0; /* The header determines the format of an existing archive. */
     }
 
 #ifdef BOLTPACK_ENCRYPTION
+    if (micro && (Flags & PK_PACK_ENCRYPT)) return E_NOT_SUPPORTED;
     /* An existing encrypted archive is appended to whatever the flag says; an existing plain one is never encrypted. */
     if (appending && wcx_file_version(target) == 8) {
         enc_mode = 2;
@@ -2089,11 +2095,13 @@ static int wcx_pack_files_utf8(char *PackedFile, char *SubPath,
     {
         if (appending)
             rc = bp_archive_open_append(&ar, &aio, BP_BLOCK_DEFAULT, method);
+        else if (micro)
+            rc = bp_archive_create_micro(&ar, &aio, 0, bp_micro_gui_method(method));
         else
             rc = bp_archive_create(&ar, &aio, BP_BLOCK_DEFAULT, method);
         if (rc == BP_OK) {
             archive_open = 1;
-            if (level > 0) ar.method_level = (bp_uint8)level;
+            if (!micro && level > 0) ar.method_level = (bp_uint8)level;
         }
     }
     if (rc != BP_OK) {
@@ -2276,10 +2284,13 @@ static int wcx_delete_files_utf8(char *PackedFile, char *DeleteList)
             free(names);
             return E_EOPEN;
         }
-        if (wcx_file_version(target) == 8) {        /* deleting from an encrypted archive is not supported */
-            for (i = 0; i < count; i++) free((void *)names[i]);
-            free(names);
-            return E_NOT_SUPPORTED;
+        {
+            int version = wcx_file_version(target);
+            if (version == 8 || version == BP_FORMAT_MICRO_VERSION) {
+                for (i = 0; i < count; i++) free((void *)names[i]);
+                free(names);
+                return E_NOT_SUPPORTED;
+            }
         }
         src_fp = fopen(target, "rb");
         if (src_fp == NULL) {

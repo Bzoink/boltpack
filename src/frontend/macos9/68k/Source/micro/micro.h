@@ -43,6 +43,10 @@ typedef unsigned long  mu_u32;   /* 32 bits or more; values are masked */
 #define MU_READER_API
 #endif
 
+#ifndef MU_WRITER_API
+#define MU_WRITER_API
+#endif
+
 /* Status codes (0 is success). */
 #define MU_OK              0
 #define MU_ERR_NOT_ARCHIVE (-1)   /* magic is not BOLT */
@@ -148,19 +152,19 @@ MU_READER_API int mu_extract(MU_READER_PARAM mu_u8 *inbuf, mu_u8 *outbuf);
 /* ---- writing ---- */
 
 /* Write the header for blocks of 1 << code bytes (code 9..13). */
-int mu_write_begin(MU_WRITER_PARAM unsigned code);
+MU_WRITER_API int mu_write_begin(MU_WRITER_PARAM unsigned code);
 
 /* Write one file of exactly size bytes, read through mu_src_read. method 1
  * compresses; blocks that do not shrink are stored. inbuf and outbuf each hold
  * 1 << code bytes. */
-int mu_write_entry(MU_WRITER_PARAM const mu_u8 *name, unsigned name_len, mu_u32 size, int method,
+MU_WRITER_API int mu_write_entry(MU_WRITER_PARAM const mu_u8 *name, unsigned name_len, mu_u32 size, int method,
                    mu_u8 *inbuf, mu_u8 *outbuf);
 
 /* Write the end marker. */
 #ifdef MU_HOST_IO
-int mu_write_end(mu_writer_t *port);
+MU_WRITER_API int mu_write_end(mu_writer_t *port);
 #else
-int mu_write_end(void);
+MU_WRITER_API int mu_write_end(void);
 #endif
 
 #endif /* MICRO_H */

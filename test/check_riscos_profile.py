@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 import bp_archive_bytes
+import micro_ref
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "test/reference/interoperability/riscos-host.json"
@@ -94,6 +95,18 @@ def main():
                                    result.stdout)
             verify_tree(output)
         print("RISC OS Profile 1 writer and Linux full/mini transfer checks passed")
+        host = args.riscos_host.resolve()
+        run([host, "c", "--micro", "-1", "-b", "1k", "micro", "tree.nested.payload", "new"], root)
+        micro = root / "micro"
+        original = micro.read_bytes()
+        files = {entry["name"]: entry["data"] for entry in micro_ref.parse(original)}
+        assert files == {"payload": (tree / "nested" / "payload").read_bytes(),
+                         "new": (root / "new").read_bytes()}
+        run([host, "t", micro.name], root)
+        run([host, "c", "--micro", micro.name, "new", "new"], root, expected=(1,))
+        assert micro.read_bytes() == original
+        assert not list(root.glob("BPT*"))
+        print("RISC OS Micro creation, verification and failed replacement checks passed")
 
 
 if __name__ == "__main__":
