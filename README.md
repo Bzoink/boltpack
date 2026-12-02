@@ -39,6 +39,7 @@ fallback, and the Atari, Amiga and Mac packages have a 68020 version.
 | Linux x86-64                  | [boltpack-1.13-linux-x86-64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-x86-64.tar.gz)             |
 | Linux x86-64 static (musl)    | [boltpack-1.13-musl-x86-64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-musl-x86-64.tar.gz)               |
 | Linux x86-64 GUI (FLTK)       | [boltpack-1.13-linux-gui-x86-64.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-gui-x86-64.tar.gz)     |
+| macOS Intel + Apple Silicon   | [boltpack-1.13-macosx-universal.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-macosx-universal.tar.gz)     |
 | Linux x86 32-bit              | [boltpack-1.13-linux-x86-x86.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-x86-x86.tar.gz)           |
 | Linux ARM64                   | [boltpack-1.13-linux-arm64-ARM.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-arm64-ARM.tar.gz)       |
 | Linux ARM32                   | [boltpack-1.13-linux-arm32-arm.tar.gz](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-linux-arm32-arm.tar.gz)       |
@@ -88,9 +89,9 @@ fallback, and the Atari, Amiga and Mac packages have a 68020 version.
 
 The [complete source archive](https://github.com/Bzoink/boltpack/releases/download/v1.13/boltpack-1.13-source.tar.gz) contains the source tree used for the release builds.
 
-Source kits for platforms that require a native build (macOS, Solaris, IRIX,
-HP-UX, AIX, OpenBSD, RISC OS, MorphOS, AROS, Sinclair QL, Sharp X68000, Haiku,
-and others) are attached to the same
+Source kits for legacy targets and platforms that require a native build
+(Classic Mac OS, Solaris, IRIX, HP-UX, AIX, OpenBSD, RISC OS, MorphOS, AROS,
+Sinclair QL, Sharp X68000, Haiku, and others) are attached to the same
 [release](https://github.com/Bzoink/boltpack/releases/latest).
 
 Verify a download against the release checksums:
