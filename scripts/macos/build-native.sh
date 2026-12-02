@@ -324,9 +324,9 @@ build_target() {
 
 COMPILER=$(find_c_compiler)
 OBJC_COMPILER=$(find_objc_compiler)
-CLI_CFLAGS="${CFLAGS:--ansi -pedantic -Wall -Wextra -O2}"
+CLI_CFLAGS="${CFLAGS:--D_DARWIN_C_SOURCE -ansi -pedantic -Wall -Wextra -O2}"
 EXTRA_CLI_DEFS="${EXTRA_CLI_DEFS:-}"
-GUI_CFLAGS="${GUI_CFLAGS:--ObjC -fobjc-arc -Wall -Wextra -Wno-unused-function -O2}"
+GUI_CFLAGS="${GUI_CFLAGS:--D_DARWIN_C_SOURCE -ObjC -fobjc-arc -Wall -Wextra -Wno-unused-function -O2}"
 LEGACY_GUI_CFLAGS="${LEGACY_GUI_CFLAGS:--ObjC -Wall -Wextra -Wno-unused-function -O2 -mmacosx-version-min=10.5}"
 LEGACY_INTEL_ARCH="${LEGACY_INTEL_ARCH:-i386}"
 BUILD_GUI="${BUILD_GUI:-1}"
