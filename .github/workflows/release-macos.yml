@@ -18,6 +18,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install current Bash for packaging
+        run: brew install bash
+
       - name: Download existing release packages
         if: github.event_name == 'release'
         env:
@@ -43,7 +46,7 @@ jobs:
             build/macosx-intel/boltpack \
             build/macosx-arm64/boltpack \
             -output build/macosx/boltpack
-          bash scripts/create-packages.sh macosx
+          "$(brew --prefix bash)/bin/bash" scripts/create-packages.sh macosx
 
       - name: Mark package as universal
         run: |
