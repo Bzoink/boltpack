@@ -1,0 +1,70 @@
+name: macOS Release
+
+# The regular release workflow creates a draft from a pushed version tag.
+# Build the macOS binary only when that draft is published.
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build universal macOS CLI
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download existing release packages
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          gh release download "${GITHUB_REF_NAME}" --pattern 'boltpack-*' --dir dist
+
+      - name: Build Intel macOS CLI
+        env:
+          BUILD_GUI: "0"
+        run: sh scripts/macos/build-native.sh intel
+
+      - name: Build Apple Silicon macOS CLI
+        env:
+          BUILD_GUI: "0"
+        run: sh scripts/macos/build-native.sh arm64
+
+      - name: Create universal binary and package
+        run: |
+          mkdir -p build/macosx
+          lipo -create \
+            build/macosx-intel/boltpack \
+            build/macosx-arm64/boltpack \
+            -output build/macosx/boltpack
+          bash scripts/create-packages.sh macosx
+
+      - name: Mark package as universal
+        run: |
+          release_version="$(tr -d '[:space:]' < VERSION)"
+          mv "dist/boltpack-${release_version}-macosx-x86-64.tar.gz" \
+             "dist/boltpack-${release_version}-macosx-universal.tar.gz"
+
+      - name: Upload macOS package to the published release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash scripts/release.sh checksums
+          gh release upload "${GITHUB_REF_NAME}" \
+            dist/boltpack-*-macosx-universal.tar.gz \
+            dist/SHA256SUMS.txt --clobber
+
+      - name: Upload macOS package as a workflow artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: boltpack-macosx-universal-${{ github.sha }}
+          path: dist/boltpack-*-macosx-universal.tar.gz
+          if-no-files-found: error

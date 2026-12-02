@@ -3,6 +3,12 @@
 BoltPack releases use the version in `VERSION` for the GitHub tag and asset
 names. `RELEASE-NOTES.md` supplies the release description. The release helper
 supports draft releases, incremental asset uploads, checksums, and publication.
+When a draft release is published, GitHub Actions builds an Intel and Apple
+Silicon macOS CLI, combines them into a universal binary, and uploads the
+macOS package to that release, refreshing `SHA256SUMS.txt` to include it. This
+runs only on publication, not on each push or pull request. It can also be
+started manually from the GitHub Actions tab; manual runs attach the package as
+a downloadable workflow artifact for verification.
 
 ## Authenticate
 

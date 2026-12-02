@@ -1,8 +1,9 @@
 name: Release
 
 # Triggered by pushing a version tag (e.g. git tag v1.0 && git push --tags).
-# Builds everything that GitHub-hosted runners can cross-compile with standard
-# apt packages and uploads the packages to a draft release.  Vintage/exotic
+# Builds Linux and Windows cross-compilation targets with standard apt
+# packages and uploads the packages to a draft release. macOS is built by
+# release-macos.yml when the release is published. Vintage/exotic
 # targets (Amiga, Atari, DOS, RISC OS, Haiku, etc.) must be built locally and
 # uploaded separately with:  ./scripts/release.sh upload
 # Publish the release (make it public) with:  ./scripts/release.sh publish
@@ -34,7 +35,7 @@ jobs:
       # NOT available here — build locally and upload with release.sh:
       #   Amiga (m68k-amigaos-gcc), Atari (m68k-atari-mint-gcc),
       #   Haiku (x86_64-unknown-haiku-gcc), RISC OS (arm-unknown-riscos-gcc),
-      #   AROS, MorphOS, AmigaOS4, macOS (osxcross), DOS, OS/2, Sinclair QL, etc.
+      #   AROS, MorphOS, AmigaOS4, DOS, OS/2, Sinclair QL, etc.
       - name: Install cross-compilation toolchains
         run: |
           sudo apt-get update -q
